@@ -37,6 +37,16 @@ TEST(LogicalStatePreparation, ValidatesDistanceAndChecksTheLogicalState) {
                       std::errc::invalid_argument);
   }
   test::expectZeroBitReference(benchmark);
+  const auto verified = llvm::cantFail(LogicalStatePreparation::create(
+      {.distance = 5, .verificationRounds = 2}));
+  EXPECT_EQ(verified.output().width, 2U);
+  EXPECT_EQ(verified.probability("00"), 1.);
+  EXPECT_EQ(verified.probability("10"), 0.);
+  EXPECT_NE(
+      caseId(llvm::cantFail(LogicalStatePreparation::create({.distance = 5}))),
+      caseId(verified));
+  EXPECT_NE(toManifestJSON(verified).find(R"("success_outcome":"00")"),
+            std::string::npos);
 }
 
 TEST(LogicalStatePreparation, RoundTripsJSON) {
@@ -90,6 +100,15 @@ TEST(LogicalStatePreparation, DescribesJSONSchema) {
 TEST(LogicalStatePreparation, RejectsInvalidJSONParameters) {
   test::expectInvalidParameters("logical-state-preparation",
                                 R"({"distance":1})", "distance");
+  test::expectInvalidParameters("logical-state-preparation",
+                                R"({"verification_rounds":0})",
+                                "verification rounds");
+  test::expectInvalidParameters("logical-state-preparation",
+                                R"({"distance":2,"verification_rounds":1})",
+                                "distance");
+  test::expectInvalidParameters("logical-state-preparation",
+                                R"({"distance":5,"verification_rounds":1})",
+                                "verification rounds");
   test::expectInvalidParameters("logical-state-preparation",
                                 R"({"extra":true})", "extra");
 }

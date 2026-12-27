@@ -16,7 +16,7 @@ import mqt.core.mlir
 class Options:
     """Parameters for one logical state preparation benchmark instance."""
 
-    def __init__(self, *, distance: int = 3) -> None: ...
+    def __init__(self, *, distance: int = 3, verification_rounds: int | None = None) -> None: ...
     @property
     def distance(self) -> int:
         """Distance of the planar surface code.
@@ -25,12 +25,20 @@ class Options:
         circuit dimension.
         """
 
+    @property
+    def verification_rounds(self) -> int | None:
+        """Number of flagged X and Z verification rounds.
+
+        Requires distance at least three and at least (distance - 1) // 2 rounds.
+        Omit for ideal preparation.
+        """
+
 class LogicalStatePreparation:
     """A validated logical state preparation benchmark.
 
-    The circuit prepares logical zero in a planar surface code using ideal
-    site measurements and conditional Z corrections. It decodes the state
-    and checks all data qubits. The one-bit result is zero on success.
+    The circuit prepares logical zero in a planar surface code. Bit zero
+    reports a failed check of the decoded state. With verification enabled,
+    bit one reports rejection before decoding.
     """
 
     def __init__(self, options: Options = ...) -> None: ...

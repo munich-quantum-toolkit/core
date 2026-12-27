@@ -54,7 +54,8 @@ TEST(GenerateProgramTest, CorrectsEveryDistanceThreeSiteSyndrome) {
 }
 
 TEST(GenerateProgramTest, ChecksPlanarCodeStabilizersAndLogicalZero) {
-  auto original = value(generate(value(LogicalStatePreparation::create())));
+  auto original = value(generate(
+      value(LogicalStatePreparation::create({.verificationRounds = 2}))));
   const auto check = [&](char pauli, llvm::ArrayRef<int64_t> edges,
                          const char* expected) {
     SCOPED_TRACE(testing::PrintToString(std::pair{pauli, edges}));
@@ -67,7 +68,7 @@ TEST(GenerateProgramTest, ChecksPlanarCodeStabilizersAndLogicalZero) {
     auto load = correction.getQubit(0).getDefiningOp<memref::LoadOp>();
     ASSERT_TRUE(loop);
     ASSERT_TRUE(load);
-    // Apply the Pauli string after correction and before decoding.
+    // Inject after the initial correction and before both verification rounds.
     ImplicitLocOpBuilder builder(loop->getLoc(), loop);
     builder.setInsertionPointAfter(loop);
     for (const auto edge : edges) {
@@ -86,17 +87,43 @@ TEST(GenerateProgramTest, ChecksPlanarCodeStabilizersAndLogicalZero) {
   };
 
   // Vertical columns 0–2, 5–7, 10–12. Horizontal edges 3–4 and 8–9.
-  check('X', {0, 1, 3}, "0");    // Smooth boundary site.
-  check('X', {4, 6, 7, 9}, "0"); // Interior site.
-  check('Z', {5, 10, 8}, "0");   // Rough boundary plaquette.
-  check('Z', {1, 6, 3, 4}, "0"); // Interior plaquette.
-  check('Z', {0, 1, 2}, "0");    // Logical Z.
-  check('X', {0, 5, 10}, "1");   // Logical X preserves all stabilizers.
-  check('Z', {0}, "1");          // Site defect.
-  check('X', {3}, "1");          // Plaquette defects.
+  check('X', {0, 1, 3}, "00");    // Smooth boundary site.
+  check('X', {4, 6, 7, 9}, "00"); // Interior site.
+  check('Z', {5, 10, 8}, "00");   // Rough boundary plaquette.
+  check('Z', {1, 6, 3, 4}, "00"); // Interior plaquette.
+  check('Z', {0, 1, 2}, "00");    // Logical Z.
+  check('X', {0, 5, 10}, "01");   // Logical X preserves all stabilizers.
+  check('Z', {0}, "11");          // Site defect.
+  check('X', {3}, "11");          // Plaquette defects.
+}
+
+TEST(GenerateProgramTest, RejectsFlaggedPreparationEvenWhenDataPasses) {
+  auto program = value(generate(
+      value(LogicalStatePreparation::create({.verificationRounds = 2}))));
+  auto entry = mlir::mqt::getEntryPoint(program.module());
+  qc::CtrlOp contact;
+  program.module().walk([&](qc::CtrlOp cx) {
+    // Only the two recycled ancillas are loaded outside the check loops.
+    if (cx.getControl(0).getParentBlock() == &entry.front() &&
+        cx.getTarget(0).getParentBlock() == &entry.front()) {
+      contact = cx;
+    }
+  });
+  ASSERT_TRUE(contact);
+  // A transient Z across the last flag CNOT flips the X-basis flag alone.
+  ImplicitLocOpBuilder builder(contact.getLoc(), contact);
+  qc::ZOp::create(builder, contact.getTarget(0));
+  builder.setInsertionPointAfter(contact);
+  qc::ZOp::create(builder, contact.getTarget(0));
+  auto qco = test::roundTripQCOThroughJeff(value(std::move(program).intoQCO()));
+  const auto counts =
+      value(qco::sample(mlir::mqt::getEntryPoint(qco.module()), 8, 17));
+  EXPECT_EQ(counts, (Counts{{"10", 8}}));
 }
 
 TEST(GenerateProgramTest, SamplesLogicalStatePreparation) {
+  test::expectPortableExecution(
+      value(LogicalStatePreparation::create({.verificationRounds = 2})), 8);
   // Cover a single row and a correction propagating through two more sites.
   for (const size_t distance : {2U, 4U}) {
     test::expectPortableExecution(
@@ -108,6 +135,10 @@ TEST(GenerateProgramTest,
      SerializesWideLogicalStatePreparationWithCompactLoops) {
   // The data register has 2d(d-1)+1 qubits.
   constexpr size_t maxDistance = 32'768;
+  test::expectJeffRoundTrip(test::expectStructuredCircuit(
+      value(LogicalStatePreparation::create(
+          {.distance = maxDistance, .verificationRounds = maxDistance})),
+      /*maxOps=*/200));
   test::expectJeffLoopLimit(
       value(LogicalStatePreparation::create({.distance = maxDistance})),
       value(LogicalStatePreparation::create({.distance = maxDistance + 1})),

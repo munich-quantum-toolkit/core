@@ -21,17 +21,26 @@
 #include <cassert>
 #include <string>
 #include <string_view>
+#include <system_error>
 
 namespace mqt::bench {
 
 LogicalStatePreparation::LogicalStatePreparation(
     LogicalStatePreparationOptions options)
-    : BenchmarkBase(options, 1) {}
+    : BenchmarkBase(options, options.verificationRounds ? 2 : 1) {}
 
 llvm::Expected<LogicalStatePreparation>
 LogicalStatePreparation::create(LogicalStatePreparationOptions options) {
   if (auto error = validateFields(options, "logical-state-preparation")) {
     return error;
+  }
+  if (options.verificationRounds &&
+      (options.distance < 3 ||
+       *options.verificationRounds < (options.distance - 1) / 2)) {
+    return llvm::createStringError(
+        std::errc::invalid_argument,
+        "verified preparation requires distance >= 3 and at least "
+        "floor((distance - 1) / 2) verification rounds");
   }
   return LogicalStatePreparation(options);
 }
@@ -39,7 +48,7 @@ LogicalStatePreparation::create(LogicalStatePreparationOptions options) {
 double
 LogicalStatePreparation::probability(const std::string_view outcome) const {
   assert(!validateOutcome(outcome, output_.width));
-  return outcome == "0" ? 1. : 0.;
+  return outcome.find('1') == std::string_view::npos ? 1. : 0.;
 }
 
 llvm::Expected<Evaluation>

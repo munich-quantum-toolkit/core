@@ -82,7 +82,10 @@ ReferenceBenchmark = (
             grover_weak_measurement.Grover(grover_weak_measurement.Options(marked_bitstring="10")),
             id="weak-grover",
         ),
-        pytest.param(logical_state_preparation.LogicalStatePreparation(), id="logical-state-preparation"),
+        pytest.param(
+            logical_state_preparation.LogicalStatePreparation(logical_state_preparation.Options(verification_rounds=2)),
+            id="logical-state-preparation",
+        ),
         pytest.param(magic_state_distillation.MagicStateDistillation(), id="distillation"),
         pytest.param(mbqc.MBQC(), id="mbqc"),
         pytest.param(

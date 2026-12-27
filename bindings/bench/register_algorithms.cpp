@@ -187,14 +187,18 @@ registerLogicalStatePreparation(nb::module_& parent) {
 
 Must be at least two. The data register must fit a signed 64-bit
 circuit dimension.)pb",
+          R"pb(Number of flagged X and Z verification rounds.
+
+Requires distance at least three and at least (distance - 1) // 2 rounds.
+Omit for ideal preparation.)pb",
       });
   auto logicalStatePreparation = nb::class_<bench::LogicalStatePreparation>(
       m, "LogicalStatePreparation",
       R"pb(A validated logical state preparation benchmark.
 
-The circuit prepares logical zero in a planar surface code using ideal
-site measurements and conditional Z corrections. It decodes the state
-and checks all data qubits. The one-bit result is zero on success.)pb");
+The circuit prepares logical zero in a planar surface code. Bit zero
+reports a failed check of the decoded state. With verification enabled,
+bit one reports rejection before decoding.)pb");
   registerBenchmarkAPI(logicalStatePreparation,
                        "options"_a = bench::LogicalStatePreparationOptions{});
   return logicalStatePreparation;

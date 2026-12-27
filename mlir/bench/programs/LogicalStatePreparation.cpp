@@ -32,12 +32,17 @@ SmallVector<Value>
 logicalStatePreparation(qc::QCProgramBuilder& builder,
                         const LogicalStatePreparation& benchmark) {
   const auto distance = static_cast<int64_t>(benchmark.options().distance);
+  const auto rounds = benchmark.options().verificationRounds;
   const auto sites = distance * (distance - 1);
   const auto size = 2 * sites + 1;
   auto data = builder.allocQubitRegisterStorage(size, "data");
-  auto ancillas = builder.allocQubitRegisterStorage(sites, "ancillas");
-  auto syndrome = builder.allocClassicalBitRegister(
-      distance - 1, "syndrome", cbit::Initialization::Undefined);
+  auto ancillas =
+      builder.allocQubitRegisterStorage(rounds ? 2 : sites, "ancillas");
+  Value syndrome;
+  if (!rounds) {
+    syndrome = builder.allocClassicalBitRegister(
+        distance - 1, "syndrome", cbit::Initialization::Undefined);
+  }
   auto result = builder.allocClassicalBitRegister(
       static_cast<int64_t>(benchmark.output().width), benchmark.output().name);
   auto zero = builder.indexConstant(0);
@@ -52,7 +57,19 @@ logicalStatePreparation(qc::QCProgramBuilder& builder,
   };
 
   // Store each column's d vertical edges, then any edges to its right.
-  // Relative to the upper edge, the horizontal offsets are 1-d and d.
+  // The dual lattice exchanges rows and columns. Each boundary loop
+  // runs at most once with bounds the OpenQASM importer can prove.
+  const auto sides = [&](Value major, Value top, bool isX, const auto& touch) {
+    builder.scfFor(major, rows, rows, [&](Value) {
+      touch(builder.loadQubit(data, add(top, columns)));
+    });
+    builder.scfFor(zero, major, rows, [&](Value) {
+      auto left = isX ? arith::SubIOp::create(builder, top, rows).getResult()
+                      : add(top, rows);
+      touch(builder.loadQubit(data, left));
+    });
+  };
+
   const auto sweep = [&](bool decode) {
     builder.scfFor(zero, columns, one, [&](Value column) {
       auto ancillaBase = arith::MulIOp::create(builder, column, rows);
@@ -65,24 +82,26 @@ logicalStatePreparation(qc::QCProgramBuilder& builder,
         auto upper = builder.loadQubit(data, top);
         auto control = upper;
         if (!decode) {
-          control = builder.loadQubit(ancillas, add(ancillaBase, row));
+          control = builder.loadQubit(ancillas,
+                                      rounds ? zero : add(ancillaBase, row));
+          if (rounds) {
+            builder.reset(control);
+          }
           builder.h(control);
           builder.cx(control, upper);
         }
-        // The X checks fit in four CNOT layers. Each side runs at most
-        // once with bounds the OpenQASM importer can prove.
-        builder.scfFor(column, rows, rows, [&](Value) {
-          builder.cx(control, builder.loadQubit(data, add(top, columns)));
-        });
-        builder.scfFor(zero, column, rows, [&](Value) {
-          auto left = arith::SubIOp::create(builder, top, rows);
-          builder.cx(control, builder.loadQubit(data, left));
-        });
-        builder.cx(control, builder.loadQubit(data, add(top, one)));
+        sides(column, top, /*isX=*/true,
+              [&](Value edge) { builder.cx(control, edge); });
+        auto below = builder.loadQubit(data, add(top, one));
+        builder.cx(control, below);
         builder.h(control);
+        if (!decode && rounds) {
+          // A correction flips the next check, carrying parity down the column.
+          builder.scfIf(builder.measure(control), [&] { builder.z(below); });
+        }
         return control;
       };
-      if (decode) {
+      if (decode || rounds) {
         builder.scfFor(zero, rows, one, site);
         return;
       }
@@ -113,6 +132,49 @@ logicalStatePreparation(qc::QCProgramBuilder& builder,
     });
   };
   sweep(/*decode=*/false);
+
+  if (rounds) {
+    auto plus = builder.loadQubit(ancillas, zero);
+    auto target = builder.loadQubit(ancillas, one);
+    // The syndrome and flag exchange roles between X and Z checks.
+    const auto check = [&](bool isX, Value major, Value minor) {
+      auto base = arith::MulIOp::create(builder, isX ? major : minor, stride);
+      auto top = add(base, isX ? minor : major);
+      builder.reset(plus);
+      builder.reset(target);
+      builder.h(plus);
+      const auto touch = [&](Value edge) {
+        if (isX) {
+          builder.cx(plus, edge);
+        } else {
+          builder.cx(edge, target);
+        }
+      };
+      // Peham et al., Fig. 8. Bracket the middle contacts to flag hook errors.
+      touch(builder.loadQubit(data, top));
+      builder.cx(plus, target);
+      sides(major, top, isX, touch);
+      builder.cx(plus, target);
+      touch(builder.loadQubit(data, add(top, isX ? one : stride)));
+      builder.h(plus);
+      auto xBit = builder.measure(plus);
+      auto zBit = builder.measure(target);
+      return arith::OrIOp::create(builder, xBit, zBit).getResult();
+    };
+    builder.scfFor(zero, static_cast<int64_t>(*rounds), one, [&](Value) {
+      builder.scfFor(zero, columns, one, [&](Value major) {
+        builder.scfFor(zero, rows, one, [&](Value minor) {
+          auto site = check(/*isX=*/true, major, minor);
+          auto plaquette = check(/*isX=*/false, major, minor);
+          auto bad = arith::OrIOp::create(builder, site, plaquette);
+          auto rejected = arith::OrIOp::create(
+              builder, builder.loadClassicalBit(result, one), bad);
+          builder.storeClassicalBit(rejected, result, one);
+        });
+      });
+    });
+  }
+
   sweep(/*decode=*/true);
 
   auto failed =

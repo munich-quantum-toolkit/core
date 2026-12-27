@@ -41,6 +41,7 @@
 #include <string_view>
 #include <utility>
 #include <variant>
+#include <vector>
 
 namespace mqt::bench {
 
@@ -186,6 +187,30 @@ TEST(GenerateProgramTest,
                           2048);
   expectOpenQASMRoundTrip(llvm::cantFail(Shor::create({.number = 15})), 64);
   expectOpenQASMRoundTrip(llvm::cantFail(LogicalStatePreparation::create()), 8);
+  expectOpenQASMRoundTrip(llvm::cantFail(LogicalStatePreparation::create(
+                              {.verificationRounds = 2})),
+                          8);
+}
+
+TEST(GenerateProgramTest, RoutesRepeatedChecksAtSurfaceCodeBoundaries) {
+  const auto benchmark = llvm::cantFail(
+      LogicalStatePreparation::create({.verificationRounds = 2}));
+  // A zero-trip boundary loop must not expose an out-of-range neighbor
+  // when the mapper specializes the checks inside a repeated round.
+  std::vector<CompilerTarget::Coupling> line;
+  for (size_t i = 1; i < 15; ++i) {
+    line.emplace_back(i - 1, i);
+  }
+  const auto target = llvm::cantFail(CompilerTarget::create(
+      15, CompilerTarget::Connectivity::fromCouplings(line),
+      CompilerTarget::NativeOperations::unrestricted()));
+  const TargetEnvironment env(
+      target, llvm::cantFail(PayloadSpecification::forProgramFormat(
+                  ProgramFormat::QIRAdaptive)));
+  auto compiled = runDefaultPipeline(
+      CompilerInput{::mqt::test::value(generate(benchmark))}, env);
+  MQT_ASSERT_SUCCESS(compiled);
+  expectQIRSampling(benchmark, std::get<QIRProgram>(std::move(*compiled)), 8);
 }
 
 template <class Benchmark>

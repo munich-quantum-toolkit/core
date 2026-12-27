@@ -413,15 +413,18 @@ template <class T, size_t N>
 }
 
 template <class Options, class T, size_t N>
-[[nodiscard]] Json fieldJSON(const Field<Options, T, N>& field,
-                             const Options& options) {
+void addField(llvm::json::Object& parameters, const Field<Options, T, N>& field,
+              const Options& options) {
   const auto& value = options.*field.member;
+  const llvm::StringRef name(field.name);
   if constexpr (N != 0) {
-    return spelling(field.spellings, value);
+    parameters.try_emplace(name, spelling(field.spellings, value));
   } else if constexpr (IS_OPTIONAL<T>) {
-    return *value;
+    if (value) {
+      parameters.try_emplace(name, *value);
+    }
   } else {
-    return value;
+    parameters.try_emplace(name, value);
   }
 }
 
@@ -431,9 +434,7 @@ template <class Benchmark>
   if constexpr (HasOptions<Benchmark>) {
     std::apply(
         [&](const auto&... fields) {
-          ((parameters[llvm::StringRef(fields.name)] =
-                fieldJSON(fields, benchmark.options())),
-           ...);
+          (addField(parameters, fields, benchmark.options()), ...);
         },
         OptionsOf<Benchmark>::FIELDS);
   }
@@ -559,7 +560,7 @@ template <class Benchmark>
 
 [[nodiscard]] Json referenceJSON(const LogicalStatePreparation& benchmark) {
   return analyticReferenceJSON(benchmark.output(), "logical_state_preparation",
-                               "0");
+                               std::string(benchmark.output().width, '0'));
 }
 
 [[nodiscard]] Json referenceJSON(const MagicStateDistillation& benchmark) {

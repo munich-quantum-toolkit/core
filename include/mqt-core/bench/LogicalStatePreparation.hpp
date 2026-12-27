@@ -17,6 +17,9 @@
 #include "llvm/Support/Error.h"
 
 #include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <optional>
 #include <string_view>
 #include <tuple>
 
@@ -35,18 +38,26 @@ struct LogicalStatePreparationOptions {
   /// Must be at least two. The data register must fit a signed 64-bit
   /// circuit dimension.
   size_t distance = 3;
+  /// Number of flagged X and Z verification rounds.
+  ///
+  /// Requires distance at least three and at least \f$\lfloor(d-1)/2\rfloor\f$
+  /// rounds. Omit for ideal preparation.
+  std::optional<size_t> verificationRounds = std::nullopt;
 
   static constexpr std::tuple FIELDS{
       integer("distance", &LogicalStatePreparationOptions::distance, 2,
               MAX_DISTANCE, Presence::Optional),
+      integer("verification_rounds",
+              &LogicalStatePreparationOptions::verificationRounds, 1,
+              std::numeric_limits<int32_t>::max(), Presence::Optional),
   };
 };
 
 /// A validated logical state preparation benchmark.
 ///
-/// The circuit prepares logical zero in a planar surface code using ideal
-/// site measurements and conditional Z corrections. It decodes the state
-/// and checks all data qubits. The one-bit result is zero on success.
+/// The circuit prepares logical zero in a planar surface code. Bit zero
+/// reports a failed check of the decoded state. With verification enabled,
+/// bit one reports rejection before decoding.
 class LogicalStatePreparation final
     : public BenchmarkBase<LogicalStatePreparation,
                            LogicalStatePreparationOptions> {
