@@ -346,9 +346,10 @@ verifyParameterGroup(Operation* operation, const Attribute attribute) {
     return operation->emitError()
            << "parameter-group string metadata is invalid";
   }
-  if (!groupIndex.getType().isInteger(64) ||
+  if (!groupIndex.getType().isSignlessInteger(64) ||
       groupIndex.getValue().isNegative() ||
-      !groupSize.getType().isInteger(64) || groupSize.getValue().isNegative()) {
+      !groupSize.getType().isSignlessInteger(64) ||
+      groupSize.getValue().isNegative()) {
     return operation->emitError()
            << "parameter-group index and size must be nonnegative i64 "
               "integers";
