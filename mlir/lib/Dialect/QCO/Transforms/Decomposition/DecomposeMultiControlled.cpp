@@ -2341,6 +2341,16 @@ struct DecomposeControlledGatePattern final : OpRewritePattern<CtrlOp> {
     if (op.getNumTargets() != 1) {
       return failure();
     }
+    if (isa<HOp>(inner.getOperation())) {
+      // H = RY(-π/4) X RY(π/4). Only the X needs controls.
+      SmallVector<Value> wires(op.getInputQubits());
+      GateEmitter emitter(rewriter, op.getLoc(), wires);
+      emitter.ry(numControls, K_PI / 4);
+      emitter.x(llvm::to_vector(llvm::seq(numControls + 1)));
+      emitter.ry(numControls, -K_PI / 4);
+      rewriter.replaceOp(op, wires);
+      return success();
+    }
     if (isa<YOp>(inner.getOperation())) {
       // Y = S X S†; the new MCX reuses this pass's width selection.
       rewriter.setInsertionPoint(op);

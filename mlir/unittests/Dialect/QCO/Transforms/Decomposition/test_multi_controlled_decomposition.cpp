@@ -2374,68 +2374,40 @@ TEST_F(MultiControlledDecompositionTest,
   }
 }
 
-TEST_F(MultiControlledDecompositionTest, LeavesUnsupportedCtrlUntouched) {
-  auto moduleOp =
-      QCOProgramBuilder::build(context(), [](QCOProgramBuilder& builder) {
-        builder.mch({builder.staticQubit(0), builder.staticQubit(1)},
-                    builder.staticQubit(2));
-        // This two-target body passes min-qubits but is not lowered.
-        std::ignore =
-            builder.cdcx(builder.staticQubit(3), builder.staticQubit(4),
-                         builder.staticQubit(5));
-        return SmallVector<Value>{};
-      });
-  ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(runDecomposeMultiControlled(moduleOp.get()).succeeded());
-  EXPECT_EQ(countMultiControlledOps(moduleOp.get(), 2), 1U);
-
-  size_t mchCount = 0;
-  size_t controlledDcx = 0;
-  moduleOp->walk([&](CtrlOp op) {
-    auto inner =
-        mlir::mqt::getSoleBodyUnitary<UnitaryOpInterface>(*op.getBody());
-    if (op.getNumTargets() == 2) {
-      if (inner && isa<DCXOp>(inner.getOperation())) {
-        ++controlledDcx;
-      }
-    }
-    if (op.getNumControls() < 2) {
-      return;
-    }
-    if (inner && isa<HOp>(inner.getOperation())) {
-      ++mchCount;
-    }
+TEST_F(MultiControlledDecompositionTest, ControlledHadamardPreservesPhase) {
+  auto moduleOp = QCOProgramBuilder::build(context(), [](QCOProgramBuilder& b) {
+    b.mch({b.staticQubit(0), b.staticQubit(1)}, b.staticQubit(2));
+    return SmallVector<Value>{};
   });
-  EXPECT_EQ(mchCount, 1U);
-  EXPECT_EQ(controlledDcx, 1U);
+  ASSERT_TRUE(moduleOp);
+  ASSERT_TRUE(succeeded(runDecomposeMultiControlled(*moduleOp)));
+  expectFullyDecomposed(*moduleOp);
+  constexpr auto h = dd::SQRT2_2;
+  expectImplementsControlledGate(*moduleOp->getOps<func::FuncOp>().begin(), 2,
+                                 {h, h, h, -h}, 2);
 }
 
 TEST_F(MultiControlledDecompositionTest,
        KeepsAdjacentUnsupportedControlsSeparate) {
-  for (const size_t numControls : {1U, 2U}) {
-    SCOPED_TRACE(numControls);
+  for (const size_t k : {1U, 2U}) {
+    SCOPED_TRACE(k);
     auto moduleOp =
-        QCOProgramBuilder::build(context(), [&](QCOProgramBuilder& builder) {
-          SmallVector<Value> controls{builder.staticQubit(0)};
-          if (numControls == 2) {
-            controls.push_back(builder.staticQubit(1));
+        QCOProgramBuilder::build(context(), [&](QCOProgramBuilder& b) {
+          SmallVector<Value> controls{b.staticQubit(0)};
+          if (k == 2) {
+            controls.push_back(b.staticQubit(1));
           }
-          auto target = builder.staticQubit(numControls);
-          for (size_t i = 0; i < 2; ++i) {
-            auto [nextControls, nextTarget] =
-                builder.ctrl(controls, target,
-                             [&](Value qubit) { return builder.h(qubit); });
-            controls.assign(nextControls.begin(), nextControls.end());
-            target = nextTarget;
-          }
+          auto [next, targets] =
+              b.mcdcx(controls, b.staticQubit(k), b.staticQubit(k + 1));
+          b.mcdcx(next, targets.first, targets.second);
           return SmallVector<Value>{};
         });
     ASSERT_TRUE(moduleOp);
     ASSERT_TRUE(succeeded(runDecomposeMultiControlled(*moduleOp)));
     size_t count = 0;
     moduleOp->walk([&](CtrlOp op) {
-      EXPECT_EQ(op.getNumControls(), numControls);
-      EXPECT_TRUE(isa_and_nonnull<HOp>(
+      EXPECT_EQ(op.getNumControls(), k);
+      EXPECT_TRUE(isa_and_nonnull<DCXOp>(
           mlir::mqt::getSoleBodyUnitary<UnitaryOpInterface>(*op.getBody())
               .getOperation()));
       ++count;

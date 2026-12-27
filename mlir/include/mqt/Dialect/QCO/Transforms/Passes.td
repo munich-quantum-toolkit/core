@@ -993,7 +993,7 @@ def DecomposeMultiControlled
   let description = [{
     Decomposes multi-qubit controlled operations that act on at least
     `min-qubits` qubits (default 3: everything wider than a two-qubit gate).
-    Supported shapes: `qco.ctrl` with a sole `qco.x`, `qco.y`, `qco.z`,
+    Supported shapes: `qco.ctrl` with a sole `qco.x`, `qco.y`, `qco.z`, `qco.h`,
     `qco.s`, `qco.sdg`, `qco.t`, `qco.tdg`, `qco.sx`, `qco.sxdg`,
     `qco.rx`, `qco.ry`, `qco.rz`, `qco.rxx`, `qco.ryy`, `qco.rzx`, `qco.rzz`,
     `qco.swap`, or `qco.p` body, and
@@ -1024,6 +1024,7 @@ def DecomposeMultiControlled
     | X/Z | 5–9 | Phase-corrected MCP(π) via relative-phase RZ half-gates |
     | X/Z | 10–23 | da Silva-Park SP22 MCP(π) core (`H · MCP(π) · H` for X) |
     | X/Z | ≥24 | Huang-Palsberg (HP24) phase ladder with relative-phase partitioned incrementers |
+    | H | ≥3 | X decomposition with RY(π/4) before and RY(−π/4) after on the target |
     | Y | ≥3 | X decomposition with `S†` before and `S` after on the target |
     | RX/RY/RZ | 3–4 | Gray-code rotations on the target |
     | RX/RY/RZ | ≥5 | Relative-phase control halves with quarter-angle RZ rotations; basis changes give RX/RY |
