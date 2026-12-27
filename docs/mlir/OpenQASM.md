@@ -759,10 +759,13 @@ cannot guarantee initialization. Import represents the example as one
 `scf.while` operation. It accepts constant-true loops but does not prove that
 they terminate.
 
-Allocate qubits, arrays, and output registers in the entry block. Local bit
-registers may be allocated inside loops and conditionals. Unsupported scalar
-types, operations, captures, or runtime gate parameters produce a
-target-specific diagnostic without writing partial output.
+Allocate arrays and output registers in the entry block. Local bit registers may
+be allocated inside loops and conditionals. When exporting OpenQASM 3 without a
+target, the entry point can also allocate and release individual scratch qubits
+in these blocks. The exporter declares one global qubit per allocation site and
+resets it each time the allocation runs. Unsupported scalar types, operations,
+captures, or runtime gate parameters produce a target-specific diagnostic
+without writing partial output.
 
 #### Gate names and source names
 

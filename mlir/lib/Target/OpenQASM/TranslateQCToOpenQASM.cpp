@@ -1551,11 +1551,24 @@ private:
     return success();
   }
 
+  void collectQubit(qc::AllocOp alloc) {
+    const auto name = qubitRegisterName(registerNameHint(alloc.getLoc()));
+    Resource resource{
+        .kind = ResourceKind::Qubit,
+        .name = name,
+        .scalar = true,
+    };
+    resources.try_emplace(alloc.getResult(), std::move(resource));
+    resourceOrder.push_back(alloc.getResult());
+    valueNames.try_emplace(alloc.getResult(), name);
+  }
+
   [[nodiscard]] LogicalResult collectProgramShape(bool entryPoint = true) {
     // Debug names must yield to declared registers, regardless of operation
     // order.
     auto& entry = function.getBody().front();
     SmallVector<cbit::AllocOp> localBits;
+    SmallVector<qc::AllocOp> scratch;
     SmallVector<bufferization::MaterializeInDestinationOp> initializations;
     function.walk([&](Operation* operation) {
       if (const auto name = operation->getAttrOfType<StringAttr>(
@@ -1566,6 +1579,10 @@ private:
         if (alloc->getBlock() != &entry) {
           localBits.push_back(alloc);
         }
+      } else if (auto qubit = dyn_cast<qc::AllocOp>(operation);
+                 qubit && qubit->getBlock() != &entry && entryPoint &&
+                 !version2_ && !moduleOp->hasAttr(mqt::TargetEnvAttr::name)) {
+        scratch.push_back(qubit);
       } else if (auto init =
                      dyn_cast<bufferization::MaterializeInDestinationOp>(
                          operation)) {
@@ -1587,16 +1604,7 @@ private:
     }
     for (Operation& operation : entry.getOperations()) {
       if (auto alloc = dyn_cast<qc::AllocOp>(&operation)) {
-        const auto name = qubitRegisterName(registerNameHint(alloc.getLoc()));
-        Resource resource{
-            .kind = ResourceKind::Qubit,
-            .name = name,
-            .width = 1,
-            .scalar = true,
-        };
-        resources.try_emplace(alloc.getResult(), resource);
-        resourceOrder.push_back(alloc.getResult());
-        valueNames.try_emplace(alloc.getResult(), name);
+        collectQubit(alloc);
         continue;
       }
       if (auto alloc = dyn_cast<cbit::AllocOp>(&operation)) {
@@ -1705,6 +1713,9 @@ private:
       resourceOrder.push_back(alloc.getResult());
     }
 
+    for (auto qubit : scratch) {
+      collectQubit(qubit);
+    }
     if (!initializations.empty()) {
       DominanceInfo dominance(function);
       for (auto init : initializations) {
@@ -2211,6 +2222,12 @@ private:
     }
     if (isa<qc::AllocOp, memref::AllocOp, memref::AllocaOp>(&operation) &&
         operation.getBlock() != &function.getBody().front()) {
+      // OpenQASM declares qubits globally. Start each local lifetime in |0⟩.
+      if (auto alloc = dyn_cast<qc::AllocOp>(&operation);
+          alloc && resources.contains(alloc.getResult())) {
+        *output << "reset " << resources.at(alloc.getResult()).name << ";\n";
+        return success();
+      }
       return fail(&operation, "resource allocation inside control flow is not "
                               "supported; allocate resources before the loop");
     }
