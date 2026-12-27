@@ -12,7 +12,6 @@
 #include "bench/MBQC.hpp"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
-#include "mqt/bench/Generate.h"
 
 #include "TestUtils.h"
 #include "support/TestSupport.hpp"
@@ -67,8 +66,7 @@ TEST(GenerateProgramTest, SamplesCorrectedMBQCRotationAfterJeffRoundTrip) {
 TEST(GenerateProgramTest, SerializesWideMBQCWithCompactLoops) {
   constexpr size_t maxQubits = std::numeric_limits<int32_t>::max();
   const auto wide = value(MBQC::create({.qubits = maxQubits}));
-  test::expectStructuredCircuit(wide);
-  test::expectJeffRoundTrip(value(generate(wide)));
+  test::expectJeffRoundTrip(test::expectStructuredCircuit(wide));
 
   // The cluster size is a signed 32-bit loop bound in jeff.
   auto oversized =

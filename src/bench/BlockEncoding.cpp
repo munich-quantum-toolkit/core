@@ -16,6 +16,7 @@
 
 #include "EvaluationUtils.hpp" // IWYU pragma: keep
 
+#include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/Error.h"
 
 #include <cassert>
@@ -36,10 +37,11 @@ BlockEncoding::create(BlockEncodingOptions options) {
 
 double BlockEncoding::probability(const std::string_view outcome) const {
   assert(!validateOutcome(outcome, output_.width));
-  if (outcome.front() == '0') {
-    return outcome.back() == '0' ? 0.5 : 0.125;
-  }
-  return outcome.back() == '0' ? 0.375 : 0.;
+  return llvm::StringSwitch<double>(outcome)
+      .Case("00", 0.5)
+      .Case("01", 0.125)
+      .Case("10", 0.375)
+      .Default(0.);
 }
 
 template class BenchmarkBase<BlockEncoding, BlockEncodingOptions>;

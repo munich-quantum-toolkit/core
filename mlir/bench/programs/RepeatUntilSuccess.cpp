@@ -12,7 +12,6 @@
 
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
 
-#include "PauliString.h"
 #include "Programs.h"
 
 #include "mlir/IR/Value.h"
@@ -26,9 +25,9 @@ using namespace mlir;
 
 SmallVector<Value> repeatUntilSuccess(qc::QCProgramBuilder& builder,
                                       const RepeatUntilSuccess& benchmark) {
-  auto ancilla = builder.allocQubit();
   const auto size = static_cast<int64_t>(benchmark.options().dataQubits);
   auto data = builder.allocQubitRegisterStorage(size, "data");
+  auto ancilla = builder.allocQubit();
   auto first = builder.loadQubit(data, builder.indexConstant(0));
   auto result = builder.allocClassicalBitRegister(
       static_cast<int64_t>(benchmark.output().width), benchmark.output().name);
@@ -39,9 +38,9 @@ SmallVector<Value> repeatUntilSuccess(qc::QCProgramBuilder& builder,
         // X.
         builder.h(ancilla);
         builder.t(ancilla);
-        detail::applyControlledXString(builder, ancilla, data, size);
+        applyFanOut(builder, ancilla, data, 0, size);
         builder.h(ancilla);
-        detail::applyControlledXString(builder, ancilla, data, size);
+        applyFanOut(builder, ancilla, data, 0, size);
         builder.t(ancilla);
         builder.h(ancilla);
 
@@ -56,7 +55,7 @@ SmallVector<Value> repeatUntilSuccess(qc::QCProgramBuilder& builder,
 
   // Measure Y on the first data qubit and X on the rest, returning parity.
   builder.sdg(first);
-  detail::measureXParity(builder, data, size, first, result);
+  measureXParity(builder, data, size, result);
   return {result};
 }
 

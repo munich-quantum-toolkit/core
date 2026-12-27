@@ -45,15 +45,10 @@ SmallVector<Value> syndromeMeasurementAndCorrection(
   auto end = builder.indexConstant(size);
   auto limit = builder.indexConstant(size / 2);
   auto first = builder.loadQubit(data, zero);
-  const auto fanOut = [&] {
-    builder.scfFor(one, end, one, [&](Value i) {
-      builder.cx(first, builder.loadQubit(data, i));
-    });
-  };
 
   builder.h(reference);
   builder.cx(reference, first);
-  fanOut();
+  applyFanOut(builder, first, data, 1, size);
 
   auto noFlip = builder.boolConstant(false);
   const auto countBit = [&](Value count, Value bit) {
@@ -101,7 +96,7 @@ SmallVector<Value> syndromeMeasurementAndCorrection(
   });
 
   // Undo the encoding and Bell preparation, then check the data and reference.
-  fanOut();
+  applyFanOut(builder, first, data, 1, size);
   builder.cx(reference, first);
   builder.h(reference);
   auto referenceBit = builder.measure(reference);

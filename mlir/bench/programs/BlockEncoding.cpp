@@ -12,7 +12,6 @@
 
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
 
-#include "PauliString.h"
 #include "Programs.h"
 
 #include "mlir/IR/Value.h"
@@ -25,14 +24,6 @@ namespace mqt::bench {
 
 using namespace mlir;
 
-static void applyBlockEncoding(qc::QCProgramBuilder& builder, Value ancilla,
-                               Value data, int64_t size) {
-  constexpr auto angle = std::numbers::pi / 3.;
-  builder.ry(angle, ancilla);
-  detail::applyControlledXString(builder, ancilla, data, size);
-  builder.ry(-angle, ancilla);
-}
-
 SmallVector<Value> blockEncoding(qc::QCProgramBuilder& builder,
                                  const BlockEncoding& benchmark) {
   auto ancilla = builder.allocQubit();
@@ -42,11 +33,14 @@ SmallVector<Value> blockEncoding(qc::QCProgramBuilder& builder,
   auto result = builder.allocClassicalBitRegister(
       static_cast<int64_t>(benchmark.output().width), benchmark.output().name);
 
-  applyBlockEncoding(builder, ancilla, data, size);
+  constexpr auto angle = std::numbers::pi / 3.;
+  builder.ry(angle, ancilla);
+  applyFanOut(builder, ancilla, data, 0, size);
+  builder.ry(-angle, ancilla);
 
   auto failure = builder.measure(ancilla, result, 1);
   builder.scfIf(failure, [&] { builder.z(first); });
-  detail::measureXParity(builder, data, size, first, result);
+  measureXParity(builder, data, size, result);
   return {result};
 }
 

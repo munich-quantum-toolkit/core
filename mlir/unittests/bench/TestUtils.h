@@ -117,11 +117,11 @@ template <class Op> [[nodiscard]] size_t countOps(mlir::ModuleOp moduleOp) {
 }
 
 template <class Benchmark>
-void expectStructuredCircuit(const Benchmark& benchmark) {
-  auto program = generate(benchmark);
-  ASSERT_TRUE(mlir::succeeded(program));
-  EXPECT_GT(countOps<mlir::scf::ForOp>(program->module()), 0U);
-  EXPECT_LT(countOperations(program->module()), 100U);
+mlir::QCProgram expectStructuredCircuit(const Benchmark& benchmark) {
+  auto program = ::mqt::test::value(generate(benchmark));
+  EXPECT_GT(countOps<mlir::scf::ForOp>(program.module()), 0U);
+  EXPECT_LT(countOperations(program.module()), 100U);
+  return program;
 }
 
 [[nodiscard]] inline mlir::QCOProgram

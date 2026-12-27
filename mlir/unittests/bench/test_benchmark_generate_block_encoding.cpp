@@ -9,7 +9,6 @@
  */
 
 #include "bench/BlockEncoding.hpp"
-#include "mqt/bench/Generate.h"
 
 #include "PortableExecution.h"
 #include "TestUtils.h"
@@ -30,15 +29,22 @@ using ::mqt::test::value;
 
 TEST(GenerateProgramTest, SamplesBlockEncodingAgainstReference) {
   test::expectSamplingMatchesReference(value(BlockEncoding::create()));
-  test::expectPortableExecution(value(BlockEncoding::create({.dataQubits = 3})),
-                                2048);
+  const auto benchmark = value(BlockEncoding::create({.dataQubits = 3}));
+  test::expectPortableExecution(benchmark, 2048);
+
+  // Skipping the same wire in both loops preserves the distribution.
+  auto program = value(test::generateQCO(benchmark));
+  ASSERT_TRUE(mlir::succeeded(
+      program.runPassPipeline("func.func(quantum-loop-unroll)")));
+  const auto counts = program.inspect().gateCounts;
+  EXPECT_EQ(counts.at("cx"), 5U);
+  EXPECT_EQ(counts.at("h"), 1U);
 }
 
 TEST(GenerateProgramTest, SerializesWideBlockEncodingWithCompactLoops) {
   constexpr size_t maxQubits = std::numeric_limits<int32_t>::max();
   const auto wide = value(BlockEncoding::create({.dataQubits = maxQubits}));
-  test::expectStructuredCircuit(wide);
-  test::expectJeffRoundTrip(value(generate(wide)));
+  test::expectJeffRoundTrip(test::expectStructuredCircuit(wide));
 
   // The number of data qubits is a signed 32-bit loop bound in jeff.
   auto oversized = value(test::generateQCO(

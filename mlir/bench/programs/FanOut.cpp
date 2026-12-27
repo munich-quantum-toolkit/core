@@ -24,6 +24,21 @@ namespace mqt::bench {
 
 using namespace mlir;
 
+void applyFanOut(qc::QCProgramBuilder& builder, Value control, Value targets,
+                 int64_t begin, int64_t end) {
+  builder.scfFor(begin, end, 1, [&](Value i) {
+    builder.cx(control, builder.loadQubit(targets, i));
+  });
+}
+
+void measureXParity(qc::QCProgramBuilder& builder, Value data, int64_t size,
+                    Value result) {
+  // Conjugating X on the control by each CX extends it to that target.
+  auto last = builder.loadQubit(data, builder.indexConstant(size - 1));
+  applyFanOut(builder, last, data, 0, size - 1);
+  builder.h(last).measure(last, result, 0);
+}
+
 SmallVector<Value> fanOut(qc::QCProgramBuilder& builder,
                           const FanOut& benchmark) {
   const auto size = static_cast<int64_t>(benchmark.options().controls);
@@ -35,22 +50,15 @@ SmallVector<Value> fanOut(qc::QCProgramBuilder& builder,
 
   builder.h(target);
 
-  const auto fanOutTarget = [&] {
-    builder.scfFor(1, size, 1, [&](Value iv) {
-      builder.cx(target, builder.loadQubit(targets, iv));
-    });
-  };
-  fanOutTarget();
+  applyFanOut(builder, target, targets, 1, size);
   // Figure 5's fixed phase is S, not the usual Rz(pi/2) gate.
   builder.scfFor(0, size, 1, [&](Value iv) {
     auto control = builder.loadQubit(controls, iv);
     builder.h(control);
     builder.cs(control, builder.loadQubit(targets, iv));
   });
-  fanOutTarget();
-
-  builder.h(target);
-  builder.measure(target, result, 0);
+  applyFanOut(builder, target, targets, 1, size);
+  builder.h(target).measure(target, result, 0);
   auto one = builder.indexConstant(1);
   builder.scfFor(0, size, 1, [&](Value iv) {
     auto bit = arith::AddIOp::create(builder, iv, one);
