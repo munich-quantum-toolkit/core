@@ -551,13 +551,6 @@ private:
       return signalPassFailure();
     }
     const auto& target = environment.target();
-    if (target.nativeOperationsKind() ==
-            CompilerTarget::NativeOperations::Kind::Explicit &&
-        !target.synthesisBasis()) {
-      moduleOp.emitError(
-          "target compilation requires a single-qubit synthesis basis");
-      return signalPassFailure();
-    }
     if (failed(mqt::verifyEntryBlockQuantumAllocations(moduleOp))) {
       return signalPassFailure();
     }
@@ -1168,7 +1161,10 @@ void CompileForTargetPass::Search::populateOptimizations(
   pm.addPass(grouping != nullptr
                  ? qco::createCombineControlledGatesForRouting(*grouping)
                  : qco::createCombineControlledGates({.useTarget = true}));
-  pm.addPass(mqt::createSimplifyQuantum());
+  // Combining native gates can produce angles outside a discrete gate set.
+  if (target.synthesisBasis()) {
+    pm.addPass(mqt::createSimplifyQuantum());
+  }
   // Only calls and structured control flow can transfer constants across
   // blocks. Target preparation rejects unstructured branches.
   if (features.branches) {

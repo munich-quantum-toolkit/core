@@ -297,9 +297,7 @@ baseline.
 
 When a target is created from a QDMI device, it records the reported gate
 placements and calibration. Some gates may be available only on particular
-sites. Target compilation requires a common single-qubit synthesis basis on the
-sites retained for placement. The compiler checks each emitted operation at its
-assigned sites.
+sites. The compiler checks each emitted operation at its assigned sites.
 
 This interface supports circuit-model devices, but not neutral-atom zone models.
 The bundled SC targets describe hardware for compilation and do not execute
@@ -438,9 +436,12 @@ A candidate site need not support every operation in the circuit or be connected
 to every other candidate. Target preparation can narrow this set to a connected
 subset. If that subset lacks a common single-qubit synthesis basis, preparation
 excludes candidates that cannot support any complete single-qubit basis and
-tries placement once more. The retained sites must still share a basis. Missing
-optional gates do not exclude a site. Synthesis and target-conformance checks
-enforce the required gate support.
+tries placement once more. Missing optional gates do not exclude a site.
+
+Without a common basis, the compiler can still use native operations. For
+example, it can keep two fixed-angle rotations even when the target does not
+support their sum. Compilation fails if a remaining gate requires synthesis.
+This can include a SWAP inserted by routing or a CX in the reverse direction.
 
 A physical link may have no calibrated two-qubit gate. When all two-qubit
 operations list their placements, routing uses the union of those pairs. Either

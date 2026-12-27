@@ -118,9 +118,11 @@ constraints stay with the backend. A `CompilerTarget` omits backend control-flow
 support. For Qiskit output, this snapshot permits all control-flow forms
 supported by the exporter.
 
-The sites retained for placement must share a single-qubit synthesis basis. The
-compiler can use native two-qubit gates at their supported placements. Two-qubit
-decomposition requires a common entangler across the routing edges.
+The compiler can use native gates at their supported placements even without a
+common single-qubit synthesis basis. For example, a target with H, T and CX can
+run a GHZ circuit. MQT Core does not approximate arbitrary rotations with
+Clifford+T. Two-qubit decomposition requires a common entangler across the
+routing edges.
 
 When running a custom pipeline, attach a target environment to supply the
 payload limits and the mapping from site IDs to device wires.
