@@ -352,16 +352,19 @@ to the given style.
 
 :::{note}
 
-After configuring CMake with the `lint` preset, you can run {code}`clang-tidy`
-on a file by calling the following command:
+The `lint` preset enables the Python bindings. Activate your
+{ref}`development environment <development-setup>` and generate the headers
+before running {code}`clang-tidy`. Use the compilation database in
+{code}`build/lint` so that {code}`clang-tidy` uses the same flags as the
+compiler.
 
 ```console
-clang-tidy <FILE> -- -I <PATH_TO_INCLUDE_DIRECTORY>
+cmake --preset lint
+cmake --build --preset lint --target mqt-core-lint-headers
+clang-tidy -p build/lint src/dd/Package.cpp
 ```
 
-Here, {code}`<FILE>` is the file you want to analyze and
-{code}`<PATH_TO_INCLUDE_DIRECTORY>` is the path to the {code}`include` directory
-of the project.
+Replace {code}`src/dd/Package.cpp` with the source file you want to check.
 
 :::
 
@@ -411,12 +414,13 @@ in the {code}`bindings` directory.
 
 :::{tip}
 
-To build only the Python bindings, pass {code}`-DBUILD_MQT_CORE_BINDINGS=ON` to
-the CMake configure step. CMake will then try to find Python and the necessary
-dependencies ({code}`nanobind`) on your system and configure the respective
-targets. In [CLion][clion], you can enable an option to pass the current Python
-interpreter to CMake. Go to {code}`Preferences` ->
-{code}`Build, Execution, Deployment` -> {code}`CMake` ->
+To enable the Python bindings, pass {code}`-DBUILD_MQT_CORE_BINDINGS=ON` to the
+CMake configure step. To skip the C++ tests, also pass
+{code}`-DBUILD_MQT_CORE_TESTS=OFF`.
+
+CMake looks for Python and {code}`nanobind` on your system. In [CLion][clion],
+you can enable an option to pass the current Python interpreter to CMake. Go to
+{code}`Preferences` -> {code}`Build, Execution, Deployment` -> {code}`CMake` ->
 {code}`Python Integration` and check the box
 {code}`Pass Python Interpreter to CMake`. Alternatively, you can pass
 {code}`-DPython_ROOT_DIR=<PATH_TO_PYTHON>` to the configure step to point CMake
