@@ -150,10 +150,13 @@ logicalStatePreparation(qc::QCProgramBuilder& builder,
           builder.cx(edge, target);
         }
       };
-      // Peham et al., Fig. 8. Bracket the middle contacts to flag hook errors.
+      // Keep the flag CNOTs around the middle contacts (Peham et al., Fig. 8).
+      // They commute with every data CNOT and would otherwise cancel.
       touch(builder.loadQubit(data, top));
       builder.cx(plus, target);
+      builder.barrier({plus, target});
       sides(major, top, isX, touch);
+      builder.barrier({plus, target});
       builder.cx(plus, target);
       touch(builder.loadQubit(data, add(top, isX ? one : stride)));
       builder.h(plus);

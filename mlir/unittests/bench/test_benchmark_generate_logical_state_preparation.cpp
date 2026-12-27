@@ -10,6 +10,9 @@
 
 #include "bench/Evaluation.hpp"
 #include "bench/LogicalStatePreparation.hpp"
+#include "mqt/Compiler/Programs.h"
+#include "mqt/Compiler/Target.h"
+#include "mqt/Compiler/TargetEnvironment.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/QC/IR/QCOps.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
@@ -29,10 +32,12 @@
 #include "mlir/IR/Operation.h"
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/DenseSet.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <utility>
+#include <variant>
 
 namespace mqt::bench {
 
@@ -98,14 +103,24 @@ TEST(GenerateProgramTest, ChecksPlanarCodeStabilizersAndLogicalZero) {
 }
 
 TEST(GenerateProgramTest, RejectsFlaggedPreparationEvenWhenDataPasses) {
-  auto program = value(generate(
-      value(LogicalStatePreparation::create({.verificationRounds = 2}))));
-  auto entry = mlir::mqt::getEntryPoint(program.module());
+  const auto benchmark =
+      value(LogicalStatePreparation::create({.verificationRounds = 2}));
+  // Static placement exposes the commuting flag CNOTs to cancellation.
+  const TargetEnvironment env(
+      value(CompilerTarget::create(
+          15, CompilerTarget::Connectivity::allToAll(),
+          CompilerTarget::NativeOperations::unrestricted())),
+      value(PayloadSpecification::forProgramFormat(ProgramFormat::OpenQASM3)));
+  auto program = std::get<QCProgram>(value(
+      runDefaultPipeline(value(generate(benchmark)), ProgramFormat::QC, env)));
+  // Only the two recycled ancillas are reset.
+  llvm::SmallDenseSet<Value, 2> ancillas;
   qc::CtrlOp contact;
+  program.module().walk(
+      [&](qc::ResetOp op) { ancillas.insert(op.getQubit()); });
   program.module().walk([&](qc::CtrlOp cx) {
-    // Only the two recycled ancillas are loaded outside the check loops.
-    if (cx.getControl(0).getParentBlock() == &entry.front() &&
-        cx.getTarget(0).getParentBlock() == &entry.front()) {
+    if (ancillas.contains(cx.getControl(0)) &&
+        ancillas.contains(cx.getTarget(0))) {
       contact = cx;
     }
   });

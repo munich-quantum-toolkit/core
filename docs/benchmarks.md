@@ -518,8 +518,15 @@ stabilizers. Each fault can introduce an $X$ component on at most two edges up
 to a stabilizer, and $2s<d$ rules out an undetected logical $X$. Logical $Z$
 leaves $|0_L\rangle$ unchanged. The flags limit the residual error on accepted
 states to at most $s$ data qubits up to stabilizers. This assumes reliable
-classical control and the generated gate order. Routing and gate optimization
-can change how faults propagate.
+classical control and the generated gate order.
+
+**Check the compiled circuit before relying on fault tolerance.** Barriers keep
+the optimizer from cancelling the flag gates. Routing can still introduce a SWAP
+between data qubits after their last checks. A single fault on that SWAP can
+leave two errors without raising a flag. For example, at distance three this can
+happen on a line even with two verification rounds. Prefer a layout where the
+ancillas can interact directly with each other and every data qubit. Noiseless
+equivalence alone cannot establish fault tolerance.
 
 Both modes decode the data for a separate, destructive check of all stabilizers
 and logical $Z$. The rightmost bit of `result` is one if that check fails.
