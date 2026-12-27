@@ -135,6 +135,20 @@ def test_from_matrix_dimensions() -> None:
         package.from_matrix(np.zeros((4, 4), dtype=np.complex128))
 
 
+def test_expectation_value_requires_real_result() -> None:
+    """A phase gate has a real expectation on |0⟩ and an imaginary one on |1⟩."""
+    package = DDPackage(1)
+    phase = package.from_matrix(np.diag([1, 1j]))
+    assert package.expectation_value(phase, package.zero_state(1)) == 1
+    with pytest.raises(ValueError, match="must be real"):
+        package.expectation_value(phase, package.computational_basis_state(1, [True]))
+
+    # The large Hermitian term annihilates this state.
+    observable = package.from_matrix(np.eye(2) + 2**20 * np.array([[2, -1 + 1j], [-1 - 1j, 1]]))
+    state = package.from_vector(np.array([1, 1 + 1j]) / np.sqrt(3))
+    assert package.expectation_value(observable, state) == pytest.approx(1)
+
+
 def test_tensor_and_trace_widths() -> None:
     """Check that the native width errors reach Python as ValueError."""
     package = DDPackage(2)

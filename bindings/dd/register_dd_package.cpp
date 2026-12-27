@@ -503,17 +503,22 @@ Raises:
             p.expectationValue(observable.edgeIn(p), state.edgeIn(p)));
       },
       "observable"_a, "state"_a,
-      R"pb(Compute the expectation value of an observable.
+      R"pb(Compute the real expectation value of an observable.
 
-Notes:
-    The state must have at least as many qubits as the observable non-trivially acts on.
+For an observable A and a state v, the tolerance for imaginary roundoff
+scales by `max(1, ||v|| ||Av||, |w| ||v||²)`. Here w is the root weight
+of the observable DD. The check applies to the result for this state.
 
 Args:
     observable: The observable.
     state: The state.
 
 Returns:
-    The expectation value of the observable.)pb");
+    The expectation value of the observable.
+
+Raises:
+    ValueError: If the observable acts on a qubit outside the state or the
+        imaginary part exceeds the scaled tolerance.)pb");
 
   dd.def(
       "vector_kronecker",

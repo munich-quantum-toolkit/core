@@ -738,10 +738,9 @@ public:
   /// @param x An observable whose expectation value is real.
   /// @param y A state vector DD.
   /// @return The real part of the expectation value.
-  /// Returns an error if the observable acts on a qubit outside
-  /// the state.
-  /// @pre The imaginary part of the expectation value must be approximately
-  /// zero.
+  /// Returns an error if the observable acts outside the state or the
+  /// imaginary part exceeds the tolerance scaled by
+  /// `max(1, ||y|| ||x y||, |x.w| ||y||²)`, where x.w is the root weight.
   [[nodiscard]] llvm::Expected<fp> expectationValue(const mEdge& x,
                                                     const vEdge& y);
 
