@@ -142,6 +142,11 @@ class QDMIEstimator(BaseEstimatorV2):
             evs = np.zeros(pub.shape)
             stds = np.zeros(pub.shape)
             for binding, indices, observables in _broadcast(pub):
+                bound = pub.parameter_values.bind(pub.circuit, binding)
+                if bound.num_qubits == 0:
+                    # The empty Pauli label is the scalar identity.
+                    evs.flat[indices] = [obs[""] for obs in observables]
+                    continue
                 weights: dict[str, list[tuple[int, float]]] = {}
                 for index, obs in zip(indices, observables, strict=True):
                     for term, weight in obs.items():
@@ -149,7 +154,6 @@ class QDMIEstimator(BaseEstimatorV2):
                 labels = tuple(sorted(weights))
                 if labels not in plans:
                     plans[labels] = list(self._measurements(labels))
-                bound = pub.parameter_values.bind(pub.circuit, binding)
                 for measurement, masks in plans[labels]:
                     circuit = bound if len(plans[labels]) == 1 else bound.copy()
                     bits = [Clbit() for _ in range(measurement.num_clbits)]

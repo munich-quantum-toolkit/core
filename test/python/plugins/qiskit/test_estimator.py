@@ -53,11 +53,14 @@ def test_estimator_exact_expectations(estimator: QDMIEstimator) -> None:
     result = estimator.run([
         (bell, stabilizers),
         (rotation, SparsePauliOp("Z"), {theta: [0.0, np.pi]}),
+        (QuantumCircuit(0), [{"": -2.5}, ""]),
     ]).result()
 
     np.testing.assert_allclose(result[0].data["evs"], [1, 1, -1, 1])
     np.testing.assert_allclose(result[0].data["stds"], 0, atol=1e-12)
     np.testing.assert_allclose(result[1].data["evs"], [1, -1])
+    np.testing.assert_equal(result[2].data["evs"], [-2.5, 1])
+    np.testing.assert_equal(result[2].data["stds"], 0)
 
 
 def test_estimator_shared_registers(backend: QDMIBackend) -> None:
