@@ -9,6 +9,8 @@
 #
 
 minimum_prek_version: "0.6.0"
+default_install_hook_types: [pre-commit, commit-msg]
+default_stages: [pre-commit, pre-merge-commit, pre-push, manual]
 
 ci:
   autoupdate_commit_msg: "⬆️🪝 update pre-commit hooks"
@@ -76,42 +78,58 @@ repos:
       - id: uv-lock
         priority: 0
 
-  ## Check for common capitalization mistakes
+  ## Project conventions
   - repo: local
     hooks:
+      - id: commit-subject
+        name: Check commit subject and body separation
+        language: script
+        entry: scripts/check_commit_message.py
+        stages: [commit-msg]
+      - id: sync-versions
+        groups: [repo]
+        name: Sync the dev container and installation guide with the build
+        language: python
+        entry: scripts/sync_versions.py
+        files: ^(cmake/SetupMLIR\.cmake|\.devcontainer/Dockerfile|docs/installation\.md|pyproject\.toml|scripts/sync_versions\.py)$
+        pass_filenames: false
+        priority: 1 # Run after check-sources, which also edits the installation guide.
+      - id: test-hooks
+        groups: [repo]
+        name: Test repository scripts
+        language: python
+        entry: python -m pytest -q -o addopts= test/python/test_repository_hooks.py
+        additional_dependencies: ["pytest>=9.0.1"]
+        files: >-
+          (?x) ^(scripts/(check_commit_message|check_sources|sync_versions)|test/python/test_repository_hooks)\.py$
+          | ^\.pre-commit-config\.yaml$
+        pass_filenames: false
+        priority: 0
+      - id: check-sources
+        groups: [repo]
+        name: Check sources and fix common convention violations
+        language: script
+        entry: scripts/check_sources.py --fix
+        require_serial: true
+        files: >-
+          (?x) ^(include|src|bindings|mlir|test)/.*\.(c|cc|cpp|cxx|h|hh|hpp|hxx|inc|cu|cuh)$
+          | (^|/)(CMakeLists\.txt|[^/]+\.(cmake|mlir))(\.in)?$
+          | ^(docs/.*|CHANGELOG)\.md$
+        exclude: ^vendor/
+        priority: 0
       - id: disallow-caps
         name: Disallow improper capitalization
         language: pygrep
         entry: \b(Nanobind|Numpy|Cmake|CCache|Github|PyTest|Tum)\b|\b(Mqt|Cudaq|Qdmi)(?=\b|[A-Z])
         exclude: ^(\.pre-commit-config\.yaml|vendor/)
         priority: 0
-      - id: disallow-const-mlir-handles
-        name: Disallow const on named MLIR handles and views
-        language: pygrep
-        entry: >-
-          (?x) \b(?: const\s+(?:(?:::)?mlir::)?(?:Value|TypedValue|BlockArgument|OpResult|ValueRange|OperandRange|ResultRange|Operation|Block|Region|ModuleOp)\b |
-          (?:(?:::)?mlir::)?(?:Value|TypedValue|BlockArgument|OpResult|ValueRange|OperandRange|ResultRange|Operation|Block|Region|ModuleOp)\s+const\b |
-          (?:(?:::)?mlir::)?TypedValue\s*<[^;\n]+>\s+const\b )
-        files: ^(mlir|bindings/mlir)/.*\.(c|cc|cpp|cxx|h|hh|hpp|hxx)$
-        priority: 0
-      - id: disallow-stl-streams
-        name: Use LLVM streams in C++
-        language: pygrep
-        entry: '^\s*#\s*include\s*[<"](?:ios|iosfwd|iostream|istream|ostream|fstream|sstream|streambuf|iomanip|syncstream|strstream|spanstream)[>"]'
-        files: ^(include|src|bindings|mlir|test)/.*\.(c|cc|cpp|cxx|h|hh|hpp|hxx|inc)$
-        priority: 0
-      - id: disallow-parent-relative-includes
-        name: Use configured include roots in C++
-        language: pygrep
-        entry: '^\s*#\s*include\s*[<"](?:[^">]*/)?\.\./'
-        files: ^(include|src|bindings|mlir|test)/.*\.(c|cc|cpp|cxx|h|hh|hpp|hxx|inc)$
-        priority: 0
-      - id: cpp-documentation-style
-        name: Use LLVM-style C++ documentation comments
-        language: pygrep
-        # Continued macros require block comments to preserve declarations.
-        entry: '(/\*\*|[\\@](brief|details)\b)(?!.*\\$)|///.*\bNOLINT(?:BEGIN|END|NEXTLINE)?\b'
-        files: ^(include|src|mlir|bindings|test)/.*\.(c|cc|cpp|cxx|h|hh|hpp|hxx|inc|cu|cuh)$
+      - id: mlir-tidy-config
+        groups: [repo]
+        name: Keep MLIR and binding clang-tidy rules identical
+        language: system
+        entry: git diff --no-index -- mlir/.clang-tidy bindings/mlir/.clang-tidy
+        files: ^(bindings/)?mlir/\.clang-tidy$
+        pass_filenames: false
         priority: 0
 
   - repo: https://github.com/adhtruong/mirrors-typos
@@ -200,6 +218,7 @@ repos:
         require_serial: true
         priority: 6
       - id: ruff-format
+        stage_fixed: true
         types_or: [python, pyi, jupyter, markdown]
         priority: 8
 

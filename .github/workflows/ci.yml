@@ -67,6 +67,22 @@ jobs:
     permissions:
       pull-requests: read
 
+  source-checks:
+    name: 🔎 Check changed sources
+    runs-on: ubuntu-slim
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Compare the PR merge result with its first parent.
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - run: uvx prek run --group repo --last-commit
+
   docs:
     name: 📚 Docs
     needs: change-detection
@@ -195,6 +211,7 @@ jobs:
     if: always()
     needs:
       - change-detection
+      - source-checks
       - docs
       - cpp-tests-ubuntu
       - cpp-tests-windows

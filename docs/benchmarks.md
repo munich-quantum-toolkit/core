@@ -471,7 +471,7 @@ print(f"Fraction of shots returning the mask: {balanced.evaluate(counts).success
 ### Fan-out
 
 The `fan-out` family implements the Hamming-weight rotation in Figure 5 of
-[Høyer and Špalek](https://arxiv.org/html/quant-ph/0208043), with a fixed phase
+[Høyer and Špalek](https://arxiv.org/abs/quant-ph/0208043), with a fixed phase
 of $\pi/2$. It prepares uniform control qubits and a target in $|+\rangle$.
 {term}`Quantum fan-out <quantum fan-out>` distributes the controlled phase gates
 over the target and clean ancillas. Uncomputing the fan-out restores all
@@ -532,8 +532,8 @@ print(sample(state.generate(), shots=1024, seed=17))
 ### Grover search with weak measurement
 
 The `grover-weak-measurement` family implements the weakly measured Grover
-search from [Andrés-Martínez and Heunen](https://arxiv.org/html/2009.08832v4).
-It prepares the uniform state and applies one Grover iteration before each
+search from [Andrés-Martínez and Heunen](https://arxiv.org/abs/2009.08832v4). It
+prepares the uniform state and applies one Grover iteration before each
 $\kappa$-measurement. The search register controls a probe rotation
 $R_y(2\arcsin(\sqrt{\kappa}))$ on the marked basis state. The probe starts in
 $|0\rangle$. A measurement of $0$ leaves it ready for the next iteration. A
@@ -1105,7 +1105,7 @@ print(counts)
 
 The `vqe-ansatz` family prepares trial states for the
 {term}`variational quantum eigensolver <VQE>` introduced by
-[Peruzzo et al.](https://arxiv.org/html/1304.3061). You choose the Hamiltonian
+[Peruzzo et al.](https://arxiv.org/abs/1304.3061). You choose the Hamiltonian
 and optimizer.
 
 Set `qubits` to the number of qubits $n$ and `depth` to the number of CNOT
