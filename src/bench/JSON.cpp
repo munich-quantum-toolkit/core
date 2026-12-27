@@ -20,6 +20,7 @@
 #include "bench/GHZ.hpp"
 #include "bench/Grover.hpp"
 #include "bench/GroverWeakMeasurement.hpp"
+#include "bench/LogicalStatePreparation.hpp"
 #include "bench/MBQC.hpp"
 #include "bench/MagicStateDistillation.hpp"
 #include "bench/ModularMultiplier.hpp"
@@ -412,15 +413,18 @@ template <class T, size_t N>
 }
 
 template <class Options, class T, size_t N>
-[[nodiscard]] Json fieldJSON(const Field<Options, T, N>& field,
-                             const Options& options) {
+void addField(llvm::json::Object& parameters, const Field<Options, T, N>& field,
+              const Options& options) {
   const auto& value = options.*field.member;
+  const llvm::StringRef name(field.name);
   if constexpr (N != 0) {
-    return spelling(field.spellings, value);
+    parameters.try_emplace(name, spelling(field.spellings, value));
   } else if constexpr (IS_OPTIONAL<T>) {
-    return *value;
+    if (value) {
+      parameters.try_emplace(name, *value);
+    }
   } else {
-    return value;
+    parameters.try_emplace(name, value);
   }
 }
 
@@ -430,9 +434,7 @@ template <class Benchmark>
   if constexpr (HasOptions<Benchmark>) {
     std::apply(
         [&](const auto&... fields) {
-          ((parameters[llvm::StringRef(fields.name)] =
-                fieldJSON(fields, benchmark.options())),
-           ...);
+          (addField(parameters, fields, benchmark.options()), ...);
         },
         OptionsOf<Benchmark>::FIELDS);
   }
@@ -554,6 +556,11 @@ template <class Benchmark>
 [[nodiscard]] Json referenceJSON(const GroverWeakMeasurement& benchmark) {
   return analyticReferenceJSON(benchmark.output(), "grover_weak_measurement",
                                benchmark.options().markedBitstring);
+}
+
+[[nodiscard]] Json referenceJSON(const LogicalStatePreparation& benchmark) {
+  return analyticReferenceJSON(benchmark.output(), "logical_state_preparation",
+                               std::string(benchmark.output().width, '0'));
 }
 
 [[nodiscard]] Json referenceJSON(const MagicStateDistillation& benchmark) {
@@ -860,6 +867,21 @@ void extendSchema<GHZ>(llvm::json::Object& /*properties*/,
                   },
               },
           }),
+  };
+}
+
+template <>
+void extendSchema<LogicalStatePreparation>(llvm::json::Object& properties,
+                                           llvm::json::Object& parameters) {
+  // JSON Schema cannot compute a minimum from another field.
+  (*properties.getObject("verification_rounds"))["description"] =
+      "Requires distance >= 3 and at least floor((distance - 1) / 2) rounds.";
+  parameters["allOf"] = llvm::json::Array{
+      conditionalProperties("distance", 2,
+                            llvm::json::Object{{"verification_rounds", false}}),
+      conditionalProperties(
+          "verification_rounds", 1,
+          llvm::json::Object{{"distance", llvm::json::Object{{"maximum", 4}}}}),
   };
 }
 

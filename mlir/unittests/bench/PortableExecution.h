@@ -11,6 +11,7 @@
 #pragma once
 
 #include "bench/Evaluation.hpp"
+#include "bench/JSON.hpp"
 #include "bench/Shor.hpp"
 #include "mqt/Compiler/ProgramFormat.h"
 #include "mqt/Compiler/Programs.h"
@@ -19,9 +20,12 @@
 #include "mqt/Dialect/QIR/Execution/JIT/Session.h"
 #include "mqt/bench/Generate.h"
 
+#include "TestUtils.h"
 #include "support/TestSupport.hpp"
 
 #include "gtest/gtest.h"
+
+#include "mlir/Dialect/SCF/IR/SCF.h"
 
 #include "llvm/Support/Error.h"
 #include "llvm/Support/LogicalResult.h"
@@ -29,6 +33,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 
@@ -58,6 +63,45 @@ inline void expectReference(const Shor& benchmark, const Counts& counts) {
         std::min(0.25, static_cast<double>(count) / static_cast<double>(shots));
   }
   EXPECT_LT(distance, 0.4);
+}
+
+template <class Benchmark>
+void expectOpenQASMSampling(const Benchmark& benchmark, std::string_view source,
+                            size_t shots, bool hasLoop = false) {
+  auto restored = mlir::QCProgram::fromOpenQASMString(source);
+  MQT_ASSERT_SUCCESS(restored);
+  if (hasLoop) {
+    EXPECT_GT(countOps<mlir::scf::ForOp>(restored->module()), 0);
+  }
+  auto qco = std::move(*restored).intoQCO();
+  ASSERT_TRUE(mlir::succeeded(qco));
+  auto counts =
+      mlir::qco::sample(mlir::mqt::getEntryPoint(qco->module()), shots, 17);
+  ASSERT_TRUE(mlir::succeeded(counts));
+  expectReference(benchmark, *counts);
+}
+
+template <class Benchmark>
+void expectOpenQASMRoundTrip(const Benchmark& benchmark, size_t shots) {
+  SCOPED_TRACE(toManifestJSON(benchmark));
+  auto qc = generate(benchmark);
+  ASSERT_TRUE(mlir::succeeded(qc));
+  const bool hasLoop = countOps<mlir::scf::ForOp>(qc->module()) != 0;
+  for (const bool optimize : {false, true}) {
+    SCOPED_TRACE(optimize);
+    mlir::FailureOr<mlir::OpenQASMProgram> qasm = mlir::failure();
+    if (optimize) {
+      auto compiled = mlir::runDefaultPipeline(mlir::CompilerInput{qc->copy()},
+                                               mlir::ProgramFormat::OpenQASM3);
+      MQT_ASSERT_SUCCESS(compiled);
+      qasm = std::get<mlir::OpenQASMProgram>(std::move(*compiled));
+    } else {
+      qasm = qc->copy().intoOpenQASM3();
+    }
+    ASSERT_TRUE(mlir::succeeded(qasm));
+    ASSERT_NO_FATAL_FAILURE(
+        expectOpenQASMSampling(benchmark, qasm->source, shots, hasLoop));
+  }
 }
 
 template <class Benchmark>

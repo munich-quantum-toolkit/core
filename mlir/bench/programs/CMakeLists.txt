@@ -20,6 +20,7 @@ add_library(
     GroverUtils.cpp
     GroverWeakMeasurement.cpp
     Hopping.cpp
+    LogicalStatePreparation.cpp
     MBQC.cpp
     MagicStateDistillation.cpp
     MaxCut.cpp

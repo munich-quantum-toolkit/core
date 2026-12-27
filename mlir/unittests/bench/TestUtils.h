@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include "bench/Evaluation.hpp"
 #include "mqt/Compiler/Programs.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
@@ -19,12 +20,15 @@
 
 #include "gtest/gtest.h"
 
+#include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Attributes.h"
+#include "mlir/IR/Block.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/OpDefinition.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/Value.h"
+#include "mlir/IR/Verifier.h"
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
@@ -83,6 +87,18 @@ generateQCO(const Benchmark& benchmark) {
   return std::move(*program).intoQCO();
 }
 
+/// Remove the one classical output so the sampler reads every wire.
+[[nodiscard]] inline mlir::FailureOr<Counts>
+sampleAllWires(mlir::QCOProgram program, size_t shots) {
+  auto entry = mlir::mqt::getEntryPoint(program.module());
+  entry.front().getTerminator()->setOperands({});
+  if (mlir::failed(entry.eraseResult(0)) ||
+      mlir::failed(mlir::verify(program.module()))) {
+    return mlir::failure();
+  }
+  return mlir::qco::sample(entry, shots, 17);
+}
+
 template <class Benchmark>
 void expectSamplingMatchesReference(const Benchmark& benchmark,
                                     double tolerance = 0.03) {
@@ -117,10 +133,11 @@ template <class Op> [[nodiscard]] size_t countOps(mlir::ModuleOp moduleOp) {
 }
 
 template <class Benchmark>
-mlir::QCProgram expectStructuredCircuit(const Benchmark& benchmark) {
+mlir::QCProgram expectStructuredCircuit(const Benchmark& benchmark,
+                                        size_t maxOps = 100) {
   auto program = ::mqt::test::value(generate(benchmark));
   EXPECT_GT(countOps<mlir::scf::ForOp>(program.module()), 0U);
-  EXPECT_LT(countOperations(program.module()), 100U);
+  EXPECT_LT(countOperations(program.module()), maxOps);
   return program;
 }
 
@@ -145,6 +162,15 @@ inline void expectJeffRoundTrip(mlir::QCProgram&& program) {
   ASSERT_TRUE(static_cast<bool>(restored))
       << llvm::toString(restored.takeError());
   EXPECT_EQ(restored->toBytes(), bytes);
+}
+
+/// Check both sides of the signed 32-bit loop bound in jeff.
+template <class Benchmark>
+void expectJeffLoopLimit(const Benchmark& largest, const Benchmark& oversized,
+                         size_t maxOps = 100) {
+  expectJeffRoundTrip(expectStructuredCircuit(largest, maxOps));
+  auto program = ::mqt::test::value(generateQCO(oversized));
+  EXPECT_TRUE(mlir::failed(std::move(program).intoJeff()));
 }
 
 } // namespace mqt::bench::test

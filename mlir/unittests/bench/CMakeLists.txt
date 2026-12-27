@@ -17,6 +17,7 @@ add_executable(
   test_benchmark_generate_grover.cpp
   test_benchmark_generate_grover_weak_measurement.cpp
   test_benchmark_generate_hopping.cpp
+  test_benchmark_generate_logical_state_preparation.cpp
   test_benchmark_generate_magic_state_distillation.cpp
   test_benchmark_generate_max_cut.cpp
   test_benchmark_generate_mbqc.cpp

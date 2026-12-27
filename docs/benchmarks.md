@@ -482,6 +482,72 @@ assert math.isclose(benchmark.options.measurement_strength, 2 ** (-3 / 2))
 assert mlir.sample(benchmark.generate(), shots=128, seed=17) == {"101": 128}
 ```
 
+### Logical state preparation
+
+The `logical-state-preparation` family prepares $|0_L\rangle$ in the unrotated
+planar surface code. The distance $d$ defaults to three. The $d^2+(d-1)^2$ data
+qubits start in $|0\rangle$, so the $Z$ plaquettes and logical $Z$ already have
+eigenvalue $+1$. Following
+[Dennis et al.](https://arxiv.org/abs/quant-ph/0110143), the circuit measures
+the $X$ sites and applies chains of $Z$ corrections. Each chain pairs two
+defects or connects one to the bottom rough boundary.
+
+**Ideal preparation** uses $d(d-1)$ ancillas and accepts distances of at least
+two. Each $X$ check visits the neighbors in the order used by
+[Stim's unrotated surface code](https://github.com/quantumlib/Stim/blob/v1.16.0/src/stim/gen/gen_surface_code.cc)
+up to a rotation. In each column, the circuit computes the running parity from
+the topmost defect, skipping clean columns. A faulty readout can cause a long
+chain of incorrect corrections.
+
+**Fault-tolerant preparation with postselection** reuses two ancillas. Set
+`verification_rounds` to an integer from $t=\lfloor(d-1)/2\rfloor$ through
+$2^{31}-1$ at distance three or higher. During preparation, each correction
+flips the next check in its column, if present, so the circuit can apply
+corrections immediately. Each verification round measures every $X$ site and $Z$
+plaquette. A flag ancilla detects errors that could spread from the measurement
+ancilla to several data qubits. Any nonzero syndrome or flag rejects the
+preparation. Each shot makes one attempt.
+
+The verification rounds combine
+[Gottesman's approach to postselection](https://www.cs.umd.edu/~dgottesm/QECCbook-2026.pdf)
+with
+[flagged checks from Peham et al.](https://arxiv.org/abs/2408.11894).
+With $s\le t$ local Pauli faults, either the initial preparation or at least one
+verification round is fault-free. The rounds need only measure the code
+stabilizers. Each fault can introduce an $X$ component on at most two edges up
+to a stabilizer, and $2s<d$ rules out an undetected logical $X$. Logical $Z$
+leaves $|0_L\rangle$ unchanged. The flags limit the residual error on accepted
+states to at most $s$ data qubits up to stabilizers. This assumes reliable
+classical control and the generated gate order.
+
+**Check the compiled circuit before relying on fault tolerance.** Barriers keep
+the optimizer from cancelling the flag gates. Routing can still introduce a SWAP
+between data qubits after their last checks. A single fault on that SWAP can
+leave two errors without raising a flag. For example, at distance three this can
+happen on a line even with two verification rounds. Prefer a layout where the
+ancillas can interact directly with each other and every data qubit. Noiseless
+equivalence alone cannot establish fault tolerance.
+
+Both modes decode the data for a separate, destructive check of all stabilizers
+and logical $Z$. The rightmost bit of `result` is one if that check fails.
+Verified preparation adds a leftmost rejection bit. For example, `10` means
+verification rejected the state even though the decoded data passed. Ideal
+simulation gives `0` or `00`, respectively.
+
+```{code-cell} ipython3
+from mqt.core.bench import logical_state_preparation
+from mqt.core.mlir import sample
+
+lsp = logical_state_preparation.LogicalStatePreparation(
+    logical_state_preparation.Options(distance=3, verification_rounds=2)
+)
+counts = sample(lsp.generate(), shots=128, seed=17)
+print(counts)
+```
+
+The data register size must fit a signed 64-bit circuit dimension and, for
+`jeff` export, a signed 32-bit loop bound.
+
 ### Magic-state distillation
 
 The `magic-state-distillation` family implements concatenated 15-to-1
