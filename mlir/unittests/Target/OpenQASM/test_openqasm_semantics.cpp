@@ -617,11 +617,11 @@ TEST(OpenQASMFrontendTest, RejectsInvalidClassicalArrays) {
           {"array[angle, 1] a = {1};", "float or angle"},
           {
               "array[angle, 1] a = {pi}; qubit q; U(-a[0], 0, 0) q;",
-              "runtime fixed-width angle arithmetic",
+              "cast angle array elements to float",
           },
           {
               "array[angle, 1] a = {pi}; qubit q; U(a[0] + a[0], 0, 0) q;",
-              "runtime fixed-width angle arithmetic",
+              "cast angle array elements to float",
           },
           {"array[angle, 1] a = {pi}; int b = int(a[0]);", "to float"},
           {"array[angle, 1] a = {pi}; bool b = a[0] == pi;", "to float"},
@@ -2046,7 +2046,8 @@ const angle[4] negative = angle[4](-pi / 8.0);
 const angle[4] multi_turn = angle[4](tau + pi / 2.0);
 const angle[1] width_one = angle[1](pi);
 const angle[4] a = angle[4](7.0 * pi / 8.0);
-const angle[4] b = angle[4](pi / 8.0);
+angle[4] b = angle[4](pi / 8.0);
+if (true) { bit b; b = true; }
 const angle[8] widened = angle[8](b);
 const angle[8] mixed_width = widened + b;
 const angle[3] tie_even_down = angle[3](b);
@@ -2061,6 +2062,7 @@ const angle[52] huge = angle[52](1e300);
 const angle[52] subnormal = angle[52](5e-324);
 qubit q;
 rx(halfway) q;
+rx(angle[4](3.3379421944391554)) q;
 rx(negative) q;
 rx(multi_turn) q;
 rx(width_one) q;
@@ -2087,6 +2089,7 @@ if (a > b && b < a && a == 7.0 * pi / 8.0) { x q; }
   const auto defaultStep = std::ldexp(2.0 * std::numbers::pi, -52);
   const std::array expectedParameters{
       std::numbers::pi / 2.0,
+      9.0 * std::numbers::pi / 8.0, // Just above 8.5 ticks.
       15.0 * std::numbers::pi / 8.0,
       std::numbers::pi / 2.0,
       std::numbers::pi,
@@ -2140,9 +2143,15 @@ TEST(OpenQASMFrontendTest, RejectsUnsupportedFixedAnglePrograms) {
   constexpr auto sources = std::to_array<llvm::StringLiteral>({
       "OPENQASM 3.1; angle[0] a = pi;",
       "OPENQASM 3.1; angle[53] a = pi;",
-      "OPENQASM 3.1; angle a;",
+      "OPENQASM 3.1; angle a; input float f; if (f > 0) { a = pi; } float x = "
+      "float(a);",
       "OPENQASM 3.1; float f = 0.5; angle[8] a = f;",
-      "OPENQASM 3.1; angle[8] a = pi; a = pi / 2;",
+      "OPENQASM 3.1; const angle[8] a = pi; a = pi / 2;",
+      "OPENQASM 3.1; angle[4] a = pi; a /= 0;",
+      "OPENQASM 3.1; angle[4] a = pi; a *= 16;",
+      "OPENQASM 3.1; angle[4] a = pi; int k = 2; float x = a * k;",
+      "OPENQASM 3.1; angle[4] a = pi; float f = pi; bool b = a == f;",
+      "OPENQASM 3.1; angle[4] a; a = pi; bool b = a == 1;",
       "OPENQASM 3.1; float f = 0.5; const angle[8] a = angle[8](f);",
       "OPENQASM 3.1; const angle[8] a = angle[8](pi); const angle[8] b = a / "
       "a;",

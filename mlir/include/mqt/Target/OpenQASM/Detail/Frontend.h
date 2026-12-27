@@ -133,10 +133,18 @@ struct ScalarExpression {
   ExpressionId lhs = 0;
   ExpressionId rhs = 0;
   BitVectorExpressionId bitVector = 0;
-  /// Zero denotes the default 64-bit machine integer type.
+  /// Zero denotes a machine integer or a continuous angle in radians.
   unsigned integerWidth = 0;
   ConditionId condition = 0;
   SubroutineCallId call = 0;
+
+  [[nodiscard]] bool isFixedAngle() const {
+    return type == ScalarType::Angle && integerWidth != 0;
+  }
+
+  [[nodiscard]] bool isUnsigned() const {
+    return type == ScalarType::Uint || isFixedAngle();
+  }
 };
 
 enum class BitVectorExpressionKind : uint8_t {

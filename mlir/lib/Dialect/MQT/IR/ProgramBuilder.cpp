@@ -14,6 +14,7 @@
 #include "mqt/Dialect/CBit/IR/CBitDialect.h"
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/MQT/Utils/Angles.h"
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -26,11 +27,13 @@
 #include "mlir/IR/OwningOpRef.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/TypeRange.h"
+#include "mlir/IR/Types.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/Support/ErrorHandling.h"
+#include "llvm/Support/MathExtras.h"
 
 #include <cstdint>
 #include <variant>
@@ -115,6 +118,45 @@ Value ProgramBuilder::intConstant(int64_t value) {
 Value ProgramBuilder::floatConstant(double value) {
   checkFinalized();
   return arith::ConstantOp::create(*this, getF64FloatAttr(value)).getResult();
+}
+
+Value ProgramBuilder::fixedAngleCast(Value ticks, Type result) {
+  checkFinalized();
+  const auto isFixed = [](Type type) {
+    return type.isSignlessInteger() && type.getIntOrFloatBitWidth() != 0 &&
+           type.getIntOrFloatBitWidth() <= MAX_FIXED_ANGLE_WIDTH;
+  };
+  auto source = ticks.getType();
+  if (!isFixed(source) || (!result.isF64() && !isFixed(result))) {
+    llvm::reportFatalUsageError(
+        "Expected fixed angles of 1 to 52 bits or an f64 result");
+  }
+  if (source == result) {
+    return ticks;
+  }
+  const auto width = source.getIntOrFloatBitWidth();
+  if (result.isF64()) {
+    auto count = createOrFold<arith::UIToFPOp>(result, ticks);
+    return createOrFold<arith::MulFOp>(count,
+                                       floatConstant(fixedAngleStep(width)));
+  }
+  const auto target = result.getIntOrFloatBitWidth();
+  if (width < target) {
+    auto extended = createOrFold<arith::ExtUIOp>(result, ticks);
+    auto shift = arith::ConstantIntOp::create(*this, result, target - width);
+    return createOrFold<arith::ShLIOp>(extended, shift);
+  }
+  // Add half a tick, less one for an even retained tick, then truncate.
+  const auto shift = width - target;
+  auto amount = arith::ConstantIntOp::create(*this, source, shift);
+  auto retained = createOrFold<arith::ShRUIOp>(ticks, amount);
+  auto one = arith::ConstantIntOp::create(*this, source, 1);
+  auto odd = createOrFold<arith::AndIOp>(retained, one);
+  auto bias = arith::ConstantIntOp::create(*this, source, llvm::maxIntN(shift));
+  auto adjusted = createOrFold<arith::AddIOp>(
+      ticks, createOrFold<arith::AddIOp>(bias, odd));
+  return createOrFold<arith::TruncIOp>(
+      result, createOrFold<arith::ShRUIOp>(adjusted, amount));
 }
 
 Value ProgramBuilder::allocClassicalBitRegister(

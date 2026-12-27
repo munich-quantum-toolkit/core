@@ -17,6 +17,7 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/OwningOpRef.h"
 #include "mlir/IR/TypeRange.h"
+#include "mlir/IR/Types.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
 #include "mlir/Support/LLVM.h"
@@ -36,6 +37,13 @@ public:
 
   /// Creates an `f64` constant with the given floating-point value.
   Value floatConstant(double value);
+
+  /// Convert unsigned ticks of one turn to another resolution or to radians.
+  ///
+  /// The input and integer result use signless integers of 1 to 52 bits.
+  /// Narrowing rounds to the nearest even tick on ties and wraps at one turn.
+  /// An `f64` result gives the angle in radians.
+  Value fixedAngleCast(Value ticks, Type result);
 
   /// Allocate a classical bit register
   ///

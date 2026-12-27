@@ -10,6 +10,7 @@
 
 #include "mqt/Target/OpenQASM/Detail/OpenQASMSemantics.h"
 
+#include "mqt/Dialect/MQT/Utils/Angles.h"
 #include "mqt/Target/OpenQASM/Detail/Frontend.h"
 #include "mqt/Target/OpenQASM/Detail/GateCatalog.h"
 #include "mqt/Target/OpenQASM/Detail/OpenQASMLexer.h"
@@ -46,7 +47,6 @@
 #include "llvm/Support/SourceMgr.h"
 
 #include <algorithm>
-#include <bit>
 #include <cassert>
 #include <cmath>
 #include <cstddef>
@@ -91,25 +91,12 @@ constexpr uint64_t ARRAY_ELEMENT_LIMIT = 100'000;
 constexpr size_t EXPRESSION_DEPTH_LIMIT = 256;
 constexpr size_t TYPED_STATEMENT_LIMIT = 100'000'000;
 constexpr size_t AFFINE_DISTINCTNESS_COMPARISON_LIMIT = 1'024;
-constexpr uint32_t DEFAULT_ANGLE_WIDTH = 52;
-constexpr uint32_t MAX_ANGLE_WIDTH = 52;
 constexpr double TWO_PI = 2.0 * std::numbers::pi;
-constexpr uint64_t TWO_PI_BITS = 0x401921FB54442D18ULL;
-constexpr uint64_t TWO_PI_ODD_SIGNIFICAND = 0x3243F6A8885A3ULL;
-constexpr uint64_t DOUBLE_FRACTION_MASK = (uint64_t{1} << 52U) - 1U;
-constexpr uint64_t DOUBLE_EXPONENT_MASK = 0x7FFU;
-
-static_assert(std::bit_cast<uint64_t>(TWO_PI) == TWO_PI_BITS);
-
-struct FixedAngle {
-  uint64_t bits = 0;
-  uint32_t bitWidth = DEFAULT_ANGLE_WIDTH;
-};
 
 struct Constant {
   ScalarType type = ScalarType::Int;
   unsigned integerWidth = 0;
-  std::variant<bool, int64_t, uint64_t, double, FixedAngle> value = int64_t{0};
+  decltype(ScalarExpression::constant) value = int64_t{0};
 };
 
 enum class SymbolKind : uint8_t {
@@ -132,120 +119,34 @@ struct Symbol {
   // Duration names borrow their resolved literal from the syntax program.
   const DurationLiteral* duration = nullptr;
   unsigned integerWidth = 0;
-  unsigned angleWidth = 0;
+  unsigned angleWidth = 0; // Quantization width of an angle array iterator.
 };
 
 } // namespace
 
 [[nodiscard]] static uint64_t angleMask(const uint32_t bitWidth) {
-  assert(bitWidth >= 1 && bitWidth <= MAX_ANGLE_WIDTH);
-  return (uint64_t{1} << bitWidth) - 1U;
+  assert(bitWidth >= 1 && bitWidth <= mqt::MAX_FIXED_ANGLE_WIDTH);
+  return llvm::maskTrailingOnes<uint64_t>(bitWidth);
 }
 
-[[nodiscard]] static llvm::APInt
-roundUnsignedQuotient(const llvm::APInt& numerator,
-                      const llvm::APInt& denominator) {
-  const auto quotient = numerator.udiv(denominator);
-  const auto remainder = numerator.urem(denominator);
-  const auto twiceRemainder = remainder.shl(1U);
-  const auto roundUp = twiceRemainder.ugt(denominator) ||
-                       (twiceRemainder == denominator && quotient[0]);
-  return roundUp ? quotient + 1U : quotient;
+[[nodiscard]] static Constant fixedAngle(uint64_t bits, unsigned width) {
+  return {
+      .type = ScalarType::Angle,
+      .integerWidth = width,
+      .value = bits & angleMask(width),
+  };
 }
 
-[[nodiscard]] static uint64_t
-quantizeAngleMagnitude(const uint64_t significand, const int32_t binaryExponent,
-                       const uint32_t bitWidth) {
-  constexpr unsigned workingWidth = 128;
-  const llvm::APInt modulus(workingWidth, TWO_PI_ODD_SIGNIFICAND);
-  const llvm::APInt magnitude(workingWidth, significand);
-  llvm::APInt rounded(workingWidth, 0);
-
-  if (binaryExponent >= 0) {
-    auto power = llvm::APInt(workingWidth, 2);
-    auto factor = llvm::APInt(workingWidth, 1);
-    auto exponent = static_cast<uint32_t>(binaryExponent);
-    while (exponent != 0) {
-      if ((exponent & 1U) != 0) {
-        factor = (factor * power).urem(modulus);
-      }
-      power = (power * power).urem(modulus);
-      exponent >>= 1U;
-    }
-    const auto remainder = (magnitude.urem(modulus) * factor).urem(modulus);
-    rounded = roundUnsignedQuotient(remainder.shl(bitWidth), modulus);
-  } else {
-    const auto scaledExponent = binaryExponent + static_cast<int32_t>(bitWidth);
-    if (scaledExponent >= 0) {
-      rounded = roundUnsignedQuotient(
-          magnitude.shl(static_cast<unsigned>(scaledExponent)), modulus);
-    } else {
-      const auto denominatorShift = static_cast<unsigned>(-scaledExponent);
-      // The numerator has at most 53 bits and the odd denominator has 50.
-      // Five more denominator bits put even the largest numerator below half.
-      if (denominatorShift >= 5U) {
-        return 0;
-      }
-      rounded = roundUnsignedQuotient(magnitude, modulus.shl(denominatorShift));
-    }
+[[nodiscard]] static uint64_t resizeAngle(const Constant& angle,
+                                          unsigned width) {
+  const auto bits = std::get<uint64_t>(angle.value);
+  if (angle.integerWidth <= width) {
+    return bits << (width - angle.integerWidth);
   }
-
-  return rounded.trunc(bitWidth).getZExtValue();
-}
-
-[[nodiscard]] static std::optional<uint64_t>
-quantizeAngle(const double radians, const uint32_t bitWidth) {
-  if (bitWidth < 1 || bitWidth > MAX_ANGLE_WIDTH || !std::isfinite(radians)) {
-    return std::nullopt;
-  }
-
-  const auto representation = std::bit_cast<uint64_t>(radians);
-  const auto exponent =
-      static_cast<uint32_t>((representation >> 52U) & DOUBLE_EXPONENT_MASK);
-  const auto fraction = representation & DOUBLE_FRACTION_MASK;
-  if (exponent == 0 && fraction == 0) {
-    return 0;
-  }
-
-  const auto significand =
-      exponent == 0 ? fraction : fraction | (uint64_t{1} << 52U);
-  // The binary64 value of 2*π is TWO_PI_ODD_SIGNIFICAND * 2^-47.
-  const auto binaryExponent =
-      exponent == 0 ? -1027 : static_cast<int32_t>(exponent) - 1028;
-  auto result = quantizeAngleMagnitude(significand, binaryExponent, bitWidth);
-  if ((representation >> 63U) != 0) {
-    result = (uint64_t{0} - result) & angleMask(bitWidth);
-  }
-  return result;
-}
-
-[[nodiscard]] static double angleToRadians(const FixedAngle angle) {
-  assert(angle.bitWidth >= 1 && angle.bitWidth <= MAX_ANGLE_WIDTH);
-  return static_cast<double>(angle.bits) *
-         std::ldexp(TWO_PI, -static_cast<int>(angle.bitWidth));
-}
-
-[[nodiscard]] static FixedAngle resizeAngle(const FixedAngle angle,
-                                            const uint32_t targetWidth) {
-  assert(targetWidth >= 1 && targetWidth <= MAX_ANGLE_WIDTH);
-  if (angle.bitWidth == targetWidth) {
-    return angle;
-  }
-  if (angle.bitWidth < targetWidth) {
-    return {
-        .bits = angle.bits << (targetWidth - angle.bitWidth),
-        .bitWidth = targetWidth,
-    };
-  }
-
-  const auto discardedWidth = angle.bitWidth - targetWidth;
-  auto retained = angle.bits >> discardedWidth;
-  const auto discarded = angle.bits & ((uint64_t{1} << discardedWidth) - 1U);
-  const auto halfway = uint64_t{1} << (discardedWidth - 1U);
-  if (discarded > halfway || (discarded == halfway && (retained & 1U) != 0)) {
-    ++retained;
-  }
-  return {.bits = retained & angleMask(targetWidth), .bitWidth = targetWidth};
+  const auto shift = angle.integerWidth - width;
+  // As in fixedAngleCast, add half a tick minus one for even results.
+  const auto odd = (bits >> shift) & 1U;
+  return (bits + llvm::maskTrailingOnes<uint64_t>(shift - 1) + odd) >> shift;
 }
 
 [[nodiscard]] static bool isInteger(const ScalarType type) {
@@ -280,16 +181,11 @@ belongsToStdGates(const GateAvailability availability) {
 }
 
 [[nodiscard]] static double asDouble(const Constant& constant) {
-  return std::visit(
-      [](const auto value) {
-        using T = std::remove_cvref_t<decltype(value)>;
-        if constexpr (std::is_same_v<T, FixedAngle>) {
-          return angleToRadians(value);
-        } else {
-          return static_cast<double>(value);
-        }
-      },
-      constant.value);
+  const auto value =
+      std::visit([](auto v) { return static_cast<double>(v); }, constant.value);
+  return constant.type == ScalarType::Angle && constant.integerWidth != 0
+             ? value * mqt::fixedAngleStep(constant.integerWidth)
+             : value;
 }
 
 [[nodiscard]] static std::optional<int64_t> asSigned(const Constant& constant) {
@@ -314,20 +210,13 @@ belongsToStdGates(const GateAvailability availability) {
 }
 
 /// Recover a folded scalar from a typed expression.
-///
-/// Typed angles store radians and no longer carry their fixed-point bits.
 [[nodiscard]] static Constant scalarConstant(const ScalarExpression& node) {
-  assert(node.kind == ExpressionKind::Constant &&
-         node.type != ScalarType::Angle);
-  return std::visit(
-      [&](auto value) {
-        return Constant{
-            .type = node.type,
-            .integerWidth = node.integerWidth,
-            .value = value,
-        };
-      },
-      node.constant);
+  assert(node.kind == ExpressionKind::Constant);
+  return {
+      .type = node.type,
+      .integerWidth = node.integerWidth,
+      .value = node.constant,
+  };
 }
 
 /// Check a folded or typed integer before using it as an unsigned operand.
@@ -401,8 +290,7 @@ static void promoteIntegerConstant(Constant& value) {
     return std::get<bool>(lhs.value) == std::get<bool>(rhs.value) ? 0 : 1;
   case ScalarType::Angle:
     // The caller converts both angles to a common width.
-    return order(std::get<FixedAngle>(lhs.value).bits,
-                 std::get<FixedAngle>(rhs.value).bits);
+    return order(std::get<uint64_t>(lhs.value), std::get<uint64_t>(rhs.value));
   case ScalarType::Float:
     return order(asDouble(lhs), asDouble(rhs));
   case ScalarType::Uint:
@@ -613,6 +501,7 @@ private:
   // Each enclosing loop reserves one coefficient, used only for proven ranges.
   llvm::SmallDenseMap<ScalarId, Induction> activeInductions;
   llvm::DenseSet<ScalarId> loopVariantScalars;
+  std::optional<llvm::DenseSet<const SyntaxScalarDeclaration*>> assignedAngles_;
   // A nested index can depend on outer loop bounds as well as its own.
   size_t dynamicQubitIndices_ = 0;
   SmallVector<AffineForm> dependentBounds;
@@ -703,13 +592,8 @@ private:
     case ScalarType::Float:
       return Constant{.type = type, .value = 0.0};
     case ScalarType::Angle:
-      return Constant{
-          .type = type,
-          .value =
-              FixedAngle{
-                  .bitWidth = width != 0 ? width : DEFAULT_ANGLE_WIDTH,
-              },
-      };
+      return width != 0 ? fixedAngle(0, width)
+                        : Constant{.type = type, .value = 0.0};
     case ScalarType::Bool:
       return Constant{.type = type, .value = false};
     }
@@ -982,53 +866,55 @@ private:
            left->constant == right->constant;
   }
 
-  void
-  collectLoopMutations(const ArrayRef<SyntaxStatementId> statements,
-                       llvm::DenseSet<ScalarId>& mutations,
-                       llvm::DenseSet<StringRef>& blockLocalScalars) const {
-    const auto collectNested = [&](const ArrayRef<SyntaxStatementId> body,
-                                   llvm::DenseSet<StringRef> locals) {
-      collectLoopMutations(body, mutations, locals);
-    };
-    for (const auto statement : statements) {
-      const auto& data = syntax.statements[statement].data;
+  // Walk backwards so each declaration consumes writes to its own name.
+  // Only writes to outer variables propagate out of a block.
+  llvm::DenseSet<StringRef>
+  collectAssignments(ArrayRef<SyntaxStatementId> body) {
+    llvm::DenseSet<StringRef> writes;
+    for (const auto id : llvm::reverse(body)) {
+      const auto& data = syntax.statements[id].data;
       if (const auto* assignment = std::get_if<SyntaxAssignment>(&data)) {
-        if (!assignment->target.index &&
-            !blockLocalScalars.contains(assignment->target.identifier)) {
-          const auto* symbol = lookup(assignment->target.identifier);
-          if (symbol != nullptr && symbol->kind == SymbolKind::Scalar) {
-            mutations.insert(symbol->id);
-          }
+        if (!assignment->target.index) {
+          writes.insert(assignment->target.identifier);
         }
-        continue;
-      }
-      if (const auto* declaration =
-              std::get_if<SyntaxScalarDeclaration>(&data)) {
-        if (!declaration->isConst) {
-          blockLocalScalars.insert(declaration->identifier);
+      } else if (const auto* declaration =
+                     std::get_if<SyntaxScalarDeclaration>(&data)) {
+        if (writes.erase(declaration->identifier) &&
+            declaration->kind == ScalarType::Angle && assignedAngles_) {
+          assignedAngles_->insert(declaration);
         }
-        continue;
-      }
-      if (const auto* conditional = std::get_if<SyntaxIf>(&data)) {
-        collectNested(conditional->thenStatements, blockLocalScalars);
-        collectNested(conditional->elseStatements, blockLocalScalars);
-        continue;
-      }
-      if (const auto* loop = std::get_if<SyntaxFor>(&data)) {
-        auto locals = blockLocalScalars;
-        locals.insert(loop->inductionVariable);
-        collectNested(loop->body, std::move(locals));
-        continue;
-      }
-      if (const auto* loop = std::get_if<SyntaxWhile>(&data)) {
-        collectNested(loop->body, blockLocalScalars);
-        continue;
-      }
-      if (const auto* switchStatement = std::get_if<SyntaxSwitch>(&data)) {
-        for (const auto& switchCase : switchStatement->cases) {
-          collectNested(switchCase.body, blockLocalScalars);
+      } else if (const auto* bit = std::get_if<SyntaxBitDeclaration>(&data)) {
+        writes.erase(bit->identifier);
+      } else if (const auto* subroutine =
+                     std::get_if<SyntaxSubroutineDefinition>(&data)) {
+        collectAssignments(subroutine->body);
+      } else if (const auto* conditional = std::get_if<SyntaxIf>(&data)) {
+        llvm::set_union(writes,
+                        collectAssignments(conditional->thenStatements));
+        llvm::set_union(writes,
+                        collectAssignments(conditional->elseStatements));
+      } else if (const auto* loop = std::get_if<SyntaxFor>(&data)) {
+        auto nested = collectAssignments(loop->body);
+        nested.erase(loop->inductionVariable);
+        llvm::set_union(writes, nested);
+      } else if (const auto* whileLoop = std::get_if<SyntaxWhile>(&data)) {
+        llvm::set_union(writes, collectAssignments(whileLoop->body));
+      } else if (const auto* selection = std::get_if<SyntaxSwitch>(&data)) {
+        for (const auto& switchCase : selection->cases) {
+          llvm::set_union(writes, collectAssignments(switchCase.body));
         }
-        collectNested(switchStatement->defaultStatements, blockLocalScalars);
+        llvm::set_union(writes,
+                        collectAssignments(selection->defaultStatements));
+      }
+    }
+    return writes;
+  }
+
+  void collectLoopMutations(ArrayRef<SyntaxStatementId> body) {
+    for (const auto name : collectAssignments(body)) {
+      if (const auto* symbol = lookup(name);
+          symbol != nullptr && symbol->kind == SymbolKind::Scalar) {
+        loopVariantScalars.insert(symbol->id);
       }
     }
   }
@@ -1190,15 +1076,7 @@ private:
     return addExpression({
         .kind = ExpressionKind::Constant,
         .type = constant.type,
-        .constant = std::visit(
-            [](const auto value) -> decltype(ScalarExpression::constant) {
-              if constexpr (std::is_same_v<decltype(value), const FixedAngle>) {
-                return angleToRadians(value);
-              } else {
-                return value;
-              }
-            },
-            constant.value),
+        .constant = constant.value,
         .integerWidth = constant.integerWidth,
     });
   }
@@ -1228,15 +1106,26 @@ private:
   [[nodiscard]] FailureOr<ExpressionId>
   castExpression(const ExpressionId expression, const ScalarType target,
                  const SMLoc location, const unsigned width = 0) {
-    const auto source = program.expressions[expression].type;
-    if (source == target &&
-        program.expressions[expression].integerWidth == width) {
+    const auto& value = program.expressions[expression];
+    const auto source = value.type;
+    if (source == target && value.integerWidth == width) {
       return expression;
     }
     if (!canImplicitlyConvert(source, target)) {
       return fail(location, "expression of type '" + scalarTypeName(source) +
                                 "' cannot be implicitly converted to '" +
                                 scalarTypeName(target) + "'");
+    }
+    if (value.kind == ExpressionKind::Constant &&
+        (source == ScalarType::Angle ||
+         (source == ScalarType::Float && target == ScalarType::Angle))) {
+      MQT_OQ3_TRY_ASSIGN(
+          folded, foldCast(scalarConstant(value), target, width, location));
+      return addConstant(folded);
+    }
+    if (target == ScalarType::Angle && width != 0 && !value.isFixedAngle()) {
+      return fail(location,
+                  "fixed angles require a fixed angle or constant float");
     }
     return addExpression({
         .kind = ExpressionKind::Cast,
@@ -1290,26 +1179,36 @@ private:
   angleWidth(const std::optional<SyntaxExpressionId> size,
              const SMLoc location) {
     if (!size) {
-      return DEFAULT_ANGLE_WIDTH;
+      return mqt::MAX_FIXED_ANGLE_WIDTH;
     }
-    MQT_OQ3_TRY_ASSIGN(width, checkedWidth(*size, location, MAX_ANGLE_WIDTH,
-                                           /*isAngle=*/true));
+    MQT_OQ3_TRY_ASSIGN(width,
+                       checkedWidth(*size, location, mqt::MAX_FIXED_ANGLE_WIDTH,
+                                    /*isAngle=*/true));
     return static_cast<uint32_t>(width);
   }
 
-  [[nodiscard]] FailureOr<Constant>
-  convertToFixedAngle(const Constant& source, const uint32_t bitWidth,
-                      const SMLoc location) const {
-    if (source.type != ScalarType::Angle && source.type != ScalarType::Float) {
-      return fail(location,
-                  "angle conversion requires a float or angle operand");
+  // Gate parameters and array loads already hold radians.
+  [[nodiscard]] static unsigned commonAngleWidth(const ScalarExpression& lhs,
+                                                 const ScalarExpression& rhs) {
+    if ((lhs.type == ScalarType::Angle && lhs.integerWidth == 0) ||
+        (rhs.type == ScalarType::Angle && rhs.integerWidth == 0)) {
+      return 0;
     }
-    return foldCast(source, ScalarType::Angle, bitWidth, location);
+    return std::max(lhs.isFixedAngle() ? lhs.integerWidth : 0,
+                    rhs.isFixedAngle() ? rhs.integerWidth : 0);
   }
 
-  [[nodiscard]] FailureOr<uint64_t>
-  angleIntegerLiteral(const SyntaxExpressionId id,
-                      const uint32_t bitWidth) const {
+  [[nodiscard]] FailureOr<uint64_t> angleFactor(const SyntaxExpression& binary,
+                                                ExpressionKind kind,
+                                                ScalarType lhs, ScalarType rhs,
+                                                unsigned bitWidth) const {
+    if (lhs == rhs ||
+        (kind != ExpressionKind::Multiply &&
+         !(kind == ExpressionKind::Divide && lhs == ScalarType::Angle))) {
+      return fail(binary.location,
+                  "unsupported arithmetic operation on angle operands");
+    }
+    const auto id = lhs == ScalarType::Angle ? *binary.rhs : *binary.lhs;
     const auto& expression = syntax.expressions[id];
     if (expression.kind != Expr::Kind::Int ||
         !expression.wideInteger().empty() ||
@@ -1317,6 +1216,12 @@ private:
       return fail(expression.location,
                   "angle multiplication and division require a nonnegative "
                   "integer literal that fits the angle width");
+    }
+    if (kind == ExpressionKind::Divide && expression.integer == 0) {
+      if (typeCheckOnly_) {
+        return 1; // A skipped operand still needs a safe divisor for folding.
+      }
+      return fail(binary.location, "division by zero");
     }
     return expression.integer;
   }
@@ -1549,7 +1454,7 @@ private:
       MQT_OQ3_TRY_ASSIGN(width,
                          angleWidth(expression.lhs, expression.location));
       MQT_OQ3_TRY_ASSIGN(operand, evaluateConstant(*expression.rhs));
-      return convertToFixedAngle(operand, width, expression.location);
+      return foldCast(operand, ScalarType::Angle, width, expression.location);
     }
     case Expr::Kind::IntCast:
     case Expr::Kind::UintCast: {
@@ -1640,18 +1545,9 @@ private:
                                               SMLoc location) const {
     if (kind == ExpressionKind::Negate) {
       switch (operand.type) {
-      case ScalarType::Angle: {
-        const auto angle = std::get<FixedAngle>(operand.value);
-        return Constant{
-            .type = ScalarType::Angle,
-            .value =
-                FixedAngle{
-                    .bits =
-                        (uint64_t{0} - angle.bits) & angleMask(angle.bitWidth),
-                    .bitWidth = angle.bitWidth,
-                },
-        };
-      }
+      case ScalarType::Angle:
+        return fixedAngle(uint64_t{0} - std::get<uint64_t>(operand.value),
+                          operand.integerWidth);
       case ScalarType::Float:
         return Constant{
             .type = ScalarType::Float,
@@ -1722,48 +1618,8 @@ private:
     return Constant{.type = ScalarType::Float, .value = result};
   }
 
-  // The binary fold kernels take operands that already have the result type,
-  // except for the exponent of an int power, which may be a uint, and the uint
-  // factor or divisor of a fixed angle, which is the right operand.
-
-  [[nodiscard]] FailureOr<Constant>
-  foldAngleBinary(ExpressionKind kind, unsigned width, const Constant& lhs,
-                  const Constant& rhs, SMLoc location) const {
-    const auto angle = std::get<FixedAngle>(lhs.value);
-    if (kind == ExpressionKind::Add || kind == ExpressionKind::Subtract) {
-      const auto left = resizeAngle(angle, width).bits;
-      const auto right =
-          resizeAngle(std::get<FixedAngle>(rhs.value), width).bits;
-      const auto bits =
-          kind == ExpressionKind::Add ? left + right : left - right;
-      return Constant{
-          .type = ScalarType::Angle,
-          .value =
-              FixedAngle{.bits = bits & angleMask(width), .bitWidth = width},
-      };
-    }
-    const auto factor = std::get<uint64_t>(rhs.value);
-    if (kind == ExpressionKind::Multiply) {
-      return Constant{
-          .type = ScalarType::Angle,
-          .value =
-              FixedAngle{
-                  .bits = (angle.bits * factor) & angleMask(width),
-                  .bitWidth = width,
-              },
-      };
-    }
-    assert(kind == ExpressionKind::Divide && "unsupported angle operator");
-    if (factor == 0) {
-      return valueFailure(location, "division by zero", ScalarType::Angle,
-                          width);
-    }
-    return Constant{
-        .type = ScalarType::Angle,
-        .value = FixedAngle{.bits = angle.bits / factor, .bitWidth = width},
-    };
-  }
-
+  // Binary fold kernels take operands of the result type, except that
+  // an int power may have a uint exponent.
   [[nodiscard]] FailureOr<Constant> foldFloatBinary(ExpressionKind kind,
                                                     double left, double right,
                                                     SMLoc location) const {
@@ -1939,8 +1795,7 @@ private:
   [[nodiscard]] FailureOr<Constant> foldCast(const Constant& operand,
                                              ScalarType type, unsigned width,
                                              SMLoc location) const {
-    if (operand.type == type && type != ScalarType::Angle &&
-        operand.integerWidth == width) {
+    if (operand.type == type && operand.integerWidth == width) {
       return operand;
     }
     switch (type) {
@@ -1949,22 +1804,29 @@ private:
     case ScalarType::Float:
       return Constant{.type = type, .value = asDouble(operand)};
     case ScalarType::Angle: {
-      if (operand.type == ScalarType::Angle) {
-        return Constant{
-            .type = type,
-            .value = resizeAngle(std::get<FixedAngle>(operand.value), width),
-        };
+      if (width == 0) {
+        return Constant{.type = type, .value = asDouble(operand)};
       }
-      const auto bits = quantizeAngle(std::get<double>(operand.value), width);
-      if (!bits) {
+      if (operand.type == ScalarType::Angle) {
+        return fixedAngle(resizeAngle(operand, width), width);
+      }
+      if (operand.type != ScalarType::Float) {
+        return fail(location,
+                    "angle conversion requires a float or angle operand");
+      }
+      const double radians = std::get<double>(operand.value);
+      if (!std::isfinite(radians)) {
         return valueFailure(location,
                             "angle conversion requires a finite float value",
                             ScalarType::Angle, width);
       }
-      return Constant{
-          .type = type,
-          .value = FixedAngle{.bits = *bits, .bitWidth = width},
-      };
+      // IEEE remainder rounds ties to even. Snap before division so a
+      // value just above or below a half tick cannot round to a tie.
+      const double phase = std::remainder(radians, TWO_PI);
+      const double step = mqt::fixedAngleStep(width);
+      const double snapped = phase - std::remainder(phase, step);
+      return fixedAngle(static_cast<uint64_t>(std::llround(snapped / step)),
+                        width);
     }
     case ScalarType::Int:
     case ScalarType::Uint: {
@@ -2479,7 +2341,8 @@ private:
         });
       }
       MQT_OQ3_TRY_ASSIGN(operand, analyzeExpression(*expression.rhs, !toFloat));
-      if (!toFloat && isRuntimeAngle(operand)) {
+      if (!toFloat && (isArrayAngle(operand) ||
+                       program.expressions[operand].isFixedAngle())) {
         return fail(expression.location,
                     "cast runtime angles to float before integer conversion");
       }
@@ -2549,9 +2412,13 @@ private:
     case Expr::Kind::BitString:
     case Expr::Kind::BitCast:
       return fail(expression.location, "expected a scalar, not a bit register");
-    case Expr::Kind::AngleCast:
-      return fail(expression.location,
-                  "runtime angle conversions are not supported");
+    case Expr::Kind::AngleCast: {
+      MQT_OQ3_TRY_ASSIGN(width,
+                         angleWidth(expression.lhs, expression.location));
+      MQT_OQ3_TRY_ASSIGN(operand, analyzeExpression(*expression.rhs));
+      return castExpression(operand, ScalarType::Angle, expression.location,
+                            width);
+    }
     case Expr::Kind::RotateLeft:
     case Expr::Kind::RotateRight:
       return fail(expression.location,
@@ -2644,13 +2511,17 @@ private:
       return addExpression(
           {.kind = kind, .type = ScalarType::Float, .lhs = lhs});
     }
-    if (isRuntimeAngle(lhs) || (rhs && isRuntimeAngle(*rhs))) {
+    if (isArrayAngle(lhs) || (rhs && isArrayAngle(*rhs))) {
       return fail(expression.location,
-                  "runtime fixed-width angle arithmetic is not supported; "
-                  "cast runtime angles to float first");
+                  "cast angle array elements to float before arithmetic");
     }
     if (!rhs) {
-      return addExpression({.kind = kind, .type = lhsType, .lhs = lhs});
+      return addExpression({
+          .kind = kind,
+          .type = lhsType,
+          .lhs = lhs,
+          .integerWidth = program.expressions[lhs].integerWidth,
+      });
     }
 
     if (expression.kind == Expr::Kind::Mod &&
@@ -2661,53 +2532,43 @@ private:
                   "floating-point remainder");
     }
 
+    const auto& left = program.expressions[lhs];
+    const auto& right = program.expressions[*rhs];
+    unsigned width = 0;
+    auto type = ScalarType::Angle;
     if (lhsType == ScalarType::Angle || *rhsType == ScalarType::Angle) {
-      ScalarType type = ScalarType::Angle;
+      width = commonAngleWidth(left, right);
       if (kind == ExpressionKind::Add || kind == ExpressionKind::Subtract) {
-        MQT_OQ3_TRY_ASSIGN(convertedLhs, castExpression(lhs, ScalarType::Angle,
-                                                        expression.location));
-        MQT_OQ3_TRY_ASSIGN(convertedRhs, castExpression(*rhs, ScalarType::Angle,
-                                                        expression.location));
-        lhs = convertedLhs;
-        *rhs = convertedRhs;
-      } else if (kind == ExpressionKind::Multiply &&
-                 (lhsType == ScalarType::Angle) !=
-                     (*rhsType == ScalarType::Angle)) {
-        if (lhsType != ScalarType::Angle) {
-          MQT_OQ3_TRY_ASSIGN(
-              convertedLhs,
-              castExpression(lhs, ScalarType::Float, expression.location));
-          lhs = convertedLhs;
-        } else {
-          MQT_OQ3_TRY_ASSIGN(
-              convertedRhs,
-              castExpression(*rhs, ScalarType::Float, expression.location));
-          *rhs = convertedRhs;
+        if (width != 0 && (!left.isFixedAngle() || !right.isFixedAngle())) {
+          return fail(expression.location,
+                      "angle addition and subtraction require angle operands");
         }
+      } else if (width != 0) {
+        MQT_OQ3_TRY_ASSIGN(
+            factor, angleFactor(expression, kind, lhsType, *rhsType, width));
+        const auto scale = addConstant(
+            {.type = ScalarType::Uint, .integerWidth = width, .value = factor});
+        return addExpression({
+            .kind = kind,
+            .type = type,
+            .lhs = lhsType == ScalarType::Angle ? lhs : *rhs,
+            .rhs = scale,
+            .integerWidth = width,
+        });
       } else if (kind == ExpressionKind::Divide &&
                  lhsType == ScalarType::Angle) {
-        if (*rhsType == ScalarType::Angle) {
-          type = ScalarType::Float;
-        } else {
-          MQT_OQ3_TRY_ASSIGN(
-              convertedRhs,
-              castExpression(*rhs, ScalarType::Float, expression.location));
-          *rhs = convertedRhs;
-        }
-      } else {
+        type = *rhsType == ScalarType::Angle ? ScalarType::Float
+                                             : ScalarType::Angle;
+      } else if (kind != ExpressionKind::Multiply || lhsType == *rhsType) {
         return fail(expression.location,
                     "unsupported arithmetic operation on angle operands");
       }
-      return addExpression(
-          {.kind = kind, .type = type, .lhs = lhs, .rhs = *rhs});
+    } else {
+      type = arithmeticType(expression.kind, lhsType, *rhsType,
+                            right.kind == ExpressionKind::Constant &&
+                                right.type == ScalarType::Int &&
+                                std::get<int64_t>(right.constant) >= 0);
     }
-
-    const auto& exponent = program.expressions[*rhs];
-    const auto type =
-        arithmeticType(expression.kind, lhsType, *rhsType,
-                       exponent.kind == ExpressionKind::Constant &&
-                           exponent.type == ScalarType::Int &&
-                           std::get<int64_t>(exponent.constant) >= 0);
     // An integer power converts only its exponent, and only to uint.
     if (expression.kind == Expr::Kind::BuiltinPow &&
         type != ScalarType::Float) {
@@ -2718,13 +2579,19 @@ private:
       }
     } else {
       MQT_OQ3_TRY_ASSIGN(convertedLhs,
-                         castExpression(lhs, type, expression.location));
-      MQT_OQ3_TRY_ASSIGN(convertedRhs,
-                         castExpression(*rhs, type, expression.location));
+                         castExpression(lhs, type, expression.location, width));
+      MQT_OQ3_TRY_ASSIGN(
+          convertedRhs, castExpression(*rhs, type, expression.location, width));
       lhs = convertedLhs;
       *rhs = convertedRhs;
     }
-    return addExpression({.kind = kind, .type = type, .lhs = lhs, .rhs = *rhs});
+    return addExpression({
+        .kind = kind,
+        .type = type,
+        .lhs = lhs,
+        .rhs = *rhs,
+        .integerWidth = width,
+    });
   }
 
   [[nodiscard]] static bool isMathFunction(ExpressionKind kind) {
@@ -2886,21 +2753,8 @@ private:
     MQT_OQ3_TRY_ASSIGN(type,
                        comparisonType(kind, lhs, rhs, expression.location));
     if (type == ScalarType::Angle) {
-      if ((lhs.type != ScalarType::Angle && lhs.type != ScalarType::Float) ||
-          (rhs.type != ScalarType::Angle && rhs.type != ScalarType::Float)) {
-        return fail(expression.location,
-                    "angles can only be compared with angles or finite float "
-                    "constants");
-      }
       // A float compares with an angle after quantization to its width.
-      uint32_t commonWidth = 0;
-      if (lhs.type == ScalarType::Angle) {
-        commonWidth = std::get<FixedAngle>(lhs.value).bitWidth;
-      }
-      if (rhs.type == ScalarType::Angle) {
-        commonWidth =
-            std::max(commonWidth, std::get<FixedAngle>(rhs.value).bitWidth);
-      }
+      const auto commonWidth = std::max(lhs.integerWidth, rhs.integerWidth);
       MQT_OQ3_TRY_ASSIGN(leftAngle, foldCast(lhs, ScalarType::Angle,
                                              commonWidth, expression.location));
       MQT_OQ3_TRY_ASSIGN(
@@ -2939,6 +2793,10 @@ private:
       return ScalarType::Bool;
     }
     if (lhs.type == ScalarType::Angle || rhs.type == ScalarType::Angle) {
+      if (isInteger(lhs.type) || isInteger(rhs.type)) {
+        return fail(location, "angles can only be compared with angles or "
+                              "finite float constants");
+      }
       return ScalarType::Angle;
     }
     if (lhs.type == ScalarType::Float || rhs.type == ScalarType::Float) {
@@ -3079,28 +2937,19 @@ private:
         return fail(expression.location,
                     "angle addition and subtraction require angle operands");
       }
-      const auto bitWidth = std::max(std::get<FixedAngle>(lhs.value).bitWidth,
-                                     std::get<FixedAngle>(rhs.value).bitWidth);
-      return foldAngleBinary(kind, bitWidth, lhs, rhs, expression.location);
-    }
-    const bool scale =
-        (kind == ExpressionKind::Multiply &&
-         (lhs.type == ScalarType::Angle) != (rhs.type == ScalarType::Angle)) ||
-        (kind == ExpressionKind::Divide && lhs.type == ScalarType::Angle &&
-         rhs.type != ScalarType::Angle);
-    if (!scale) {
-      return fail(expression.location,
-                  "unsupported compile-time arithmetic on angle operands");
+      const auto width = std::max(lhs.integerWidth, rhs.integerWidth);
+      const auto left = resizeAngle(lhs, width);
+      const auto right = resizeAngle(rhs, width);
+      return fixedAngle(
+          kind == ExpressionKind::Add ? left + right : left - right, width);
     }
     const auto& angle = lhs.type == ScalarType::Angle ? lhs : rhs;
-    const auto bitWidth = std::get<FixedAngle>(angle.value).bitWidth;
-    MQT_OQ3_TRY_ASSIGN(factor, angleIntegerLiteral(lhs.type == ScalarType::Angle
-                                                       ? *expression.rhs
-                                                       : *expression.lhs,
-                                                   bitWidth));
-    return foldAngleBinary(kind, bitWidth, angle,
-                           Constant{.type = ScalarType::Uint, .value = factor},
-                           expression.location);
+    MQT_OQ3_TRY_ASSIGN(factor, angleFactor(expression, kind, lhs.type, rhs.type,
+                                           angle.integerWidth));
+    const auto bits = std::get<uint64_t>(angle.value);
+    return fixedAngle(kind == ExpressionKind::Multiply ? bits * factor
+                                                       : bits / factor,
+                      angle.integerWidth);
   }
 
   [[nodiscard]] FailureOr<uint64_t>
@@ -3610,33 +3459,23 @@ private:
       MQT_OQ3_TRY_ASSIGN(width, bitVectorCastWidth(declaration.size, location));
       integerWidth = static_cast<unsigned>(width);
     }
+    bool fold = declaration.isConst;
     if (type == ScalarType::Angle) {
-      if (isOutput) {
-        return fail(location, "angle outputs are not supported");
-      }
-      if (!declaration.initializer) {
-        return fail(location,
-                    "angle declarations require a compile-time initializer");
-      }
-      MQT_OQ3_TRY_ASSIGN(isConstant,
-                         isConstantExpression(*declaration.initializer));
-      if (!isConstant) {
-        return fail(location,
-                    "angle declarations require a compile-time initializer");
-      }
       MQT_OQ3_TRY_ASSIGN(width, angleWidth(declaration.size, location));
-      MQT_OQ3_TRY_ASSIGN(initializer,
-                         evaluateConstant(*declaration.initializer));
-      MQT_OQ3_TRY_ASSIGN(constant,
-                         convertToFixedAngle(initializer, width, location));
-      return declare(location, declaration.identifier,
-                     {
-                         .kind = SymbolKind::Constant,
-                         .type = ScalarType::Angle,
-                         .constant = constant,
-                     });
+      integerWidth = width;
+      if (!fold && declaration.initializer) {
+        if (!assignedAngles_) {
+          assignedAngles_.emplace();
+          collectAssignments(syntax.body);
+        }
+        if (!assignedAngles_->contains(&declaration)) {
+          MQT_OQ3_TRY_ASSIGN(constant,
+                             isConstantExpression(*declaration.initializer));
+          fold = constant;
+        }
+      }
     }
-    if (declaration.isConst) {
+    if (fold) {
       if (!declaration.initializer) {
         return fail(location,
                     "const declaration requires a constant initializer");
@@ -3668,7 +3507,7 @@ private:
       program.inputs.push_back(id);
       return success();
     }
-    if (global) {
+    if (global && type != ScalarType::Angle) {
       const ProgramOutput output{.kind = OutputKind::Scalar, .symbol = id};
       implicitOutputs.push_back(output);
       if (isOutput) {
@@ -3698,23 +3537,29 @@ private:
   [[nodiscard]] FailureOr<ExpressionId>
   analyzeArrayValue(ArrayId array, SyntaxExpressionId value) {
     const auto& declaration = program.arrays[array];
+    if (declaration.type == ScalarType::Angle) {
+      return analyzeArrayAngle(declaration.elementWidth, value);
+    }
     return analyzeElementValue(declaration.type, declaration.elementWidth,
                                value);
+  }
+
+  [[nodiscard]] FailureOr<ExpressionId>
+  analyzeArrayAngle(unsigned width, SyntaxExpressionId value) {
+    const auto location = syntax.expressions[value].location;
+    MQT_OQ3_TRY_ASSIGN(
+        constant, requireConstant(value, location,
+                                  "angle values require compile-time values"));
+    MQT_OQ3_TRY_ASSIGN(converted,
+                       foldCast(constant, ScalarType::Angle, width, location));
+    return addConstant(
+        {.type = ScalarType::Float, .value = asDouble(converted)});
   }
 
   [[nodiscard]] FailureOr<ExpressionId>
   analyzeElementValue(ScalarType type, unsigned width,
                       SyntaxExpressionId value) {
     const auto location = syntax.expressions[value].location;
-    if (type == ScalarType::Angle) {
-      MQT_OQ3_TRY_ASSIGN(
-          constant,
-          requireConstant(value, location,
-                          "angle values require compile-time values"));
-      MQT_OQ3_TRY_ASSIGN(converted,
-                         convertToFixedAngle(constant, width, location));
-      return addConstant(converted);
-    }
     if (type == ScalarType::Bool) {
       MQT_OQ3_TRY_ASSIGN(condition, analyzeBoolValue(value));
       return addExpression({
@@ -3727,11 +3572,12 @@ private:
     return castExpression(expression, type, location, width);
   }
 
-  [[nodiscard]] bool isRuntimeAngle(ExpressionId value) const {
+  [[nodiscard]] bool isArrayAngle(ExpressionId value) const {
     const auto& expression = program.expressions[value];
-    return (expression.kind == ExpressionKind::ArrayLoad ||
-            expression.kind == ExpressionKind::Variable) &&
-           expression.type == ScalarType::Angle;
+    return expression.type == ScalarType::Angle &&
+           expression.integerWidth == 0 &&
+           (expression.kind == ExpressionKind::ArrayLoad ||
+            expression.kind == ExpressionKind::Variable);
   }
 
   [[nodiscard]] LogicalResult
@@ -4483,11 +4329,11 @@ private:
         return fail(location, "scalar assignments cannot have an index");
       }
       const auto id = symbol->id;
-      const auto width = symbol->type == ScalarType::Angle
-                             ? symbol->angleWidth
-                             : symbol->integerWidth;
       MQT_OQ3_TRY_ASSIGN(
-          value, analyzeElementValue(symbol->type, width, assignment.value));
+          value, symbol->angleWidth != 0
+                     ? analyzeArrayAngle(symbol->angleWidth, assignment.value)
+                     : analyzeElementValue(symbol->type, symbol->integerWidth,
+                                           assignment.value));
       recordScalarWrite(id, value);
       ++scalarGenerations[scalarStateSlots_[id]];
       return append(destination,
@@ -5499,8 +5345,7 @@ private:
     result.inductionVariable = scalar;
     const auto outerBounds = dependentBounds.size();
     const auto outerLoopVariantScalars = loopVariantScalars;
-    llvm::DenseSet<StringRef> blockLocalScalars;
-    collectLoopMutations(loop.body, loopVariantScalars, blockLocalScalars);
+    collectLoopMutations(loop.body);
     if (result.provenRange) {
       induction.dimension = activeInductions.size();
       if (induction.step == 0) {
@@ -5573,8 +5418,7 @@ private:
     const auto before = snapshot();
     enterScope();
     const auto outerLoopVariantScalars = loopVariantScalars;
-    llvm::DenseSet<StringRef> blockLocalScalars;
-    collectLoopMutations(loop.body, loopVariantScalars, blockLocalScalars);
+    collectLoopMutations(loop.body);
     const bool entryReachable = reachable;
     loopExits.push_back({.scope = scopes.size() - 1, .isWhile = true});
     const auto bodyResult =
@@ -5947,8 +5791,9 @@ private:
       typed.comparisonRhs = comparisonRhs;
       const auto& lhs = program.expressions[comparisonLhs];
       const auto& rhs = program.expressions[comparisonRhs];
-      if ((isRuntimeAngle(comparisonLhs) && rhs.type != ScalarType::Angle) ||
-          (isRuntimeAngle(comparisonRhs) && lhs.type != ScalarType::Angle)) {
+      const bool arrayAngle =
+          isArrayAngle(comparisonLhs) || isArrayAngle(comparisonRhs);
+      if (arrayAngle && lhs.type != rhs.type) {
         return fail(condition.location,
                     "cast runtime angles to float for mixed-type comparisons");
       }
@@ -5960,14 +5805,15 @@ private:
         typed.literal = foldCompare(typed.comparison, type, scalarConstant(lhs),
                                     scalarConstant(rhs));
       } else if (type != ScalarType::Bool) {
+        const auto width = commonAngleWidth(lhs, rhs);
         MQT_OQ3_TRY_ASSIGN(
             convertedLhs,
             castExpression(typed.comparisonLhs, type,
-                           syntax.expressions[*condition.lhs].location));
+                           syntax.expressions[*condition.lhs].location, width));
         MQT_OQ3_TRY_ASSIGN(
             convertedRhs,
             castExpression(typed.comparisonRhs, type,
-                           syntax.expressions[*condition.rhs].location));
+                           syntax.expressions[*condition.rhs].location, width));
         typed.comparisonLhs = convertedLhs;
         typed.comparisonRhs = convertedRhs;
       }
@@ -6032,20 +5878,12 @@ private:
     parameters.reserve(call.parameters.size());
     for (const auto expression : call.parameters) {
       MQT_OQ3_TRY_ASSIGN(parameter, analyzeExpression(expression));
-      auto& value = program.expressions[parameter];
-      if (value.type == ScalarType::Bool) {
+      if (program.expressions[parameter].type == ScalarType::Bool) {
         return fail(call.location,
                     "gate parameters require numeric expressions");
       }
       const auto target =
           program.openQASM2 ? ScalarType::Float : ScalarType::Angle;
-      // A folded float already holds the gate angle in radians.
-      if (value.kind == ExpressionKind::Constant &&
-          value.type == ScalarType::Float) {
-        value.type = target;
-        parameters.push_back(parameter);
-        continue;
-      }
       MQT_OQ3_TRY_ASSIGN(
           convertedParameter,
           castExpression(parameter, target,

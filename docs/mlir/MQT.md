@@ -19,6 +19,29 @@ MLIR builder. The builder must outlive its expressions, and operands must
 dominate its insertion point. These helpers handle arithmetic; QCO's rotation
 utilities handle angle normalization and phase conventions.
 
+## Fixed-width angles
+
+MQT Core represents a fixed angle as a signless MLIR integer `iN` with
+$1 \le N \le 52$. The unsigned value $k$ counts ticks of $2^{-N}$ turns. The
+producer chooses this interpretation. An integer width alone does not identify
+an angle. Use SSA values for locals, `scf` arguments and results for control
+flow, and `memref<...xiN>` for addressable storage.
+
+Use wrapping `arith` operations for addition, subtraction, negation, and integer
+multiplication. Compare ticks and divide by nonzero integers as unsigned values.
+Widen to the larger angle width before combining operands.
+
+`mlir::mqt::ProgramBuilder::fixedAngleCast` widens by zero extension and a left
+shift. Narrowing rounds to the nearest tick, breaking ties toward the even tick
+and wrapping at one turn. For example, 15 four-bit ticks become zero three-bit
+ticks. Convert finite constant radians using the same rounding rule, with
+binary64 $2\pi$ as one turn.
+
+QC and QCO gates still take `f64` radians. At that boundary, the builder
+converts the unsigned count with `arith.uitofp` and multiplies by $2\pi / 2^N$.
+This convention applies only to fixed-angle values. A gate such as a controlled
+rotation can distinguish a full turn from zero.
+
 ## Compilation seed
 
 `mqt.compilation_seed` is a signless `i64` module attribute used by the compiler

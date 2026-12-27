@@ -571,7 +571,7 @@ private:
 
   [[nodiscard]] TypedAttr constantAttribute(frontend::ExpressionId id) {
     const auto& expression = program.expressions.at(id);
-    auto type = scalarType(expression.type, expression.integerWidth);
+    auto type = scalarType(expression);
     if (expression.kind == frontend::ExpressionKind::Cast) {
       auto source = constantAttribute(expression.lhs);
       if (!source) {
@@ -673,9 +673,12 @@ private:
       if (!operand) {
         return {};
       }
-      return emitScalarCast(operand,
-                            program.expressions.at(expression.lhs).type,
-                            expression.type, expression.integerWidth);
+      const auto& source = program.expressions.at(expression.lhs);
+      if (source.isFixedAngle()) {
+        return builder.fixedAngleCast(operand, scalarType(expression));
+      }
+      return emitScalarCast(operand, source.type, expression.type,
+                            expression.integerWidth);
     }
     case frontend::ExpressionKind::BitVectorCast: {
       return emitBitVectorExpression(expression.bitVector);
@@ -758,7 +761,6 @@ private:
       if (!rhs) {
         return {};
       }
-      const bool isUnsigned = expression.type == frontend::ScalarType::Uint;
       if (expression.kind == frontend::ExpressionKind::Power) {
         if (isa<FloatType>(lhs.getType())) {
           return math::PowFOp::create(builder, lhs, rhs);
@@ -769,13 +771,13 @@ private:
         if (isa<FloatType>(lhs.getType())) {
           return arith::RemFOp::create(builder, lhs, rhs);
         }
-        if (isUnsigned) {
+        if (expression.isUnsigned()) {
           return arith::RemUIOp::create(builder, lhs, rhs);
         }
         return arith::RemSIOp::create(builder, lhs, rhs);
       }
       return mqt::buildScalarBinary(builder, builder.getLoc(), expression.kind,
-                                    lhs, rhs, isUnsigned);
+                                    lhs, rhs, expression.isUnsigned());
     }
     }
     llvm_unreachable("unknown scalar expression kind");
@@ -1378,12 +1380,11 @@ private:
     if (!rhs) {
       return {};
     }
-    const auto lhsType = program.expressions.at(condition.comparisonLhs).type;
-    assert(lhsType == program.expressions.at(condition.comparisonRhs).type &&
+    const auto& left = program.expressions.at(condition.comparisonLhs);
+    assert(left.type == program.expressions.at(condition.comparisonRhs).type &&
            "semantic analysis must normalize comparison operands");
     return mqt::buildComparison(builder, builder.getLoc(), condition.comparison,
-                                lhs, rhs,
-                                lhsType == frontend::ScalarType::Uint);
+                                lhs, rhs, left.isUnsigned());
   }
 
   [[nodiscard]] Value emitCondition(const frontend::ConditionId id) {
@@ -1604,8 +1605,18 @@ private:
     }
   }
 
-  [[nodiscard]] Type scalarType(const frontend::ScalarType type,
-                                const unsigned integerWidth = 0) {
+  // Fixed-point scalars use unsigned ticks. Array elements and gate
+  // parameters keep their floating-point representation.
+  [[nodiscard]] Type scalarType(const auto& scalar) {
+    if (scalar.type == frontend::ScalarType::Angle &&
+        scalar.integerWidth != 0) {
+      return builder.getIntegerType(scalar.integerWidth);
+    }
+    return scalarType(scalar.type, scalar.integerWidth);
+  }
+
+  [[nodiscard]] Type scalarType(frontend::ScalarType type,
+                                unsigned integerWidth) {
     switch (type) {
     case frontend::ScalarType::Bool:
       return builder.getI1Type();
@@ -1628,7 +1639,7 @@ private:
       // Definite initialization rejects reads until an assignment; a loop may
       // carry this unobservable placeholder before its first assignment.
       const auto& scalar = program.scalars.at(statement.scalar);
-      auto type = scalarType(scalar.type, scalar.integerWidth);
+      auto type = scalarType(scalar);
       value =
           arith::ConstantOp::create(builder, type, builder.getZeroAttr(type));
     }
