@@ -367,6 +367,37 @@ TEST_F(QIRTest, PreservesUnrelatedMetadataIdempotently) {
       OperationEquivalence::Flags::None));
 }
 
+TEST_F(QIRTest, BaseChecksMeasuredResultIdsInExecutionOrder) {
+  const auto check = [&](StringRef first, StringRef recordedId, bool valid) {
+    const auto source = llvm::formatv(R"mlir(
+      llvm.func @__quantum__qis__mz__body(!llvm.ptr, !llvm.ptr)
+      llvm.func @__quantum__rt__result_record_output(!llvm.ptr, !llvm.ptr)
+      llvm.func @main() attributes {{passthrough = ["entry_point"]} {{
+        %zero = llvm.mlir.zero : !llvm.ptr
+        llvm.br ^{0}
+      ^output:
+        %id = {1} : i64
+        %result = llvm.inttoptr %id : i64 to !llvm.ptr
+        llvm.call @__quantum__rt__result_record_output(%result, %zero) : (!llvm.ptr, !llvm.ptr) -> ()
+        llvm.return
+      ^measure:
+        llvm.call @__quantum__qis__mz__body(%zero, %zero) : (!llvm.ptr, !llvm.ptr) -> ()
+        llvm.br ^output
+      }
+    )mlir",
+                                      first, recordedId)
+                            .str();
+    SCOPED_TRACE(source);
+    auto moduleOp = parseSourceString<ModuleOp>(source, context.get());
+    ASSERT_TRUE(moduleOp);
+    EXPECT_EQ(succeeded(attachQIRMetadata(*moduleOp)), valid);
+  };
+  check("measure", "llvm.mlir.constant(0 : i64)", true);
+  check("measure", "llvm.mlir.zero", true);
+  check("measure", "llvm.mlir.constant(1 : i64)", false);
+  check("output", "llvm.mlir.zero", false);
+}
+
 TEST_F(QIRTest, MetadataDeclaresResourceCapacities) {
   struct CapacityCase {
     SmallVector<int64_t> indices;
