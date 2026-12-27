@@ -698,6 +698,14 @@ TEST(QIRImport, RejectsUnsupportedPrograms) {
   expectImportError(
       replaceAll(std::string(QIR_FEEDBACK), "ret i64 0", "ret i64 42"),
       "must return void or constant zero");
+  expectImportError(replaceAll(std::string(QIR_ALIASES), "@sin", "@sin.fake"),
+                    "unsupported QIR function or arguments: 'sin.fake'");
+  expectImportError(replaceAll(std::string(QIR_ALIASES), "@sin", "@pow"),
+                    "unsupported QIR function or arguments: 'pow'");
+  expectImportError(replaceAll(std::string(QIR_ALIASES),
+                               "declare double @sin(double)",
+                               "declare double @sin(double) nobuiltin"),
+                    "unsupported QIR function or arguments: 'sin'");
   const std::string source(QIR_V1);
   const auto replace = [&](std::string_view from, std::string_view to) {
     return replaceAll(source, from, to);
