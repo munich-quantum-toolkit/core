@@ -48,6 +48,7 @@
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/ADT/Twine.h"
+#include "llvm/Analysis/TargetLibraryInfo.h"
 #include "llvm/IR/BasicBlock.h"
 #include "llvm/IR/CFG.h"
 #include "llvm/IR/Constants.h"
@@ -56,6 +57,7 @@
 #include "llvm/IR/InstrTypes.h"
 #include "llvm/IR/Instruction.h"
 #include "llvm/IR/Instructions.h"
+#include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Type.h"
@@ -65,6 +67,7 @@
 #include "llvm/Support/LogicalResult.h"
 #include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/raw_ostream.h"
+#include "llvm/TargetParser/Triple.h"
 
 #include <algorithm>
 #include <array>
@@ -170,11 +173,21 @@ static ImportedGate lookupGate(StringRef name, const llvm::FunctionType* type) {
   };
 }
 
-/// Return the `math` or `arith` operation of an LLVM intrinsic or the C
-/// library function of the same name, or an empty name.
-static StringRef mathOperation(StringRef function) {
-  function.consume_front("llvm.");
-  return llvm::StringSwitch<StringRef>(function.split('.').first)
+/// Recognize supported LLVM intrinsics and C math declarations.
+static StringRef mathOperation(const llvm::CallInst& call) {
+  auto name = call.getCalledFunction()->getName();
+  if (const auto id = call.getIntrinsicID();
+      id != llvm::Intrinsic::not_intrinsic) {
+    name = llvm::Intrinsic::getBaseName(id);
+    name.consume_front("llvm.");
+  } else {
+    static const llvm::TargetLibraryInfoImpl LIBRARY{llvm::Triple{}};
+    llvm::LibFunc function;
+    if (!llvm::TargetLibraryInfo(LIBRARY).getLibFunc(call, function)) {
+      return {};
+    }
+  }
+  return llvm::StringSwitch<StringRef>(name)
       .Case("fabs", "math.absf")
       .Case("sqrt", "math.sqrt")
       .Case("exp", "math.exp")
@@ -882,7 +895,7 @@ private:
         return success();
       }
     }
-    if (const auto operation = mathOperation(name);
+    if (const auto operation = mathOperation(call);
         !operation.empty() && convertType(call.getType())) {
       OperationState state(builder_.getLoc(), operation);
       state.addTypes(convertType(call.getType()));
