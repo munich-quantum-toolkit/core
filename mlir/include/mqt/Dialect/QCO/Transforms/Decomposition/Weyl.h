@@ -254,20 +254,20 @@ private:
     Matrix2x2 u0l;  ///< Inner q0 template (3-basis); combined with `K1l`.
     Matrix2x2 u0r;  ///< Inner q1 template (3-basis); combined with `K1r`.
     Matrix2x2 u1l;  ///< Middle-layer q0 factor (3-basis only).
-    Matrix2x2 u1ra; ///< q1 factor before `RZ(-2c)` (3-basis middle layer).
-    Matrix2x2 u1rb; ///< q1 factor after `RZ(-2c)` (3-basis middle layer).
-    Matrix2x2 u2la; ///< q0 factor before `RZ(-2a)`.
-    Matrix2x2 u2lb; ///< q0 factor after `RZ(-2a)`; shared with 2-basis path.
-    Matrix2x2 u2ra; ///< q1 factor before `RZ(2b)` (3-basis only).
-    Matrix2x2 u2rb; ///< q1 factor after `RZ(2b)`; shared with 2-basis path.
+    Matrix2x2 u1ra; ///< q1 factor after `RZ(-2c)` (3-basis middle layer).
+    Matrix2x2 u1rb; ///< q1 factor before `RZ(-2c)` (3-basis middle layer).
+    Matrix2x2 u2la; ///< q0 factor after `RZ(-2a)`.
+    Matrix2x2 u2lb; ///< q0 factor before `RZ(-2a)` (both paths).
+    Matrix2x2 u2ra; ///< q1 factor after `RZ(2b)` (3-basis only).
+    Matrix2x2 u2rb; ///< q1 factor before `RZ(2b)` (both paths).
     Matrix2x2 u3l;  ///< Outermost q0 template; combined with `K2l`; shared with
                     ///< 2-basis path.
     Matrix2x2 u3r;  ///< Outermost q1 template; combined with `K2r`; shared with
                     ///< 2-basis path.
     Matrix2x2 q0l;  ///< Inner q0 template (2-basis); combined with `K1l`.
     Matrix2x2 q0r;  ///< Inner q1 template (2-basis); combined with `K1r`.
-    Matrix2x2 q1la; ///< q0 factor before `RZ(-2a)` (2-basis layer 1).
-    Matrix2x2 q1ra; ///< q1 factor before `RZ(2b)` (2-basis layer 1).
+    Matrix2x2 q1la; ///< q0 factor after `RZ(-2a)` (2-basis layer 1).
+    Matrix2x2 q1ra; ///< q1 factor after `RZ(2b)` (2-basis layer 1).
   };
 
   TwoQubitBasisDecomposer() = default;
