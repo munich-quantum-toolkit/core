@@ -621,17 +621,14 @@ struct RegionValues {
       return;
     }
     auto& old = source.front();
-    SmallVector<Value> args;
-    args.reserve(old.getNumArguments());
     for (auto arg : old.getArguments()) {
       auto converted =
           block.addArgument(converter.convertType(arg.getType()), arg.getLoc());
-      args.push_back(converted);
       if (isa<cbit::RegisterType, MemRefType>(arg.getType())) {
         state.arrays[arg] = converted;
       }
     }
-    rewriter.mergeBlocks(&old, &block, args);
+    rewriter.mergeBlocks(&old, &block, block.getArguments());
   }
 
   void replace(Operation* op, ResultRange results) const {
