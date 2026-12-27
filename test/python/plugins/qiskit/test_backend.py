@@ -141,6 +141,35 @@ def test_ddsim_from_device_id() -> None:
         DDSIMBackend.from_device_id("mqt.sc.default")
 
 
+def test_primitive_seed_defaults(ddsim_backend: QDMIBackend) -> None:
+    """Use the current backend seed unless the primitive overrides or clears it."""
+    circuit = QuantumCircuit(1)
+    circuit.h(0)
+    measured = circuit.copy()
+    measured.measure_all()
+
+    def seed() -> int:
+        assert ddsim_backend.last_job is not None
+        handle = ddsim_backend.last_job.entries[0].attempts[0].handle
+        assert handle is not None
+        return handle.seed
+
+    sampler = ddsim_backend.sampler()
+    estimator = ddsim_backend.estimator()
+    ddsim_backend.set_options(seed_simulator=71)
+    sampler.run([measured], shots=4).result()
+    assert seed() == 71
+    estimator.run([(circuit, "Z")], precision=0.5).result()
+    assert seed() == 71
+    ddsim_backend.sampler(run_options={"seed_simulator": 0}).run([measured], shots=4).result()
+    assert seed() == 0
+    ddsim_backend.sampler(seed_simulator=17, run_options={"seed_simulator": 0}).run([measured], shots=4).result()
+    assert seed() == 17
+    ddsim_backend.estimator(seed_simulator=None).run([(circuit, "Z")], precision=0.5).result()
+    with pytest.raises(RuntimeError, match="Querying simulator seed"):
+        seed()
+
+
 def test_result_header_is_independent_of_compiled_program(ddsim_backend: QDMIBackend) -> None:
     """Editing a result cannot change metadata or decoding on a later run."""
     circuit = QuantumCircuit(1, 1, metadata={"nested": {"value": 1}})

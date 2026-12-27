@@ -90,6 +90,7 @@ class QDMIEstimator(BaseEstimatorV2):
         """Configure sampling and basis rotations for the backend."""
         self.backend = backend
         self.options = Options(**options)
+        self._seed_explicit = "seed_simulator" in options
         self._rotations = PassManager([Optimize1qGatesDecomposition(target=backend.target)])
 
     @override
@@ -166,7 +167,10 @@ class QDMIEstimator(BaseEstimatorV2):
 
         if not circuits:
             return results
-        result = self.backend.run(circuits, shots=shots, seed_simulator=self.options.seed_simulator).result()
+        run_options: QiskitEstimatorOptions = {}
+        if self._seed_explicit or self.options.seed_simulator is not None:
+            run_options["seed_simulator"] = self.options.seed_simulator
+        result = self.backend.run(circuits, shots=shots, **run_options).result()
         for i, (offset, masks, weights, evs, stds) in enumerate(reads):
             # Our measurements occupy the high bits regardless of the input register layout.
             counts = [(int(key, 16) >> offset, n) for key, n in result.data(i)["counts"].items()]
