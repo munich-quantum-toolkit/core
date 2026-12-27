@@ -929,9 +929,9 @@ Successful execution prepares
 ```
 
 Measuring only in the computational basis would miss the relative phase. The
-benchmark instead measures $Y\otimes X^{\otimes(n-1)}$ by changing basis and
-accumulating parity on the first data qubit. The one-bit `result` has ideal
-probabilities
+benchmark measures $Y\otimes X^{\otimes(n-1)}$, the parity in the $Y$ basis on
+the first data qubit and the $X$ basis on the rest. The one-bit `result` has
+ideal probabilities
 
 ```{math}
 P(0)=\frac12+\frac{\sqrt2}{3}, \qquad
