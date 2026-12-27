@@ -1062,6 +1062,9 @@ def test_compile_and_serialize_with_device_environment(tmp_path: Path) -> None:
     assert compiled.program_format == ProgramFormat.QASM3
     serialized = serialize_program(native, target=environment)
     assert serialized.program_format == ProgramFormat.QASM3
+    native.to_qco()
+    with pytest.raises(RuntimeError, match="already been consumed"):
+        serialize_program(native, target=environment)
     for program in (compiled, serialized):
         job = submit_program(program, target=device, num_shots=8)
         assert job.wait()
