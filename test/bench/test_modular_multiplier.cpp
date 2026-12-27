@@ -289,19 +289,16 @@ TEST(ModularMultiplier, DescribesJSONSchema) {
 
 TEST(ModularMultiplier, RejectsInvalidJSONParameters) {
   for (const auto* control : {"\"\"", "\"11\"", "\"x\"", "true", "1"}) {
-    const auto instance =
-        std::string(
-            R"({"schema_version":1,"benchmark":"modular-multiplier","parameters":{"multiplier":"011","modulus":"101","multiplicand":"111","control":)") +
-        control + "}}";
-    test::expectInvalidJSON(
-        [&] { return parseInstanceSpecificationJSON(instance); }, "");
+    test::expectInvalidParameters(
+        "modular-multiplier",
+        std::string{
+            R"({"multiplier":"011","modulus":"101","multiplicand":"111","control":)"} +
+            control + "}",
+        "control");
   }
-  test::expectInvalidJSON(
-      [&] {
-        return parseInstanceSpecificationJSON(
-            R"({"schema_version":1,"benchmark":"modular-multiplier","parameters":{"multiplier":"011","modulus":"101"}})");
-      },
-      "");
+  test::expectInvalidParameters("modular-multiplier",
+                                R"({"multiplier":"011","modulus":"101"})",
+                                "multiplicand");
 }
 
 } // namespace mqt::bench
