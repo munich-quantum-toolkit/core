@@ -77,7 +77,10 @@ analyzeQTensorBranch(Block* block, size_t qTensorArgumentIndex,
 
     if (auto extract = dyn_cast<ExtractOp>(user)) {
       auto index = getConstantIntValue(extract.getIndex());
-      if (reachedInsertPhase || !index ||
+      // Folding can expose an out-of-bounds index in a dead branch.
+      // Never hoist that access ahead of the guard.
+      if (reachedInsertPhase || !index || *index < 0 ||
+          *index >= extract.getTensor().getType().getDimSize(0) ||
           !result.accesses
                .try_emplace(*index, QTensorAccess{.extract = extract})
                .second) {
