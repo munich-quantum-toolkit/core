@@ -3037,6 +3037,10 @@ TEST_F(QCODDFunctionalityTest, SampleDefersNestedTerminalMeasurement) {
           %measured, %bit = qco.measure %qin : !qco.qubit
           %i0 = arith.constant 0 : index
           cbit.store %bit, %reg[%i0] : !cbit.reg<1>
+          %false = arith.constant false
+          scf.if %false {
+            scf.if %bit {}
+          }
           qco.yield %measured : !qco.qubit
         } else args(%qin = %q1) {
           qco.yield %qin : !qco.qubit
@@ -3050,8 +3054,11 @@ TEST_F(QCODDFunctionalityTest, SampleDefersNestedTerminalMeasurement) {
   ASSERT_TRUE(mod);
 
   constexpr size_t shots = 128;
-  const auto histogram = sample(mainFunc(*mod), shots, 9);
+  DDSamplingState retained;
+  const auto histogram =
+      sample(mainFunc(*mod), shots, 9, DDArgumentBindings{}, &retained);
   ASSERT_TRUE(succeeded(histogram));
+  EXPECT_NE(retained.dd, nullptr);
   ASSERT_EQ(histogram->size(), 2U);
   EXPECT_EQ(histogram->at("0") + histogram->at("1"), shots);
 }

@@ -233,9 +233,15 @@ static LogicalResult verifyIndex(Operation* operation, Value registerValue,
   return success();
 }
 
-/// Find a known snapshot; a null index denotes a whole-register read.
-static Value findKnownValue(Operation* read, Value reg, Value index) {
-  const bool singleBit = cast<RegisterType>(reg.getType()).getWidth() == 1;
+Value mlir::cbit::findKnownValue(Value value) {
+  auto bit = value.getDefiningOp<LoadOp>();
+  auto word = value.getDefiningOp<ReadOp>();
+  if (!bit && !word) {
+    return {};
+  }
+  auto reg = bit ? bit.getReg() : word.getReg();
+  auto index = bit ? bit.getIndex() : Value{};
+  const bool singleBit = reg.getType().getWidth() == 1;
   const auto matchesIndex = [&](Value candidate) {
     return index ? isEqualConstantIntOrValue(index, candidate)
                  : singleBit && getConstantIntValue(candidate) == 0;
@@ -245,7 +251,7 @@ static Value findKnownValue(Operation* read, Value reg, Value index) {
 
   // Bound the work per read so long blocks cannot cause quadratic searches.
   unsigned scanned = 0;
-  for (auto* previous = read->getPrevNode();
+  for (auto* previous = value.getDefiningOp()->getPrevNode();
        previous != nullptr && scanned < 16;
        previous = previous->getPrevNode(), ++scanned) {
     if (auto load = dyn_cast<LoadOp>(previous)) {
@@ -292,9 +298,8 @@ static Value findKnownValue(Operation* read, Value reg, Value index) {
   return {};
 }
 
-static LogicalResult forwardKnownValue(Operation* read, Value reg, Value index,
-                                       PatternRewriter& rewriter) {
-  auto known = findKnownValue(read, reg, index);
+static LogicalResult forwardKnownValue(auto read, PatternRewriter& rewriter) {
+  auto known = findKnownValue(read.getResult());
   if (!known) {
     return failure();
   }
@@ -834,11 +839,11 @@ void AllocOp::getCanonicalizationPatterns(RewritePatternSet& results,
 }
 
 LogicalResult LoadOp::canonicalize(LoadOp op, PatternRewriter& rewriter) {
-  return forwardKnownValue(op, op.getReg(), op.getIndex(), rewriter);
+  return forwardKnownValue(op, rewriter);
 }
 
 LogicalResult ReadOp::canonicalize(ReadOp op, PatternRewriter& rewriter) {
-  return forwardKnownValue(op, op.getReg(), {}, rewriter);
+  return forwardKnownValue(op, rewriter);
 }
 
 LogicalResult StoreOp::verify() {
