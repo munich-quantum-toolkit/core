@@ -289,8 +289,9 @@ TEST(CatalystQDMI, MatrixGatesShareCorrelatedTerminalReadouts) {
     const auto q0 = sampleView(shot, 0);
     const auto q2 = sampleView(shot, 2);
     EXPECT_EQ(sampleView(shot, 1), 1);
-    EXPECT_EQ(q0 + q2, 1);
-    ++expectedCounts[static_cast<size_t>(4 * q0 + 2 + q2)];
+    ASSERT_TRUE(q0 == 0 || q0 == 1);
+    ASSERT_EQ(q2, 1 - q0);
+    ++expectedCounts[q0 == 0 ? 3 : 6];
   }
   std::vector<double> eigenvalues(8);
   std::vector<int64_t> counts(8);

@@ -632,7 +632,7 @@ ratio = 2.0;
   EXPECT_NE(emitted->source.find("bit[2] bits;"), std::string::npos);
   EXPECT_NE(emitted->source.find("float _mqt_out1;"), std::string::npos);
   EXPECT_TRUE(
-      static_cast<bool>(QCProgram::fromOpenQASMString(emitted->source)));
+      succeeded(QCProgram::fromOpenQASMString(emitted->source).takeError()));
 }
 
 TEST(OpenQASMCompilerOutputTest, GlobalPhasesTraverseQCQCOJeffAndQIRScopes) {
@@ -691,13 +691,12 @@ TEST_P(OpenQASMCompilerPipelineTest, TraversesTheExplicitStandardPipeline) {
 TEST_P(OpenQASMCompilerPipelineTest, TraversesTheDefaultAdaptivePipeline) {
   const auto& source = GetParam();
   auto input = QCProgram::fromOpenQASMString(source.source.str());
-  ASSERT_TRUE(static_cast<bool>(input))
-      << source.name.str() << ": OpenQASM to QC";
+  MQT_ASSERT_SUCCESS(input) << source.name.str() << ": OpenQASM to QC";
   const auto inputEntry = inspectEntry(input->str());
   ASSERT_TRUE(inputEntry) << source.name.str() << ": inspect QC entry";
   auto output = runDefaultPipeline(CompilerInput{std::move(*input)},
                                    ProgramFormat::QIRAdaptive);
-  ASSERT_TRUE(static_cast<bool>(output))
+  MQT_ASSERT_SUCCESS(output)
       << source.name.str() << ": default Adaptive pipeline";
   auto* qir = std::get_if<QIRProgram>(&*output);
   ASSERT_NE(qir, nullptr) << source.name.str() << ": default output format";

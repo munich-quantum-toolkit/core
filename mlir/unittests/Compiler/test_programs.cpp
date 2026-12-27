@@ -585,7 +585,7 @@ TEST_F(CompilerPipelineTest, ReimportsIdleOpenQASMRegisters) {
     const auto qcoSource = qco.str();
     EXPECT_TRUE(std::holds_alternative<QCOProgram>(
         value(parseMLIRInput(qcoSource, context))));
-    EXPECT_TRUE(static_cast<bool>(QCOProgram::fromMLIRString(qcoSource)));
+    EXPECT_TRUE(succeeded(QCOProgram::fromMLIRString(qcoSource).takeError()));
     EXPECT_TRUE(
         llvm::errorToBool(QCProgram::fromMLIRString(qcoSource).takeError()));
     return qco;
@@ -933,7 +933,7 @@ TEST_F(CompilerPipelineTest, QCOProgramImportsEnforceLinearity) {
     }
   })mlir";
 
-  EXPECT_TRUE(static_cast<bool>(QCOProgram::fromMLIRString(valid)));
+  EXPECT_TRUE(succeeded(QCOProgram::fromMLIRString(valid).takeError()));
   EXPECT_TRUE(llvm::errorToBool(
       (QCOProgram::fromMLIRString(unusedResult)).takeError()));
   EXPECT_TRUE(llvm::errorToBool(
