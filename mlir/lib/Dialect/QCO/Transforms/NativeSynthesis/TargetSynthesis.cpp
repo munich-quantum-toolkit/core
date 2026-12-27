@@ -85,7 +85,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <iterator>
 #include <memory>
 #include <mutex>
 #include <numbers>
@@ -1391,7 +1390,7 @@ emitFactors(IRRewriter& rewriter, UnitaryOpInterface op,
 namespace {
 using FixedAngles = ArrayRef<std::optional<double>>;
 using GridKey = std::tuple<OperationName, size_t, SiteId, SiteId>;
-using AngleGrid = SmallVector<std::pair<double, FixedAngles>>;
+using GridEntry = std::pair<double, FixedAngles>;
 
 struct NativeEmission {
   IRRewriter& rewriter;
@@ -1402,7 +1401,7 @@ struct NativeEmission {
   bool needsOrientation = false;
   Block* block = nullptr;
   DenseMap<uint64_t, Value> angles{0};
-  DenseMap<GridKey, AngleGrid> grids{0};
+  DenseMap<GridKey, SmallVector<GridEntry>> grids{0};
 
   auto constant(Location loc) {
     return [this, loc](double value) { return angle(loc, value); };
@@ -1423,53 +1422,15 @@ struct NativeEmission {
     }
     return result;
   }
-
-  void visitNeighbours(const CompilerTarget& target, UnitaryOpInterface gate,
-                       size_t controls, NativeCostAnalysis::Sites placement,
-                       double input, double period,
-                       function_ref<void(FixedAngles)> consider) {
-    const GridKey key{gate->getName(), controls,
-                      placement ? placement->front() : DYNAMIC_SITE,
-                      placement ? placement->back() : DYNAMIC_SITE};
-    auto [it, inserted] = grids.try_emplace(key);
-    auto& grid = it->second;
-    if (inserted) {
-      target.forEachFixedParameters(
-          gate, controls, placement, [&](FixedAngles fixed) {
-            grid.emplace_back(mqt::reduceAngle(*fixed.front(), period), fixed);
-          });
-      llvm::sort(grid, llvm::less_first());
-    }
-    if (grid.empty()) {
-      return;
-    }
-    auto* const pos = llvm::lower_bound(
-        grid, mqt::reduceAngle(input, period),
-        [](const auto& entry, double angle) { return entry.first < angle; });
-    // The two neighbouring directions may each have multiple encodings,
-    // such as -π and π. Compare their original values at the error limit.
-    const auto visit = [&](auto current, const auto& end) {
-      const auto direction = current->first;
-      do {
-        consider(current->second);
-        ++current;
-      } while (current != end && current->first == direction);
-    };
-    visit(pos == grid.end() ? grid.begin() : pos, grid.end());
-    visit(pos == grid.begin() ? grid.rbegin() : std::make_reverse_iterator(pos),
-          grid.rend());
-  }
 };
 } // namespace
 
 /// Subtract first to preserve ties. Reduce separately if subtraction lost
 /// precision or overflowed.
 static double angleDistance(double angle, double value, double period) {
-  const auto [delta, residual] = mqt::twoSum(angle, -value);
+  auto [delta, residual] = mqt::twoSum(angle, -value);
   if (std::abs(delta) > period / 2. && residual != 0.) {
-    return std::abs(mqt::reduceAngle(mqt::reduceAngle(angle, period) -
-                                         mqt::reduceAngle(value, period),
-                                     period));
+    delta = mqt::reduceAngle(angle, period) - mqt::reduceAngle(value, period);
   }
   return std::abs(mqt::reduceAngle(delta, period));
 }
@@ -1478,22 +1439,16 @@ static bool quantizeRotation(UnitaryOpInterface op, Operation* inner,
                              const CompilerTarget& target,
                              NativeCostAnalysis::Sites sites,
                              NativeEmission& emit) {
-  auto* operation = inner != nullptr ? inner : op.getOperation();
-  if (!isSingleAngleRotation(operation) &&
-      !isa<ROp, UOp, U2Op, XXPlusYYOp, XXMinusYYOp>(operation)) {
+  auto gate = inner != nullptr ? cast<UnitaryOpInterface>(inner) : op;
+  if (!isSingleAngleRotation(gate) &&
+      !isa<ROp, UOp, U2Op, XXPlusYYOp, XXMinusYYOp>(gate)) {
     return false;
   }
-  auto gate = cast<UnitaryOpInterface>(operation);
   auto params = gate.getParameters();
   const auto values = llvm::map_to_vector(params, mqt::valueToConstantDouble);
   // Only theta in a rotation has period 4π. The other angles are phases.
   constexpr double turn = 2. * std::numbers::pi;
   const double first = isa<POp, U2Op>(gate) ? turn : 2. * turn;
-  const auto controls = op.getNumControls();
-  if (values.size() == 1 &&
-      (!values.front() || !std::isfinite(*values.front()))) {
-    return false;
-  }
   double limit = emit.maxAngleError;
   FixedAngles best;
   const auto consider = [&](FixedAngles fixed) {
@@ -1512,12 +1467,52 @@ static bool quantizeRotation(UnitaryOpInterface op, Operation* inner,
       limit = error;
     }
   };
+  const auto visit = [&](NativeCostAnalysis::Sites placement,
+                         function_ref<void(FixedAngles)> accept) {
+    // Decline each candidate so named and variadic controls both compete.
+    (void)target.findOperation(
+        gate.getBaseSymbol(), op.getNumQubits(), params.size(),
+        [&](size_t i) { return params[i]; }, placement, op.getNumControls(),
+        CompilerTarget::ParameterMatch::Open,
+        [&](const auto& cap) {
+          if (!cap.fixedParameters().empty()) {
+            accept(cap.fixedParameters());
+          }
+          return false;
+        });
+  };
   const auto search = [&](NativeCostAnalysis::Sites placement) {
-    if (values.size() == 1) {
-      emit.visitNeighbours(target, gate, controls, placement, *values.front(),
-                           first, consider);
-    } else {
-      target.forEachFixedParameters(gate, controls, placement, consider);
+    if (params.size() != 1) {
+      return visit(placement, consider);
+    }
+    if (!values[0] || !std::isfinite(*values[0])) {
+      return;
+    }
+    const GridKey key{gate->getName(), op.getNumControls(),
+                      placement ? placement->front() : DYNAMIC_SITE,
+                      placement ? placement->back() : DYNAMIC_SITE};
+    auto [it, inserted] = emit.grids.try_emplace(key);
+    auto& grid = it->second;
+    if (inserted) {
+      visit(placement, [&](FixedAngles fixed) {
+        grid.emplace_back(mqt::reduceAngle(*fixed.front(), first), fixed);
+      });
+      llvm::sort(grid, llvm::less_first());
+    }
+    if (grid.empty()) {
+      return;
+    }
+    auto* const pos = std::ranges::lower_bound(
+        grid, mqt::reduceAngle(*values[0], first), {}, &GridEntry::first);
+    // Compare every encoding of the two neighboring directions (e.g. ±π).
+    for (double direction : {
+             pos == grid.end() ? grid.front().first : pos->first,
+             pos == grid.begin() ? grid.back().first : (pos - 1)->first,
+         }) {
+      for (const auto& entry :
+           std::ranges::equal_range(grid, direction, {}, &GridEntry::first)) {
+        consider(entry.second);
+      }
     }
   };
   search(sites);

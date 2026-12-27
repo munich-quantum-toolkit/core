@@ -33,9 +33,6 @@ namespace mlir {
 
 class MLIRContext;
 class Operation;
-namespace qco {
-class UnitaryOpInterface;
-} // namespace qco
 
 /// Immutable description of the operations and topology available to
 /// compilation.
@@ -595,15 +592,13 @@ public:
                 llvm::function_ref<bool(const OperationCapability&)> filter =
                     nullptr) const;
 
-  /// Visit the fixed parameter tuples available to a standard gate.
-  ///
-  /// Open parameters must satisfy their bounds at the given placement.
-  /// Each tuple borrows storage from this target.
-  void forEachFixedParameters(
-      qco::UnitaryOpInterface gate, size_t numControls,
-      std::optional<llvm::ArrayRef<SiteId>> sites,
-      llvm::function_ref<void(llvm::ArrayRef<std::optional<double>>)> visit)
-      const;
+  /// Match all parameters or let the filter choose the fixed values.
+  enum class ParameterMatch : uint8_t { All, Open };
+  [[nodiscard]] OperationMatch findOperation(
+      llvm::StringRef name, size_t arity, size_t numParameters,
+      ParameterLookup parameterAt, std::optional<llvm::ArrayRef<SiteId>> sites,
+      size_t numControls, ParameterMatch match,
+      llvm::function_ref<bool(const OperationCapability&)> filter) const;
 
   /// Resolve a receiver-defined call by its exact reported name when present.
   /// A native alias requires its reported name and just the parameters
