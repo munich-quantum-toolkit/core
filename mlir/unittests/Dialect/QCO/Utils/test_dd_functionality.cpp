@@ -58,6 +58,7 @@
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/raw_ostream.h"
@@ -185,10 +186,13 @@ protected:
     EXPECT_TRUE(failed(buildFunctionality(mainFunc(*mod), *dd)));
   }
 
-  static void
-  expectRepeatedSamplingPreservesIR(ModuleOp mod,
-                                    const DDArgumentBindings& bindings) {
+  static void expectRepeatedSamplingPreservesIR(ModuleOp mod,
+                                                ArrayRef<StringRef> inputs) {
     auto func = mainFunc(mod);
+    DDArgumentBindings bindings;
+    for (auto [arg, value] : llvm::zip_equal(func.getArguments(), inputs)) {
+      bindings[arg] = parseAttribute(value, mod.getContext(), arg.getType());
+    }
     std::string before;
     llvm::raw_string_ostream beforeStream(before);
     mod.print(beforeStream);
@@ -748,16 +752,8 @@ TEST_F(QCODDFunctionalityTest, SimulateResetForcesZero) {
   });
   ASSERT_TRUE(mod);
 
-  auto dd = llvm::cantFail(dd::Package::create(1));
-  std::mt19937_64 rng(7);
-  auto expected = llvm::cantFail(dd::makeZeroState(1, *dd));
-  const auto out = simulate(
-      mainFunc(*mod), llvm::cantFail(dd::makeZeroState(1, *dd)), *dd, rng);
-  ASSERT_TRUE(succeeded(out));
-  EXPECT_EQ(llvm::cantFail(dd::getVector(*out)),
-            llvm::cantFail(dd::getVector(expected)));
-  dd->decRef(*out);
-  dd->decRef(expected);
+  rng.seed(7);
+  expectSimulatesFromZero(mainFunc(*mod), false);
 }
 
 TEST_F(QCODDFunctionalityTest, SimulateIfConstantBranches) {
@@ -827,17 +823,8 @@ TEST_F(QCODDFunctionalityTest, SimulateMeasureFeedsIf) {
   });
   ASSERT_TRUE(mod);
 
-  auto dd = llvm::cantFail(dd::Package::create(1));
-  std::mt19937_64 rng(99);
-  auto one = dd->applyOperation(referenceGateDD<XOp>(*dd, {0}),
-                                llvm::cantFail(dd::makeZeroState(1, *dd)));
-  const auto out = simulate(
-      mainFunc(*mod), llvm::cantFail(dd::makeZeroState(1, *dd)), *dd, rng);
-  ASSERT_TRUE(succeeded(out));
-  EXPECT_EQ(llvm::cantFail(dd::getVector(*out)),
-            llvm::cantFail(dd::getVector(one)));
-  dd->decRef(*out);
-  dd->decRef(one);
+  rng.seed(99);
+  expectSimulatesFromZero(mainFunc(*mod), true);
 }
 
 TEST_F(QCODDFunctionalityTest, SimulateCBitConditionAndMeasurementUpdate) {
@@ -4139,20 +4126,7 @@ TEST_F(QCODDFunctionalityTest,
             .str(),
         context.get());
     ASSERT_TRUE(mod);
-    auto func = mainFunc(*mod);
-    const DDArgumentBindings bindings{
-        {
-            func.getArgument(0),
-            parseAttribute(llvm::formatv("{0} : {1}", lhs, type).str(),
-                           context.get()),
-        },
-        {
-            func.getArgument(1),
-            parseAttribute(llvm::formatv("{0} : {1}", rhs, type).str(),
-                           context.get()),
-        },
-    };
-    expectRepeatedSamplingPreservesIR(*mod, bindings);
+    expectRepeatedSamplingPreservesIR(*mod, {lhs, rhs});
   }
 }
 
@@ -4367,20 +4341,7 @@ TEST_F(QCODDFunctionalityTest,
             .str(),
         context.get());
     ASSERT_TRUE(mod);
-    auto func = mainFunc(*mod);
-    const DDArgumentBindings bindings{
-        {
-            func.getArgument(0),
-            parseAttribute(llvm::formatv("{0} : {1}", lhs, type).str(),
-                           context.get()),
-        },
-        {
-            func.getArgument(1),
-            parseAttribute(llvm::formatv("{0} : {1}", rhs, type).str(),
-                           context.get()),
-        },
-    };
-    expectRepeatedSamplingPreservesIR(*mod, bindings);
+    expectRepeatedSamplingPreservesIR(*mod, {lhs, rhs});
   }
 }
 
