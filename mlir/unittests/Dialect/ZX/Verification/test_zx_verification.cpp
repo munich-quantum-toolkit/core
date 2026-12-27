@@ -432,6 +432,15 @@ TEST(ZXVerification, SumsControlledPhasesOverIndependentParities) {
     return SmallVector<Value>{a, d, v[2]};
   });
 
+  auto literal = circuit("literal", [&](ValueRange v) {
+    auto [a, d] = b.xx_minus_yy(0.375, 0.37, v[0], v[1]);
+    return SmallVector<Value>{a, d, v[2]};
+  });
+  auto swapped = circuit("swapped", [&](ValueRange v) {
+    auto [d, a] = b.xx_minus_yy(0.375, 0.37, v[1], v[0]);
+    return SmallVector<Value>{a, d, v[2]};
+  });
+
   // The product of these Fredkin gates fixes five of eight basis states.
   auto first = circuit("first", [&](ValueRange v) {
     auto [c, t] = b.cswap(v[0], v[1], v[2]);
@@ -447,6 +456,7 @@ TEST(ZXVerification, SumsControlledPhasesOverIndependentParities) {
   expectZX(left, missing, NotEquivalent);
   expectZX(left, same, Inconclusive, 256);
   expectZX(forward, reverse, Equivalent);
+  expectZX(literal, swapped, Equivalent);
   expectZX(first, second, NotEquivalent);
 }
 

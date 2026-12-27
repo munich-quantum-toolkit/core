@@ -349,12 +349,10 @@ static VerificationVerdict parityTrace(DiagramOp trace, int64_t target,
     paths[{state & variable, phase % PI_PHASE}] += phase < PI_PHASE ? 1 : -1;
   }
 
-  // Combine opposite paths before adding their symbolic angles. A common
-  // offset leaves a Laurent polynomial with signed integer coefficients.
+  // Different paths can still cancel once we sum their exact angles.
   Builder builder(trace.getContext());
-  llvm::SmallDenseMap<DictionaryAttr, int> counts;
-  int64_t pi = 0;
-  Attribute radians;
+  using Offset = std::pair<int64_t, Attribute>;
+  llvm::SmallDenseMap<std::pair<DictionaryAttr, Offset>, int> counts;
   for (auto& [path, count] : paths) {
     if (count == 0) {
       continue;
@@ -371,22 +369,23 @@ static VerificationVerdict parityTrace(DiagramOp trace, int64_t target,
       remaining -= static_cast<int64_t>(terms.size());
     }
     auto a = angle.get(builder);
-    if (!counts.empty() && (path.second != pi || a.radians != radians)) {
-      return Inconclusive;
-    }
-    pi = path.second;
-    radians = a.radians;
-    counts[a.terms] += count;
+    counts[{a.terms, {path.second, a.radians}}] += count;
   }
 
-  // Distinct extreme frequencies give a unique nonzero cross term
-  // in the squared magnitude. Only a monomial has constant magnitude.
+  // The surviving terms need a common offset for the monomial test.
   auto terms = llvm::make_filter_range(
       counts, [](const auto& e) { return e.second != 0; });
+  if (!llvm::all_equal(llvm::map_range(
+          terms, [](const auto& entry) { return entry.first.second; }))) {
+    return Inconclusive;
+  }
+  // Distinct extreme frequencies give a unique nonzero cross term
+  // in the squared magnitude. Only a monomial has constant magnitude.
   if (!llvm::hasSingleElement(terms)) {
     return NotEquivalent;
   }
-  auto [coefficients, count] = *terms.begin();
+  const auto& [key, count] = *terms.begin();
+  auto [pi, radians] = key.second;
   const auto magnitude = static_cast<unsigned>(std::abs(count));
   if (!std::has_single_bit(magnitude) ||
       int64_t{2} * std::countr_zero(magnitude) + trace.getSqrt2Power() !=
@@ -395,7 +394,7 @@ static VerificationVerdict parityTrace(DiagramOp trace, int64_t target,
   }
   AngleSum scalar;
   if (failed(scalar.add(scalarAngle(trace))) ||
-      failed(scalar.add({coefficients, radians}))) {
+      failed(scalar.add({key.first, radians}))) {
     return Inconclusive;
   }
   pi += trace.getScalarPiEighths() % PHASE_PERIOD + (count < 0 ? PI_PHASE : 0);
