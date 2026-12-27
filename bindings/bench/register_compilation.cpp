@@ -58,7 +58,8 @@ Pass nonnegative counts for the same instance and metric. Check equivalence
 and target legality first.
 
 Raises:
-    ValueError: If the cost or baseline is below the minimum.
+    TypeError: If a count is negative or too large to represent.
+    ValueError: If a nonnegative count is below the minimum.
 )pb");
 }
 
