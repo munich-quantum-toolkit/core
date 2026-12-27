@@ -37,11 +37,11 @@
 #include "bench/VQEAnsatz.hpp"
 #include "bench/WState.hpp"
 
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
-#include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/JSON.h"
 #include "llvm/Support/SHA256.h"
 #include "llvm/Support/raw_ostream.h"
@@ -50,6 +50,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <initializer_list>
 #include <limits>
 #include <optional>
@@ -76,11 +77,6 @@ template <class Benchmark> struct BenchmarkMetadata;
   };
 #include "bench/BenchmarkFamilies.inc"
 
-template <class Benchmark> [[nodiscard]] Json instanceSpecificationSchema();
-template <> Json instanceSpecificationSchema<GroverWeakMeasurement>();
-template <> Json instanceSpecificationSchema<QAE>();
-template <> Json instanceSpecificationSchema<QPE>();
-
 struct ParameterReader;
 
 template <class T> constexpr bool IS_OPTIONAL = false;
@@ -94,42 +90,21 @@ template <class Benchmark>
 [[nodiscard]] llvm::Expected<BenchmarkInstance>
 parseInstance(ParameterReader& reader);
 
-using InstanceSpecificationSchemaFunction = Json (*)();
 struct RegistryEntry {
   std::string_view id;
   uint64_t definitionVersion;
-  InstanceSpecificationSchemaFunction instanceSpecificationSchema;
   llvm::Expected<BenchmarkInstance> (*parse)(ParameterReader&);
 };
 constexpr std::array REGISTRY{
 #define MQT_BENCHMARK_FAMILY(TYPE, STEM, ID, DEFINITION_VERSION)               \
   RegistryEntry{.id = (ID),                                                    \
                 .definitionVersion = (DEFINITION_VERSION),                     \
-                .instanceSpecificationSchema =                                 \
-                    instanceSpecificationSchema<TYPE>,                         \
                 .parse = parseInstance<TYPE>},
 #include "bench/BenchmarkFamilies.inc"
 };
-static_assert(
-    [] {
-      for (size_t index = 1; index < REGISTRY.size(); ++index) {
-        if (REGISTRY[index - 1].id >= REGISTRY[index].id) {
-          return false;
-        }
-      }
-      return true;
-    }(),
-    "benchmark IDs must be unique and in lexical order");
-
-[[nodiscard]] const RegistryEntry*
-findBenchmark(const std::string_view benchmark) {
-  for (const auto& entry : REGISTRY) {
-    if (entry.id == benchmark) {
-      return &entry;
-    }
-  }
-  return nullptr;
-}
+static_assert(std::ranges::adjacent_find(REGISTRY, std::ranges::greater_equal{},
+                                         &RegistryEntry::id) == REGISTRY.end(),
+              "benchmark IDs must be unique and in lexical order");
 
 [[nodiscard]] llvm::Error fail(const std::string_view source,
                                const std::string_view pointer,
@@ -204,8 +179,10 @@ envelope(const std::string_view text, const std::string_view source,
   if (version != SCHEMA_VERSION) {
     return fail(source, "$/schema_version", "must be 1");
   }
-  const auto* entry = findBenchmark(benchmark);
-  if (entry == nullptr) {
+  const auto entries = llvm::ArrayRef(REGISTRY);
+  const auto* const entry =
+      std::ranges::find(entries, benchmark, &RegistryEntry::id);
+  if (entry == entries.end()) {
     return fail(source, "$/benchmark",
                 "selects unsupported benchmark '" + benchmark + "'");
   }
@@ -631,13 +608,13 @@ referenceJSON(const SyndromeMeasurementAndCorrection& benchmark) {
   return analyticReferenceJSON(benchmark.output(), "w_state");
 }
 
-[[nodiscard]] Json semanticJSON(const std::string_view id,
-                                const uint64_t definitionVersionValue,
+[[nodiscard]] Json semanticJSON(const llvm::StringRef id,
+                                const uint64_t definitionVersion,
                                 Json parameters, const Output& output,
                                 Json reference) {
   return llvm::json::Object{
-      {"benchmark", std::string(id)},
-      {"definition_version", definitionVersionValue},
+      {"benchmark", id},
+      {"definition_version", definitionVersion},
       {
           "outputs",
           llvm::json::Array{
@@ -652,12 +629,22 @@ referenceJSON(const SyndromeMeasurementAndCorrection& benchmark) {
   };
 }
 
-template <class Benchmark>
-[[nodiscard]] Json semanticJSON(const Benchmark& benchmark) {
-  using Metadata = BenchmarkMetadata<Benchmark>;
-  return semanticJSON(Metadata::id, Metadata::definitionVersion,
-                      parametersJSON(benchmark), benchmark.output(),
-                      referenceJSON(benchmark));
+[[nodiscard]] Json semanticJSON(const BenchmarkInstance& instance) {
+  return std::visit(
+      []<class Benchmark>(const Benchmark& benchmark) {
+        using Metadata = BenchmarkMetadata<Benchmark>;
+        return semanticJSON(Metadata::id, Metadata::definitionVersion,
+                            parametersJSON(benchmark), benchmark.output(),
+                            referenceJSON(benchmark));
+      },
+      instance);
+}
+
+[[nodiscard]] std::string serialize(const Json& value) {
+  std::string result;
+  result.reserve(256);
+  llvm::raw_string_ostream(result) << value;
+  return result;
 }
 
 [[nodiscard]] std::string semanticCaseId(const Json& semantic) {
@@ -669,26 +656,20 @@ template <class Benchmark>
   return ("sha256-" + input.str()).str();
 }
 
-template <class Benchmark>
-[[nodiscard]] Json manifestJSON(const Benchmark& benchmark) {
+[[nodiscard]] Json manifestJSON(const BenchmarkInstance& benchmark) {
   auto semantic = semanticJSON(benchmark);
   (*semantic.getAsObject())["case_id"] = semanticCaseId(semantic);
   (*semantic.getAsObject())["schema_version"] = SCHEMA_VERSION;
   return semantic;
 }
 
-template <class Benchmark>
-[[nodiscard]] Json instanceSpecificationJSON(const Benchmark& benchmark) {
+[[nodiscard]] Json instanceSpecificationJSON(const llvm::StringRef id,
+                                             Json parameters) {
   return llvm::json::Object{
-      {"benchmark", std::string(BenchmarkMetadata<Benchmark>::id)},
-      {"parameters", parametersJSON(benchmark)},
+      {"benchmark", id},
+      {"parameters", std::move(parameters)},
       {"schema_version", SCHEMA_VERSION},
   };
-}
-
-[[nodiscard]] Json manifestJSON(const BenchmarkInstance& instance) {
-  return std::visit(
-      [](const auto& benchmark) { return manifestJSON(benchmark); }, instance);
 }
 
 llvm::Expected<ResolvedBenchmark> BenchmarkDocument::resolve() const {
@@ -720,23 +701,26 @@ parseDocument(const std::string_view text, const std::string_view source,
       .instance = std::move(parsed->instance),
       .benchmarkId = std::string(document->family->id),
       .caseId = parsed->manifest.getAsObject()->getString("case_id")->str(),
-      .manifestJSON = llvm::formatv("{0}", parsed->manifest).str(),
+      .manifestJSON = serialize(parsed->manifest),
   };
 }
 
-template <class Benchmark>
-[[nodiscard]] Json
-baseInstanceSpecificationSchema(llvm::json::Object properties,
-                                llvm::json::Array required = {},
-                                llvm::json::Object parameters = {}) {
+[[nodiscard]] Json parametersObject(llvm::json::Object properties,
+                                    llvm::json::Array required = {},
+                                    llvm::json::Object parameters = {}) {
   parameters["properties"] = std::move(properties);
   if (!required.empty()) {
     parameters["required"] = std::move(required);
   }
   parameters["additionalProperties"] = false;
   parameters["type"] = "object";
-  using Metadata = BenchmarkMetadata<Benchmark>;
-  return llvm::json::Object{
+  return parameters;
+}
+
+[[nodiscard]] std::string describe(const llvm::StringRef id,
+                                   const uint64_t definitionVersion,
+                                   Json parameters) {
+  return serialize(llvm::json::Object{
       {"$schema", "https://json-schema.org/draft/2020-12/schema"},
       {"additionalProperties", false},
       {
@@ -744,7 +728,7 @@ baseInstanceSpecificationSchema(llvm::json::Object properties,
           llvm::json::Object{
               {
                   "benchmark",
-                  llvm::json::Object{{"const", std::string(Metadata::id)}},
+                  llvm::json::Object{{"const", id}},
               },
               {"parameters", std::move(parameters)},
               {"schema_version", llvm::json::Object{{"const", SCHEMA_VERSION}}},
@@ -755,8 +739,8 @@ baseInstanceSpecificationSchema(llvm::json::Object properties,
           llvm::json::Array{"schema_version", "benchmark", "parameters"},
       },
       {"type", "object"},
-      {"x-mqt-definition-version", Metadata::definitionVersion},
-  };
+      {"x-mqt-definition-version", definitionVersion},
+  });
 }
 
 [[nodiscard]] Json bitstringSchema(size_t minLength, size_t maxLength,
@@ -838,7 +822,7 @@ template <class Benchmark>
 void extendSchema(llvm::json::Object& /*properties*/,
                   llvm::json::Object& /*parameters*/) {}
 
-template <class Benchmark> Json instanceSpecificationSchema() {
+template <class Benchmark> [[nodiscard]] Json parametersSchema() {
   llvm::json::Object properties;
   llvm::json::Array required;
   if constexpr (HasOptions<Benchmark>) {
@@ -853,8 +837,8 @@ template <class Benchmark> Json instanceSpecificationSchema() {
   }
   llvm::json::Object parameters;
   extendSchema<Benchmark>(properties, parameters);
-  return baseInstanceSpecificationSchema<Benchmark>(
-      std::move(properties), std::move(required), std::move(parameters));
+  return parametersObject(std::move(properties), std::move(required),
+                          std::move(parameters));
 }
 
 template <>
@@ -929,8 +913,8 @@ void extendSchema<VQEAnsatz>(llvm::json::Object& /*properties*/,
       "signed 64-bit integer.";
 }
 
-template <> Json instanceSpecificationSchema<GroverWeakMeasurement>() {
-  return baseInstanceSpecificationSchema<GroverWeakMeasurement>(
+template <> Json parametersSchema<GroverWeakMeasurement>() {
+  return parametersObject(
       llvm::json::Object{
           {
               "marked_bitstring",
@@ -948,7 +932,7 @@ template <> Json instanceSpecificationSchema<GroverWeakMeasurement>() {
       llvm::json::Array{"marked_bitstring"});
 }
 
-template <> Json instanceSpecificationSchema<QAE>() {
+template <> Json parametersSchema<QAE>() {
   llvm::json::Object properties{
       {
           "good_states",
@@ -983,12 +967,12 @@ template <> Json instanceSpecificationSchema<QAE>() {
   addMethod("precision", 1, QAEOptions::MAX_PRECISION);
   addMethod("round_index", 0, QAEOptions::MAX_ROUND);
   addMethod("iterations", 0, QAEOptions::MAX_ITERATIONS);
-  return baseInstanceSpecificationSchema<QAE>(
+  return parametersObject(
       std::move(properties), llvm::json::Array{"amplitude", "good_states"},
       llvm::json::Object{{"oneOf", std::move(alternatives)}});
 }
 
-template <> Json instanceSpecificationSchema<QPE>() {
+template <> Json parametersSchema<QPE>() {
   constexpr auto max = std::numeric_limits<uint64_t>::max();
   llvm::json::Object phaseProperties{
       {"denominator", integerSchema(1, max)},
@@ -1000,7 +984,7 @@ template <> Json instanceSpecificationSchema<QPE>() {
       {"required", llvm::json::Array{"numerator", "denominator"}},
       {"type", "object"},
   };
-  return baseInstanceSpecificationSchema<QPE>(
+  return parametersObject(
       llvm::json::Object{
           {
               "method",
@@ -1021,7 +1005,7 @@ template <> Json instanceSpecificationSchema<QPE>() {
   document["metrics"] = std::move(metrics);
   document["schema_version"] = SCHEMA_VERSION;
   document["shots"] = shots;
-  return llvm::formatv("{0}", Json(std::move(document))).str();
+  return serialize(std::move(document));
 }
 
 [[nodiscard]] llvm::json::Object
@@ -1087,21 +1071,21 @@ parseManifestJSON(const std::string_view json, const std::string_view source) {
 }
 
 std::string toInstanceSpecificationJSON(const BenchmarkInstance& benchmark) {
-  return std::visit(
-      [](const auto& value) {
-        return llvm::formatv("{0}", instanceSpecificationJSON(value)).str();
+  const auto spec = std::visit(
+      []<class Benchmark>(const Benchmark& value) {
+        return instanceSpecificationJSON(BenchmarkMetadata<Benchmark>::id,
+                                         parametersJSON(value));
       },
       benchmark);
+  return serialize(spec);
 }
 
 std::string toManifestJSON(const BenchmarkInstance& benchmark) {
-  return llvm::formatv("{0}", manifestJSON(benchmark)).str();
+  return serialize(manifestJSON(benchmark));
 }
 
 std::string caseId(const BenchmarkInstance& benchmark) {
-  return std::visit(
-      [](const auto& value) { return semanticCaseId(semanticJSON(value)); },
-      benchmark);
+  return semanticCaseId(semanticJSON(benchmark));
 }
 
 std::string listBenchmarksJSON() {
@@ -1109,21 +1093,22 @@ std::string listBenchmarksJSON() {
   for (const auto& entry : REGISTRY) {
     benchmarks.emplace_back(llvm::json::Object{
         {"definition_version", entry.definitionVersion},
-        {"id", std::string(entry.id)},
+        {"id", llvm::StringRef(entry.id)},
     });
   }
-  return llvm::formatv("{0}", llvm::json::Value(llvm::json::Object{
-                                  {"benchmarks", std::move(benchmarks)},
-                                  {"schema_version", SCHEMA_VERSION},
-                              }))
-      .str();
+  return serialize(llvm::json::Object{
+      {"benchmarks", std::move(benchmarks)},
+      {"schema_version", SCHEMA_VERSION},
+  });
 }
 
 llvm::Expected<std::string>
 describeBenchmarkJSON(const std::string_view benchmark) {
-  if (const auto* entry = findBenchmark(benchmark)) {
-    return llvm::formatv("{0}", entry->instanceSpecificationSchema()).str();
+#define MQT_BENCHMARK_FAMILY(TYPE, STEM, ID, DEFINITION_VERSION)               \
+  if (benchmark == (ID)) {                                                     \
+    return describe(ID, DEFINITION_VERSION, parametersSchema<TYPE>());         \
   }
+#include "bench/BenchmarkFamilies.inc"
   return llvm::createStringError("unsupported benchmark '" +
                                  llvm::StringRef(benchmark) + "'");
 }
