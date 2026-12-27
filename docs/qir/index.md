@@ -423,6 +423,11 @@ which exclude the allocation and stores used by generic controlled calls. Use
 Adaptive QIR to retain these native calls, or compile for a target with
 dedicated controlled instructions or a gate set that requires decomposition.
 
+For example, a Qiskit target can report `mcx` for a controlled X. Its QIR call
+uses `__quantum__qis__x__ctl` because the array supplies the controls. MQT Core
+skips a target name that would call a different QIR operation, such as a CX
+calibration named `cs`. Export fails if no usable name remains.
+
 For targets that advertise `measure`, MQT Core emits `__quantum__qis__mz__body`
 in both profiles. A target that specifies a different native name for `measure`
 keeps that name in the QIS call.

@@ -10,6 +10,7 @@
 
 #include "mqt/Conversion/QCToQIR/QIRCommon.h"
 
+#include "mqt/Compiler/NativeGates.h"
 #include "mqt/Compiler/ProgramFormat.h"
 #include "mqt/Compiler/TargetEnvironment.h"
 #include "mqt/Conversion/QCToQIR/Capabilities.h"
@@ -341,6 +342,27 @@ static std::string nativeQISName(StringRef stem, bool genericControls = false) {
       .str();
 }
 
+// A target may rename a calibration, but a known QIS symbol must still
+// execute the selected operation. Unknown names belong to the receiver.
+static bool
+hasCompatibleQISName(const CompilerTarget::OperationCapability& operation) {
+  if (operation.name() == operation.canonicalName()) {
+    return true;
+  }
+  const auto reported = canonicalOperationName(operation.name());
+  if (const auto alias = nativeGateAlias(reported)) {
+    using Arity = CompilerTarget::OperationCapability::Arity;
+    return alias->canonicalName == operation.canonicalName() &&
+           operation.arity() == Arity::fixed(alias->numQubits) &&
+           llvm::equal(alias->parameters, operation.fixedParameters(),
+                       [](auto fixed, auto actual) {
+                         return !fixed || fixed == actual;
+                       });
+  }
+  const auto name = canonicalQISName(reported);
+  return name.empty() || name == canonicalQISName(operation.canonicalName());
+}
+
 CompilerTarget::OperationMatch
 LoweringState::nativeOperation(StringRef name, ValueRange qubits,
                                ValueRange parameters,
@@ -361,7 +383,7 @@ LoweringState::nativeOperation(StringRef name, ValueRange qubits,
       sites.size() == qubits.size()
           ? std::optional<ArrayRef<CompilerTarget::SiteId>>(sites)
           : std::nullopt,
-      numControls);
+      numControls, hasCompatibleQISName);
 }
 
 LogicalResult LoweringState::nameNativeCall(LLVM::CallOp call, StringRef name,
@@ -392,7 +414,8 @@ static LogicalResult emitNativePhase(ConversionPatternRewriter& rewriter,
   const auto* capability =
       state.nativeTarget
           ->findOperation("gphase", 0, parameter,
-                          ArrayRef<CompilerTarget::SiteId>{})
+                          ArrayRef<CompilerTarget::SiteId>{}, 0,
+                          hasCompatibleQISName)
           .capability;
   if (capability == nullptr) {
     return success();
@@ -466,7 +489,18 @@ public:
       if (genericControls) {
         fnName = genericName;
       }
-      nativeName = nativeQISName(capability->name(), genericControls);
+      bool useBaseName = false;
+      if (fnName == genericName) {
+        // The array supplies the controls for both mcx and a dedicated c3sx.
+        const auto reported = canonicalOperationName(capability->name());
+        StringRef stem(reported);
+        useBaseName = (!genericControls || stem.consume_front("mc")) &&
+                      stem == capability->canonicalName();
+        nativeDeclaration = !genericControls && !useBaseName;
+      }
+      nativeName = useBaseName
+                       ? fnName.str()
+                       : nativeQISName(capability->name(), genericControls);
       // A native alias call takes only the open parameters, like opaque calls.
       if (const auto alias = capability->nativeAlias()) {
         callParameters.clear();
@@ -482,9 +516,6 @@ public:
                 emitNativePhase(rewriter, op, -alias->globalPhase, state_))) {
           return failure();
         }
-      }
-      if (!genericControls && !controls.empty() && fnName == genericName) {
-        nativeDeclaration = true;
       }
       if (nativeDeclaration) {
         fnName = nativeName;
@@ -724,15 +755,12 @@ LogicalResult addOutputRecording(LLVM::LLVMFuncOp& main, MLIRContext* ctx,
 void populateQCToQIRPatterns(RewritePatternSet& patterns,
                              QCToQIRTypeConverter& typeConverter,
                              MLIRContext* ctx, LoweringState& state) {
-#define MQT_GATE(KEY, NAME, GETTER, TARGETS, PARAMS, SUFFIX, CTL_SUFFIX)       \
+#define MQT_QIS_GATE(KEY, NAME, GETTER, ...)                                   \
   patterns.add<ConvertQCUnitaryOpQIR>(typeConverter, ctx, state,               \
                                       qc::KEY##Op::getOperationName(),         \
                                       &getFnName##GETTER);
 #include "mqt/Conversion/GateTable.def"
 
-  patterns.add<ConvertQCUnitaryOpQIR>(
-      typeConverter, ctx, state, GPhaseOp::getOperationName(),
-      [](size_t) -> StringRef { return QIR_GPHASE; });
   patterns.add<ConvertQCCtrlOp, ConvertQCStaticOp>(typeConverter, ctx, &state);
   // Barriers have no QIR counterpart; ctrl bodies are inlined without yields.
   patterns.add<EraseOp<BarrierOp>, EraseOp<YieldOp>>(typeConverter, ctx);
@@ -910,11 +938,12 @@ nameOpaqueQIRGates(ModuleOp moduleOp,
         return call.emitError("native QIR gates require static target sites");
       }
     }
-    const auto* capability =
-        target->findNativeCall(name, sites.size(), values, sites);
+    const auto* capability = target->findNativeCall(
+        name, sites.size(), values, sites, hasCompatibleQISName);
     if (capability == nullptr && name == "cz") {
       std::swap(sites[0], sites[1]);
-      capability = target->findNativeCall(name, sites.size(), values, sites);
+      capability = target->findNativeCall(name, sites.size(), values, sites,
+                                          hasCompatibleQISName);
       if (capability != nullptr) {
         call->setOperands({call.getOperand(1), call.getOperand(0)});
       }

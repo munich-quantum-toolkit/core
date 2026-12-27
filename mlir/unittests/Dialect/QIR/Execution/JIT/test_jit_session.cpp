@@ -301,8 +301,8 @@ TEST_F(JitSessionTest, SupportsNativeOneAndTwoControlExtensions) {
 define i64 @native_controls() #0 {
   call void @__quantum__rt__initialize(ptr null)
   call void @__quantum__qis__x__body(ptr null)
-  call void @__quantum__qis__x__body(ptr inttoptr (i64 1 to ptr))
   call void @__quantum__qis__crx__body(double 3.141592653589793, ptr null, ptr inttoptr (i64 2 to ptr))
+  call void @__quantum__qis__ccr__body(double 3.141592653589793, double 0.0, ptr null, ptr inttoptr (i64 2 to ptr), ptr inttoptr (i64 1 to ptr))
   call void @__quantum__qis__ccrx__body(double 3.141592653589793, ptr null, ptr inttoptr (i64 1 to ptr), ptr inttoptr (i64 3 to ptr))
   call void @__quantum__qis__mz__body(ptr inttoptr (i64 2 to ptr), ptr null)
   call void @__quantum__qis__mz__body(ptr inttoptr (i64 3 to ptr), ptr inttoptr (i64 1 to ptr))
@@ -313,6 +313,7 @@ define i64 @native_controls() #0 {
 declare void @__quantum__rt__initialize(ptr)
 declare void @__quantum__qis__x__body(ptr)
 declare void @__quantum__qis__crx__body(double, ptr, ptr)
+declare void @__quantum__qis__ccr__body(double, double, ptr, ptr, ptr)
 declare void @__quantum__qis__ccrx__body(double, ptr, ptr, ptr)
 declare void @__quantum__qis__mz__body(ptr, ptr)
 declare void @__quantum__rt__result_record_output(ptr, ptr)

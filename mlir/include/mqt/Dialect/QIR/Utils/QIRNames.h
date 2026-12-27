@@ -69,8 +69,6 @@ inline constexpr char QIR_RESET[] = "__quantum__qis__reset__body";
 inline constexpr char QIR_MEASURE_RESET[] = "__quantum__qis__mresetz__body";
 inline constexpr char QIR_BARRIER[] = "__quantum__qis__barrier__body";
 
-inline constexpr char QIR_GPHASE[] = "__quantum__qis__gphase__body";
-
 inline constexpr char QIR_ARRAY_CREATE[] = "__quantum__rt__array_create_1d";
 inline constexpr char QIR_ARRAY_ELEMENT[] =
     "__quantum__rt__array_get_element_ptr_1d";
@@ -80,7 +78,8 @@ inline constexpr char QIR_TUPLE_CREATE[] = "__quantum__rt__tuple_create";
 inline constexpr char QIR_TUPLE_RELEASE[] =
     "__quantum__rt__tuple_update_reference_count";
 
-#define MQT_GATE(KEY, NAME, GETTER, TARGETS, PARAMS, SUFFIX, CTL_SUFFIX)       \
+#define MQT_QIS_GATE(KEY, NAME, GETTER, TARGETS, PARAMS, SUFFIX, CTL_SUFFIX,   \
+                     ...)                                                      \
   inline constexpr char QIR_##GETTER[] =                                       \
       "__quantum__qis__" #NAME "__" #SUFFIX;                                   \
   inline constexpr char QIR_C##GETTER[] =                                      \
@@ -95,6 +94,42 @@ inline constexpr char QIR_TUPLE_RELEASE[] =
     return NAMES[std::min(numControls, NAMES.size() - 1)];                     \
   }
 #include "mqt/Conversion/GateTable.def"
+
+/// Return the QIS symbol for a canonical operation or a QIR spelling.
+/// An empty result leaves the name to the receiver.
+[[nodiscard]] inline llvm::StringRef
+canonicalQISName(llvm::StringRef name, llvm::StringRef suffix = "body") {
+  if (suffix == "body") {
+    const auto special = llvm::StringSwitch<llvm::StringRef>(name)
+                             .Cases({"m", "measure", "mz"}, QIR_MEASURE)
+                             .Case("reset", QIR_RESET)
+                             .Case("barrier", QIR_BARRIER)
+                             .Case("mresetz", QIR_MEASURE_RESET)
+                             .Case("toffoli", QIR_CCX)
+                             .Default({});
+    if (!special.empty()) {
+      return special;
+    }
+  }
+  const bool packed = suffix == "ctl" || suffix == "ctladj";
+  size_t controls = packed ? 3 : 0;
+  // CU has a fourth parameter. A controlled U uses cu3.
+  if (!packed && name != "cu" && name.consume_front("c")) {
+    controls = name.consume_front("c") ? 2 : 1;
+  }
+  name = llvm::StringSwitch<llvm::StringRef>(name)
+             .Case("r1", "p")
+             .Case("phased_rx", "r")
+             .Default(name);
+#define MQT_QIS_GATE(KEY, NAME, GETTER, TARGETS, PARAMS, SUFFIX, CTL_SUFFIX,   \
+                     METHOD, ...)                                              \
+  if ((name == #METHOD && suffix == (packed ? "ctl" : "body")) ||              \
+      (name == #NAME && suffix == (packed ? #CTL_SUFFIX : #SUFFIX))) {         \
+    return getFnName##GETTER(controls);                                        \
+  }
+#include "mqt/Conversion/GateTable.def"
+  return {};
+}
 
 /// Runtime output calls that take a value or container size and a label.
 /// The three-argument Result array call also accesses a buffer.
@@ -122,14 +157,13 @@ struct QISGate {
 lookupQISGate(llvm::StringRef name) {
   using Gate = qc::StandardGate;
   return llvm::StringSwitch<std::optional<QISGate>>(name)
-#define MQT_GATE(KEY, NAME, GETTER, TARGETS, PARAMS, ...)                      \
+#define MQT_QIS_GATE(KEY, NAME, GETTER, TARGETS, PARAMS, ...)                  \
   .Case(QIR_##GETTER, QISGate{Gate::KEY, PARAMS, TARGETS})                     \
       .Case(QIR_C##GETTER, QISGate{Gate::KEY, PARAMS, TARGETS, 1})             \
       .Case(QIR_CC##GETTER, QISGate{Gate::KEY, PARAMS, TARGETS, 2})            \
       .Case(QIR_##GETTER##_CTL, QISGate{Gate::KEY, PARAMS, TARGETS, 0, true})
 #include "mqt/Conversion/GateTable.def"
       .Case(QIR_CNOT, QISGate{Gate::X, 0, 1, 1})
-      .Case(QIR_GPHASE, QISGate{Gate::GPhase, 1, 0})
       .Default(std::nullopt);
 }
 
