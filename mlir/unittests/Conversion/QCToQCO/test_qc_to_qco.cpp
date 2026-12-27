@@ -1431,13 +1431,7 @@ module {
     auto moduleOp = parseSourceString<ModuleOp>(source, &context);
     ASSERT_TRUE(moduleOp);
     OwningOpRef<ModuleOp> original = moduleOp->clone();
-    bool sawExpectedDiagnostic = false;
-    ScopedDiagnosticHandler handler(&context, [&](Diagnostic& diagnostic) {
-      sawExpectedDiagnostic |= StringRef(diagnostic.str()).contains(expected);
-      return success();
-    });
-    EXPECT_TRUE(failed(runQCToQCOConversion(*moduleOp)));
-    EXPECT_TRUE(sawExpectedDiagnostic);
+    expectRejected(*moduleOp, expected);
     EXPECT_TRUE(OperationEquivalence::isEquivalentTo(
         moduleOp->getOperation(), original->getOperation(),
         OperationEquivalence::Flags::None));
@@ -1535,15 +1529,8 @@ TEST_F(QCToQCORegressionTest, RejectsUnsupportedNestedQuantumAllocations) {
     auto moduleOp = parseSourceString<ModuleOp>(source, &context);
     ASSERT_TRUE(moduleOp);
     OwningOpRef<ModuleOp> original = moduleOp->clone();
-    bool diagnosed = false;
-    ScopedDiagnosticHandler handler(&context, [&](Diagnostic& diagnostic) {
-      diagnosed |=
-          StringRef(diagnostic.str())
-              .contains("only quantum allocations released in the same block");
-      return success();
-    });
-    EXPECT_TRUE(failed(runQCToQCOConversion(*moduleOp)));
-    EXPECT_TRUE(diagnosed);
+    expectRejected(*moduleOp,
+                   "only quantum allocations released in the same block");
     EXPECT_TRUE(OperationEquivalence::isEquivalentTo(
         moduleOp->getOperation(), original->getOperation(),
         OperationEquivalence::Flags::None));
@@ -1999,14 +1986,7 @@ TEST_F(QCToQCORegressionTest, RejectsUseAfterQuantumRelease) {
     auto moduleOp = parseSourceString<ModuleOp>(
         "func.func @main() {" + body.str() + "\nreturn\n}", &context);
     ASSERT_TRUE(moduleOp);
-    bool diagnosed = false;
-    ScopedDiagnosticHandler handler(&context, [&](Diagnostic& diagnostic) {
-      diagnosed |= StringRef(diagnostic.str())
-                       .contains("quantum reference used after deallocation");
-      return success();
-    });
-    EXPECT_TRUE(failed(runQCToQCOConversion(*moduleOp)));
-    EXPECT_TRUE(diagnosed);
+    expectRejected(*moduleOp, "quantum reference used after deallocation");
     EXPECT_TRUE(succeeded(verify(*moduleOp)));
   }
 }
@@ -2024,14 +2004,7 @@ TEST_F(QCToQCORegressionTest, RejectsReleasingCapturedQubitBeforeRewriting) {
                                               &context);
   ASSERT_TRUE(moduleOp);
   OwningOpRef<ModuleOp> original = moduleOp->clone();
-  bool diagnosed = false;
-  ScopedDiagnosticHandler handler(&context, [&](Diagnostic& diagnostic) {
-    diagnosed |= StringRef(diagnostic.str())
-                     .contains("cannot release a captured quantum reference");
-    return success();
-  });
-  EXPECT_TRUE(failed(runQCToQCOConversion(*moduleOp)));
-  EXPECT_TRUE(diagnosed);
+  expectRejected(*moduleOp, "cannot release a captured quantum reference");
   EXPECT_TRUE(OperationEquivalence::isEquivalentTo(
       moduleOp->getOperation(), original->getOperation(),
       OperationEquivalence::Flags::None));
