@@ -740,6 +740,12 @@ def TargetNativeSynthesis : Pass<"target-native-synthesis", "mlir::ModuleOp"> {
     On a device, the order of the assigned sites matters. A symmetric gate
     can use the reverse placement without changing the order of its outputs.
 
+    When the target lacks a synthesis basis, an unsupported constant `qco.p`
+    can use the nearest `fixed_parameters` value available at its placement.
+    For example, `target-native-synthesis{max-phase-error=0.02}` allows
+    0.8 radians to round to π/4. The limit applies per gate, modulo 2π.
+    Ties favor the smaller value. Zero (the default) disables approximation.
+
     For a constant two-qubit run, compare the cost of resynthesizing the run
     with the cost of lowering each gate separately. Fuse only when the number
     of native two-qubit gates decreases. Runs can include single-qubit gates.
@@ -786,7 +792,9 @@ def TargetNativeSynthesis : Pass<"target-native-synthesis", "mlir::ModuleOp"> {
     is unavailable. The input may be modified on failure.
   }];
   let options = [Option<"seed", "seed", "uint64_t", "2023",
-                        "Seed for numerical synthesis retries.">];
+                        "Seed for numerical synthesis retries.">,
+                 Option<"maxPhaseError", "max-phase-error", "double", "0.0",
+                        "Maximum error in radians per constant P gate.">];
 }
 
 def VerifyTargetConformance

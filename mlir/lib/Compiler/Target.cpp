@@ -11,6 +11,7 @@
 #include "mqt/Compiler/Target.h"
 
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
+#include "mqt/Dialect/MQT/Utils/Angles.h"
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 #include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
@@ -1732,6 +1733,36 @@ bool CompilerTarget::supportsOperation(
       operationName, arity, numParameters, sites, false, [&](size_t index) {
         return parameters.empty() ? std::nullopt : parameters[index];
       });
+}
+
+std::optional<double>
+CompilerTarget::nearestFixedPhase(double angle, double maxError,
+                                  std::optional<ArrayRef<SiteId>> sites) const {
+  const auto available = [&](const OperationCapability& op) {
+    return !op.fixedParameters().empty() &&
+           (sites || storage_->coversAllSites(op));
+  };
+  std::optional<std::pair<double, double>> best;
+  for (const auto index : storage_->canonicalCandidates("p")) {
+    const auto* op =
+        storage_->findCapability(index, 1, 1, sites, false, available);
+    if (op == nullptr) {
+      continue;
+    }
+    const double value = *op->fixedParameters().front();
+    // Subtract first to preserve exact ties. Reduce separately if the
+    // subtraction would lose a small angle or overflow.
+    const auto [delta, residual] = mqt::twoSum(angle, -value);
+    const double error = std::abs(mqt::normalizeAngle(
+        residual == 0.
+            ? delta
+            : mqt::normalizeAngle(angle) - mqt::normalizeAngle(value)));
+    const auto candidate = std::pair{error, value};
+    if (error <= maxError && (!best || candidate < *best)) {
+      best = candidate;
+    }
+  }
+  return best ? std::optional{best->second} : std::nullopt;
 }
 
 CompilerTarget::OperationMatch CompilerTarget::findOperation(

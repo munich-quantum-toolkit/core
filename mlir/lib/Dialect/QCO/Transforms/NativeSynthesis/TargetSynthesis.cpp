@@ -1393,6 +1393,7 @@ struct NativeEmission {
   decomposition::SynthesisPhases& phases;
   bool canEmitRuntimeBranches;
   bool hasSwaps;
+  double maxPhaseError;
   bool needsOrientation = false;
   Block* block = nullptr;
   DenseMap<uint64_t, Value> angles{0};
@@ -1498,6 +1499,24 @@ lowerNative(UnitaryOpInterface op, const CompilerTarget& target,
     return std::nullopt;
   };
   if (!basis) {
+    if (auto gate = dyn_cast<POp>(operation);
+        gate && emit != nullptr && emit->maxPhaseError > 0.) {
+      const auto theta = mqt::valueToConstantDouble(gate.getTheta());
+      if (!theta || !std::isfinite(*theta)) {
+        return unsupported(
+            "phase quantization requires a finite constant angle");
+      }
+      const auto phase =
+          target.nearestFixedPhase(*theta, emit->maxPhaseError, sites);
+      if (!phase) {
+        return unsupported("no fixed phase within max-phase-error");
+      }
+      return apply(0, [&](IRRewriter& rewriter) {
+        auto angle = emit->angle(gate.getLoc(), *phase);
+        rewriter.modifyOpInPlace(gate,
+                                 [&] { gate.getThetaMutable().set(angle); });
+      });
+    }
     return unsupported("the target has no usable synthesis basis");
   }
   if (op.isSingleQubit()) {
@@ -2468,6 +2487,10 @@ struct TargetNativeSynthesisPass final
 protected:
   void runOnOperation() override {
     ModuleOp moduleOp = getOperation();
+    if (!std::isfinite(maxPhaseError.getValue()) || maxPhaseError < 0.) {
+      moduleOp.emitError("max-phase-error must be finite and non-negative");
+      return signalPassFailure();
+    }
     bool needsComposition = false;
     const bool wiresOnly =
         cleanup_ && cleanupWires(moduleOp, &needsComposition);
@@ -2612,7 +2635,8 @@ protected:
     // Rewrite users before producers so each unvisited operation retains its
     // original operands and their collected sites. Native gates are already
     // ordered here. Only two-qubit lowering can introduce gates to orient.
-    NativeEmission emission(rewriter, phases, canEmitRuntimeBranches, hasSwaps);
+    NativeEmission emission(rewriter, phases, canEmitRuntimeBranches, hasSwaps,
+                            maxPhaseError);
     const auto result = moduleOp->walk<WalkOrder::PreOrder, ReverseIterator>(
         [&, inputSites =
                 std::exchange(*sites, SiteMap{})](UnitaryOpInterface unitary) {

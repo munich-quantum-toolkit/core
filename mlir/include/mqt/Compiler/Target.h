@@ -558,6 +558,13 @@ public:
                     std::optional<llvm::ArrayRef<SiteId>> sites,
                     llvm::ArrayRef<std::optional<double>> parameters) const;
 
+  /// Closest fixed P angle within the circular error limit in radians.
+  ///
+  /// Ties favor the smaller value. Unknown sites require uniform support.
+  [[nodiscard]] std::optional<double>
+  nearestFixedPhase(double angle, double maxError,
+                    std::optional<llvm::ArrayRef<SiteId>> sites) const;
+
   /// Native capability and the control packing required by its calling form.
   struct OperationMatch {
     const OperationCapability* capability = nullptr;

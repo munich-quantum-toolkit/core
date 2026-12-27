@@ -764,6 +764,50 @@ TEST_F(TargetSynthesisTest, FixedParametersRejectNonNativeValues) {
   }
 }
 
+TEST_F(TargetSynthesisTest, QuantizeFixedPhasesPerSite) {
+  const auto phase = [](double angle, std::vector<SiteTuple> sites = {}) {
+    return valid(OperationCapability::create(
+        "p", 1, 1, std::move(sites), std::nullopt, std::nullopt, {angle}));
+  };
+  const auto target =
+      valid(Target::create(2, Connectivity::allToAll(),
+                           NativeOperations::fromOperations({
+                               phase(4.5),
+                               phase(3.5),
+                               phase(4.25, {valid(SiteTuple::create({1}))}),
+                           })));
+  auto program = build([](QCOProgramBuilder& builder) {
+    auto theta = builder.floatConstant(4.24);
+    auto a = builder.p(theta, builder.staticQubit(0));
+    auto b = builder.p(theta, builder.staticQubit(1));
+    builder.sink(builder.p(4., a)); // Tie at the error limit, above π.
+    builder.sink(builder.p(3.49 + 2. * std::numbers::pi, b));
+    return llvm::SmallVector<Value>{};
+  });
+  attachTestEnvironment(*program, target);
+  const auto synthesize = [](double limit) {
+    return mlir::qco::createTargetNativeSynthesis({.maxPhaseError = limit});
+  };
+  for (double limit : {0., .02}) {
+    SCOPED_TRACE(limit);
+    OwningOpRef<ModuleOp> copy = program->clone();
+    EXPECT_FALSE(expectFailure(*copy, synthesize(limit)).empty());
+  }
+  ASSERT_TRUE(mlir::succeeded(runPass(*program, synthesize(.5))));
+  ASSERT_TRUE(mlir::succeeded(
+      runPass(*program, mlir::qco::createVerifyTargetConformance())));
+  std::vector<std::optional<double>> phases;
+  program->walk([&](POp gate) {
+    phases.push_back(mlir::mqt::valueToConstantDouble(gate.getTheta()));
+  });
+  EXPECT_EQ(phases, (decltype(phases){4.5, 4.25, 3.5, 3.5}));
+  for (double limit : {-1., std::numeric_limits<double>::infinity()}) {
+    EXPECT_NE(
+        expectFailure(*program, synthesize(limit)).find("max-phase-error"),
+        std::string::npos);
+  }
+}
+
 TEST_F(TargetSynthesisTest, TwoQubitGateFusionRequiresStrictImprovement) {
   const auto adjacentCx = [](QCOProgramBuilder& builder) {
     const auto q0Input = builder.staticQubit(0);
