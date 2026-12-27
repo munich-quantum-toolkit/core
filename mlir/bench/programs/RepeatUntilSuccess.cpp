@@ -12,6 +12,7 @@
 
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
 
+#include "PauliString.h"
 #include "Programs.h"
 
 #include "mlir/IR/Value.h"
@@ -38,13 +39,9 @@ SmallVector<Value> repeatUntilSuccess(qc::QCProgramBuilder& builder,
         // X.
         builder.h(ancilla);
         builder.t(ancilla);
-        builder.scfFor(0, size, 1, [&](Value iv) {
-          builder.cx(ancilla, builder.loadQubit(data, iv));
-        });
+        detail::applyControlledXString(builder, ancilla, data, size);
         builder.h(ancilla);
-        builder.scfFor(0, size, 1, [&](Value iv) {
-          builder.cx(ancilla, builder.loadQubit(data, iv));
-        });
+        detail::applyControlledXString(builder, ancilla, data, size);
         builder.t(ancilla);
         builder.h(ancilla);
 
@@ -59,12 +56,7 @@ SmallVector<Value> repeatUntilSuccess(qc::QCProgramBuilder& builder,
 
   // Measure Y on the first data qubit and X on the rest, returning parity.
   builder.sdg(first);
-  builder.scfFor(0, size, 1,
-                 [&](Value iv) { builder.h(builder.loadQubit(data, iv)); });
-  builder.scfFor(1, size, 1, [&](Value iv) {
-    builder.cx(builder.loadQubit(data, iv), first);
-  });
-  builder.measure(first, result, 0);
+  detail::measureXParity(builder, data, size, first, result);
   return {result};
 }
 

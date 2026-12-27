@@ -11,6 +11,7 @@ add_library(
   STATIC
     BV.cpp
     Bitstring.cpp
+    BlockEncoding.cpp
     CXBenchmarkData.cpp
     DJ.cpp
     FanOut.cpp

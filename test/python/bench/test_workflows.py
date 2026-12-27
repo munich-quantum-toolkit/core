@@ -16,6 +16,7 @@ import pytest
 
 from mqt.core import bench
 from mqt.core.bench import (
+    block_encoding,
     bv,
     dj,
     fan_out,
@@ -40,7 +41,8 @@ from mqt.core.bench import (
 from mqt.core.mlir import JeffProgram, sample
 
 ReferenceBenchmark = (
-    bv.BV
+    block_encoding.BlockEncoding
+    | bv.BV
     | dj.DJ
     | fan_out.FanOut
     | ghz.GHZ
@@ -66,6 +68,7 @@ ReferenceBenchmark = (
 @pytest.mark.parametrize(
     "benchmark",
     [
+        pytest.param(block_encoding.BlockEncoding(), id="block-encoding"),
         pytest.param(bv.BV(bv.Options(hidden_bitstring="101", method=bv.Method.DYNAMIC)), id="bv"),
         pytest.param(dj.DJ(dj.Options(mask="110", offset=True)), id="dj"),
         pytest.param(fan_out.FanOut(fan_out.Options(controls=2)), id="fan-out"),

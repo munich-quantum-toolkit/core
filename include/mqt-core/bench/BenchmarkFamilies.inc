@@ -23,6 +23,7 @@
 #define MQT_BENCHMARK_FAMILY(TYPE, STEM, ID, DEFINITION_VERSION)
 #endif
 
+MQT_BENCHMARK_FAMILY(BlockEncoding, blockEncoding, "block-encoding", 1)
 MQT_BENCHMARK_FAMILY(BV, bv, "bv", 1)
 MQT_BENCHMARK_FAMILY(DJ, dj, "dj", 1)
 MQT_BENCHMARK_FAMILY(FanOut, fanOut, "fan-out", 1)

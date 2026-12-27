@@ -10,6 +10,7 @@
 
 import enum
 
+from mqt.core.bench import block_encoding as block_encoding
 from mqt.core.bench import bv as bv
 from mqt.core.bench import dj as dj
 from mqt.core.bench import fan_out as fan_out
@@ -70,7 +71,8 @@ class Evaluation:
 def from_instance_specification_json(
     json: str, *, source: str = "<instance-specification>"
 ) -> (
-    bv.BV
+    block_encoding.BlockEncoding
+    | bv.BV
     | dj.DJ
     | fan_out.FanOut
     | ghz.GHZ
@@ -99,7 +101,8 @@ def from_instance_specification_json(
 def from_manifest_json(
     json: str, *, source: str = "<manifest>"
 ) -> (
-    bv.BV
+    block_encoding.BlockEncoding
+    | bv.BV
     | dj.DJ
     | fan_out.FanOut
     | ghz.GHZ

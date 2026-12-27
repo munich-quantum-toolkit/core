@@ -9,6 +9,7 @@
  */
 
 #include "bench/BV.hpp"
+#include "bench/BlockEncoding.hpp"
 #include "bench/DJ.hpp"
 #include "bench/GHZ.hpp"
 #include "bench/Grover.hpp"
@@ -35,6 +36,29 @@
 namespace mqt {
 namespace nb = nanobind;
 using namespace nb::literals;
+
+nb::class_<bench::BlockEncoding> registerBlockEncoding(nb::module_& parent) {
+  const auto m = parent.def_submodule(
+      "block_encoding", "Block-encoding benchmark instances and options.");
+  registerOptions<bench::BlockEncodingOptions>(
+      m, "Parameters for one block-encoding benchmark instance.",
+      {
+          R"pb(Number of data qubits, excluding the ancilla.
+
+Must be positive and fit a signed 64-bit circuit dimension.)pb",
+      });
+  auto blockEncoding = nb::class_<bench::BlockEncoding>(
+      m, "BlockEncoding",
+      R"pb(A validated block-encoding benchmark.
+
+The circuit encodes :math:`(3I + X^{\otimes n}) / 4` with one ancilla.
+The first bit is the ancilla outcome. Zero indicates success.
+On outcome one, the circuit applies :math:`Z` to the first data qubit.
+The second bit gives the :math:`X`-basis parity of the data qubits.)pb");
+  registerBenchmarkAPI(blockEncoding,
+                       "options"_a = bench::BlockEncodingOptions{});
+  return blockEncoding;
+}
 
 nb::class_<bench::BV> registerBV(nb::module_& parent) {
   const auto m = parent.def_submodule(

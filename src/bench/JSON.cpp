@@ -12,6 +12,7 @@
 
 #include "bench/BV.hpp"
 #include "bench/BenchmarkBase.hpp"
+#include "bench/BlockEncoding.hpp"
 #include "bench/DJ.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/FanOut.hpp"
@@ -544,6 +545,10 @@ template <class Benchmark>
       {"outcome_order", "big_endian"}, {"output", benchmark.output().name},
       {"version", uint64_t{1}},
   };
+}
+
+[[nodiscard]] Json referenceJSON(const BlockEncoding& benchmark) {
+  return analyticReferenceJSON(benchmark.output(), "block_encoding");
 }
 
 [[nodiscard]] Json referenceJSON(const BV& benchmark) {
