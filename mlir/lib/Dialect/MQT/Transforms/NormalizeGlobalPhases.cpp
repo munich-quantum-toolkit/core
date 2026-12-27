@@ -157,12 +157,6 @@ struct PhaseContribution final {
   PhaseDialect dialect;
   Location loc;
   PhaseExpression expression;
-
-  void add(PhaseContribution& other) {
-    assert(dialect == other.dialect &&
-           "QC and QCO operations cannot occur in the same program");
-    expression.add(other.expression);
-  }
 };
 
 class GlobalPhaseNormalizer final {
@@ -273,7 +267,8 @@ private:
     SmallVector<PhaseContribution> contributions;
     size_t phaseCount = 0;
     const auto mergeLastPair = [&] {
-      contributions[contributions.size() - 2].add(contributions.back());
+      contributions[contributions.size() - 2].expression.add(
+          contributions.back().expression);
       contributions.pop_back();
     };
     SmallVector<Operation*> directPhases;

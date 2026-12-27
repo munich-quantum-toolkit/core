@@ -313,6 +313,21 @@ TEST_F(GlobalPhaseNormalizationTest,
   }
 }
 
+TEST_F(GlobalPhaseNormalizationTest, CancelsOppositeQCAndQCOPhases) {
+  auto moduleOp = parse(R"mlir(
+    module {
+      %a = arith.constant 0.25 : f64
+      %b = arith.constant -0.25 : f64
+      qc.gphase(%a)
+      qco.gphase(%b)
+    }
+  )mlir");
+  ASSERT_TRUE(moduleOp);
+  mlir::mqt::normalizeGlobalPhases(*moduleOp);
+  EXPECT_TRUE(moduleOp->getOps<qc::GPhaseOp>().empty());
+  EXPECT_TRUE(moduleOp->getOps<qco::GPhaseOp>().empty());
+}
+
 TEST_F(GlobalPhaseNormalizationTest, CombinesQCOConstantsAtBlockExit) {
   auto moduleOp = parse(R"mlir(
     module {
