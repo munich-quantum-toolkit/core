@@ -388,6 +388,12 @@ TEST_F(QCTest, CleanupDoesNotHoistStaticQubitsAcrossIsolationBoundaries) {
   EXPECT_TRUE(isa<ModuleOp>(staticOp->getParentOp()));
 }
 
+TEST_F(QCTest, BuilderRequiresWhileCondition) {
+  QCProgramBuilder builder(context.get());
+  EXPECT_DEATH(builder.scfWhile([] {}, [] {}),
+               "beforeBody must terminate with scf.condition");
+}
+
 TEST_F(QCTest, BuilderRejectsChangedLoopStateType) {
   EXPECT_DEATH(
       {

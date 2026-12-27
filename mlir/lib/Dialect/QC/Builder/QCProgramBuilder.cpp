@@ -634,8 +634,8 @@ QCProgramBuilder::scfWhile(const function_ref<void()>& beforeBody,
       [&](OpBuilder& b, Location, ValueRange) {
         auto* insertionBlock = b.getInsertionBlock();
         beforeBody();
-        if (!isa_and_nonnull<scf::ConditionOp>(
-                insertionBlock->getTerminator())) {
+        if (insertionBlock->empty() ||
+            !isa<scf::ConditionOp>(insertionBlock->back())) {
           llvm::reportFatalUsageError(
               "scf.while beforeBody must terminate with scf.condition");
         }
