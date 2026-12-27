@@ -15,7 +15,9 @@ add_executable(
   test_benchmark_generate_ghz.cpp
   test_benchmark_generate_grover.cpp
   test_benchmark_generate_grover_weak_measurement.cpp
+  test_benchmark_generate_hopping.cpp
   test_benchmark_generate_magic_state_distillation.cpp
+  test_benchmark_generate_max_cut.cpp
   test_benchmark_generate_mbqc.cpp
   test_benchmark_generate_modular_multiplier.cpp
   test_benchmark_generate_multiplexer.cpp
@@ -26,6 +28,7 @@ add_executable(
   test_benchmark_generate_qpe.cpp
   test_benchmark_generate_repeat_until_success.cpp
   test_benchmark_generate_ripple_carry_adder.cpp
+  test_benchmark_generate_routing.cpp
   test_benchmark_generate_shor.cpp
   test_benchmark_generate_simon.cpp
   test_benchmark_generate_syndrome_measurement_and_correction.cpp

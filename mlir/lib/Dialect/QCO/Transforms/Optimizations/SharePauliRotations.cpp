@@ -408,14 +408,6 @@ struct Run {
     if (a->next->row != b->next->row) {
       return;
     }
-    // For an isolated pair, share the unchanged axes as controls
-    // of one parity tree rooted at the change of basis.
-    const bool changes = a->axis != a->next->axis;
-    const bool pivot =
-        a->row->isolated && changes != (b->axis != b->next->axis);
-    if (pivot && changes) {
-      std::swap(a, b);
-    }
     for (const auto z : {Axis::Z, Axis::X, Axis::Y}) {
       for (const auto x : {Axis::X, Axis::Y, Axis::Z}) {
         size_t n = 0, complete = 0, prefix = 0;
@@ -430,8 +422,8 @@ struct Run {
           }
         }
         n = complete != 0 ? complete : n;
-        const bool keep = pivot || (rootFirst && prefix >= n &&
-                                    (!a->row->sameSupport || changes));
+        const bool keep = rootFirst && prefix >= n &&
+                          (!a->row->sameSupport || a->axis != a->next->axis);
         if (std::tie(n, keep) > std::tie(length, keepsControl)) {
           frame = {.control = a, .target = b, .z = z, .x = x};
           std::tie(length, keepsControl) = std::tie(n, keep);
@@ -951,6 +943,22 @@ static void emitRotation(Rotation& row, bool routed) {
 // least one, or replaces two by a factor with a shorter chain of uses.
 static std::ptrdiff_t plan(Rotation& row, bool rootFirst) {
   size_t savings = 0;
+  // One changing axis can absorb every unchanged axis of an isolated
+  // pair, even when they lie outside the search window.
+  if (row.isolated) {
+    const auto unchanged = [](const Factor& f) {
+      return f.axis == f.next->axis;
+    };
+    auto* pivot = llvm::find_if_not(row.factors, unchanged);
+    if (pivot != row.factors.end()) {
+      for (auto& f : llvm::make_filter_range(row.factors, unchanged)) {
+        Run run;
+        run.consider(&f, pivot, rootFirst);
+        run.apply();
+        savings += 2;
+      }
+    }
+  }
   constexpr size_t window = 16;
   SmallVector<Factor*, window> active;
   for (auto* it = row.factors.begin();;) {

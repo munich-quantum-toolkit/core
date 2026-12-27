@@ -10,7 +10,6 @@
 
 #include "bench/Evaluation.hpp"
 #include "bench/JSON.hpp"
-#include "mqt/bench/Generate.h"
 
 #include "register_benchmark.hpp"
 
@@ -19,33 +18,18 @@
 #include "nanobind/stl/string.h"   // NOLINT(misc-include-cleaner)
 #include "nanobind/stl/variant.h"  // NOLINT(misc-include-cleaner)
 
-#include "mlir/Support/LogicalResult.h"
-
 #include <string_view>
 
 namespace mqt {
 
 namespace nb = nanobind;
 
-void registerRouting(const nb::module_& m);
-
 namespace {
 
 template <class Benchmark>
 void registerBenchmarkIO(nb::class_<Benchmark> benchmark) {
+  registerBenchmarkGeneration(benchmark);
   benchmark
-      .def(
-          "generate",
-          [](const Benchmark& value) {
-            auto generated = bench::generate(value);
-            if (mlir::failed(generated)) {
-              throw nb::builtin_exception(nb::exception_type::runtime_error,
-                                          "failed to generate benchmark");
-            }
-            return std::move(*generated);
-          },
-          nb::sig("def generate(self) -> mqt.core.mlir.QCProgram"),
-          "Generate the benchmark as a QC program.")
       .def_prop_ro(
           "instance_specification_json",
           [](const Benchmark& value) {
@@ -109,8 +93,7 @@ void registerBench(nb::module_& m) {
       "json"_a, nb::kw_only(), "source"_a = "<manifest>",
       "Parse a strict benchmark manifest.");
 
-  registerRouting(
-      m.def_submodule("routing", "Routing benchmarks and reference routes."));
+  registerCompilationBenchmarks(m);
 }
 
 } // namespace mqt

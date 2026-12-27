@@ -11,14 +11,17 @@ add_library(
   STATIC
     BV.cpp
     Bitstring.cpp
+    CXBenchmarkData.cpp
     DJ.cpp
     FanOut.cpp
     GHZ.cpp
     Grover.cpp
     GroverUtils.cpp
     GroverWeakMeasurement.cpp
+    Hopping.cpp
     MBQC.cpp
     MagicStateDistillation.cpp
+    MaxCut.cpp
     ModularArithmetic.cpp
     ModularMultiplier.cpp
     Multiplexer.cpp
@@ -31,6 +34,7 @@ add_library(
     QPEUtils.cpp
     RepeatUntilSuccess.cpp
     RippleCarryAdder.cpp
+    Routing.cpp
     Shor.cpp
     Simon.cpp
     SyndromeMeasurementAndCorrection.cpp
@@ -39,5 +43,6 @@ add_library(
     WState.cpp)
 target_link_libraries(
   MQTBenchmarkPrograms
-  PUBLIC MQT::CoreBench MLIRQCProgramBuilder MLIRArithDialect MLIRMathDialect MLIRTensorDialect)
+  PUBLIC MQT::CoreBench MLIRQCProgramBuilder MLIRArithDialect MLIRMathDialect MLIRTensorDialect
+  PRIVATE MQTCompilerTarget)
 mqt_mlir_target_use_project_options(MQTBenchmarkPrograms)

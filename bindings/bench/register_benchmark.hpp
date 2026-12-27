@@ -14,14 +14,18 @@
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
 #include "bench/JSON.hpp" // IWYU pragma: keep
+#include "mqt/Compiler/Programs.h"
+#include "mqt/bench/Generate.h"
 
 #include "nanobind/nanobind.h"
 #include "nanobind/stl/map.h"         // NOLINT(misc-include-cleaner)
+#include "nanobind/stl/optional.h"    // NOLINT(misc-include-cleaner)
 #include "nanobind/stl/string.h"      // NOLINT(misc-include-cleaner)
 #include "nanobind/stl/string_view.h" // NOLINT(misc-include-cleaner)
 
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
+#include "llvm/Support/LogicalResult.h"
 
 #include <array>
 #include <cstddef>
@@ -76,6 +80,24 @@ auto benchmarkOutcome(T (Benchmark::*method)(std::string_view) const) {
     }
     return (self.*method)(outcome);
   };
+}
+
+template <class Benchmark>
+void registerBenchmarkGeneration(
+    nanobind::class_<Benchmark>& benchmark,
+    const char* doc = "Generate the benchmark as a QC program.") {
+  namespace nb = nanobind;
+  benchmark.def(
+      "generate",
+      [](const Benchmark& value) {
+        llvm::FailureOr<mlir::QCProgram> generated = bench::generate(value);
+        if (llvm::failed(generated)) {
+          throw nb::builtin_exception(nb::exception_type::runtime_error,
+                                      "failed to generate benchmark");
+        }
+        return std::move(*generated);
+      },
+      nb::sig("def generate(self) -> mqt.core.mlir.QCProgram"), doc);
 }
 
 template <class Benchmark, class OptionsArg = nanobind::arg>
@@ -151,5 +173,7 @@ void registerOptions(nanobind::handle scope, const char* doc,
 #define MQT_BENCHMARK_FAMILY(TYPE, STEM, ID, DEFINITION_VERSION)               \
   nanobind::class_<bench::TYPE> register##TYPE(nanobind::module_& parent);
 #include "bench/BenchmarkFamilies.inc"
+
+void registerCompilationBenchmarks(nanobind::module_& m);
 
 } // namespace mqt

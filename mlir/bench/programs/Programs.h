@@ -13,9 +13,20 @@
 #include "mlir/IR/Value.h"
 #include "mlir/Support/LLVM.h"
 
-namespace mlir::qc {
+#include "llvm/ADT/ArrayRef.h"
+#include "llvm/Support/Error.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <tuple>
+#include <vector>
+
+namespace mlir {
+class CompilerTarget;
+namespace qc {
 class QCProgramBuilder;
-} // namespace mlir::qc
+} // namespace qc
+} // namespace mlir
 
 namespace mqt::bench {
 
@@ -29,5 +40,31 @@ using namespace mlir;
   SmallVector<Value> STEM(qc::QCProgramBuilder& builder, const TYPE& benchmark);
 // NOLINTEND(bugprone-macro-parentheses)
 #include "bench/BenchmarkFamilies.inc"
+
+class Hopping;
+
+void hopping(qc::QCProgramBuilder& builder, const Hopping& benchmark,
+             ArrayRef<Value> wires, bool reference);
+
+class MaxCut;
+
+void maxCut(qc::QCProgramBuilder& builder, const MaxCut& benchmark,
+            ArrayRef<Value> wires, bool reference);
+
+struct Routing {
+  const CompilerTarget& device;
+  int64_t depth;
+  uint64_t seed;
+  int64_t swaps;
+};
+
+/// Initial placement and adjacent exchanges produced with the routing circuit.
+struct Route {
+  std::vector<int64_t> initialLayout;
+  std::vector<std::tuple<size_t, int64_t, int64_t>> swaps;
+};
+
+llvm::Expected<Route> routing(qc::QCProgramBuilder& builder,
+                              const Routing& benchmark);
 
 } // namespace mqt::bench

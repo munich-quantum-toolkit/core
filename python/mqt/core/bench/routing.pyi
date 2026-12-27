@@ -8,6 +8,7 @@
 
 """Routing benchmarks and reference routes."""
 
+import mqt.core.bench
 import mqt.core.mlir
 
 class Routing:
@@ -50,4 +51,19 @@ class Routing:
         """Exchanges as (number of preceding source gates, site, site)."""
 
     def generate(self) -> mqt.core.mlir.QCProgram:
-        """Return a fresh unmeasured program without the reference route."""
+        """Return a fresh input program without measurements."""
+
+    @property
+    def reference(self) -> mqt.core.bench.CostReference:
+        """The objective and its exact minimum."""
+
+    def evaluate(self, cost: int, *, baseline: int | None = None) -> mqt.core.bench.CostEvaluation:
+        """Score a verified count against the exact minimum.
+
+        Pass nonnegative counts for the same instance and metric. Check equivalence
+        and target legality first.
+
+        Raises:
+            TypeError: If a count is negative or too large to represent.
+            ValueError: If a nonnegative count is below the minimum.
+        """
