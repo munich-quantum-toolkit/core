@@ -339,9 +339,9 @@ per turn. The default width is 52 bits. Assign a value before reading the angle.
 You can update it inside a branch or loop.
 
 ```openqasm3
-angle[4] phase = -pi / 8;
-if (measured) { phase += angle[4](pi / 4); }
-rx(phase) q;
+angle[4] theta = -pi / 8;
+if (measured) { theta += angle[4](pi / 4); }
+rx(theta) q;
 ```
 
 Here, adding two ticks to 15 wraps to one tick. Negation, addition, subtraction,
@@ -353,7 +353,7 @@ between angles use the wider width.
 You can convert a constant float in radians to an angle or change an angle's
 width. Both float conversion and narrowing round to the nearest tick, breaking
 ties toward the even tick. Gates, `sin`, `cos`, and `tan` take radians. The MQT
-Core extension `float(phase)` gives the value in radians. Use it to multiply by
+Core extension `float(theta)` gives the value in radians. Use it to multiply by
 a variable or compare with a runtime float.
 
 Scalar angle inputs, outputs, and bit-level operations are unsupported. Angle
