@@ -25,7 +25,6 @@
 #include "mlir/IR/Block.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
-#include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Location.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/PatternMatch.h"
@@ -35,7 +34,7 @@
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
-#include "llvm/ADT/SmallVectorExtras.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/ErrorHandling.h"
 
@@ -823,46 +822,19 @@ void mergeDiagonalRotations(RewriterBase& rewriter, ModuleOp moduleOp) {
   });
 }
 
-// Omit the sole entangling Pauli only when it meets the Weyl fidelity floor.
+// Every rotation and the global phase share the same runtime angle.
 static SmallVector<Value, 2> emitRuntimePauliSequence(
     RewriterBase& rewriter, Location loc, ValueRange inputs,
     const PauliRotationSequence& sequence,
     const CompilerTarget::SynthesisBasis& basis, bool reverse) {
-  auto reduced = sequence;
-  auto* term =
-      llvm::find_singleton<PauliRotation>(reduced.rotations, [](auto& t, bool) {
-        return isEntangling(t.axes) ? &t : nullptr;
+  auto zero = mqt::constantFromScalar(rewriter, loc, 0.);
+  auto nonzero = arith::CmpFOp::create(rewriter, loc, arith::CmpFPredicate::UNE,
+                                       sequence.angle, zero);
+  auto branch =
+      IfOp::create(rewriter, loc, nonzero, inputs, [&](ValueRange wires) {
+        return emitPauliSequence(rewriter, loc, wires, sequence, basis,
+                                 reverse);
       });
-  if (term == nullptr || !std::isnormal(term->angleScale)) {
-    return emitPauliSequence(rewriter, loc, inputs, sequence, basis, reverse);
-  }
-  // One omitted Pauli rotation has 1 - F <= (scale * angle)^2 / 5.
-  const double bound = std::nextafter(
-      std::sqrt(5. * (1. - WEYL_DEFAULT_FIDELITY)) / std::abs(term->angleScale),
-      0.);
-  if (!std::isfinite(bound) || bound <= 0.) {
-    return emitPauliSequence(rewriter, loc, inputs, sequence, basis, reverse);
-  }
-  reduced.rotations.erase(term);
-  auto lower = mqt::constantFromScalar(rewriter, loc, -bound);
-  auto upper = mqt::constantFromScalar(rewriter, loc, bound);
-  auto above = arith::CmpFOp::create(rewriter, loc, arith::CmpFPredicate::OGE,
-                                     sequence.angle, lower);
-  auto below = arith::CmpFOp::create(rewriter, loc, arith::CmpFPredicate::OLE,
-                                     sequence.angle, upper);
-  auto small = arith::AndIOp::create(rewriter, loc, above, below);
-  auto branch = IfOp::create(rewriter, loc, TypeRange{}, inputs.getTypes(),
-                             small, inputs);
-  const OpBuilder::InsertionGuard guard(rewriter);
-  for (auto [index, region] : llvm::enumerate(branch->getRegions())) {
-    auto* block =
-        rewriter.createBlock(&region, {}, inputs.getTypes(),
-                             SmallVector<Location>(inputs.size(), loc));
-    auto values =
-        emitPauliSequence(rewriter, loc, block->getArguments(),
-                          index == 0 ? reduced : sequence, basis, reverse);
-    YieldOp::create(rewriter, loc, values);
-  }
   return {branch.result_begin(), branch.result_end()};
 }
 
@@ -870,12 +842,11 @@ SmallVector<Value, 2>
 emitPauliRotations(RewriterBase& rewriter, Operation* operation,
                    const PauliRotationSequence& sequence,
                    const CompilerTarget::SynthesisBasis& basis, bool reverse,
-                   bool allowRuntimeApproximation) {
+                   bool allowRuntimeBranch) {
   hoistPauliAngle(rewriter, operation);
   rewriter.setInsertionPoint(operation);
   auto inputs = cast<UnitaryOpInterface>(operation).getInputQubits();
-  if (allowRuntimeApproximation &&
-      !mqt::valueToConstantDouble(sequence.angle)) {
+  if (allowRuntimeBranch && !mqt::valueToConstantDouble(sequence.angle)) {
     // A single product has an identity arm. Factor a shared Clifford
     // frame out of both arms so adjacent single-qubit runs can absorb it.
     if (sequence.rotations.size() == 1 &&
@@ -929,7 +900,8 @@ emitPauliRotations(RewriterBase& rewriter, Operation* operation,
 
 bool isNearClifford(double angle) {
   const double delta = mqt::reduceAngle(angle, std::numbers::pi / 2.);
-  return traceToFidelity(4. * std::cos(delta / 2.)) >= WEYL_DEFAULT_FIDELITY;
+  // A Pauli rotation changes by twice the change in its Weyl angle.
+  return std::abs(delta) <= 2. * WEYL_DIAGONALIZATION_TOLERANCE;
 }
 
 std::optional<size_t>

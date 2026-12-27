@@ -2416,8 +2416,7 @@ TEST_F(CompilerPipelineTest, IndexedPlacementDecomposesRestrictedNativeExtras) {
   EXPECT_TRUE(StringRef(*llvmIR).contains("!\"backwards_branching\", i2 1"));
 }
 
-TEST_F(CompilerPipelineTest,
-       PlacedRuntimePauliApproximationExportsAdaptiveQIR) {
+TEST_F(CompilerPipelineTest, PlacedRuntimePauliBranchExportsAdaptiveQIR) {
   using Capability = CompilerTarget::OperationCapability;
   const auto target = llvm::cantFail(CompilerTarget::create(
       2, CompilerTarget::Connectivity::fromCouplings({{0, 1}}),
@@ -2517,7 +2516,7 @@ TEST_F(CompilerPipelineTest, ShareBasisAlongRuntimePauliRun) {
   }
 }
 
-TEST_F(CompilerPipelineTest, RuntimePauliApproximationExportsOpenQASM3) {
+TEST_F(CompilerPipelineTest, RuntimePauliBranchExportsOpenQASM3) {
   using Capability = CompilerTarget::OperationCapability;
   const auto target = llvm::cantFail(CompilerTarget::create(
       2, CompilerTarget::Connectivity::allToAll(),
@@ -2556,11 +2555,8 @@ TEST_F(CompilerPipelineTest, RuntimePauliApproximationExportsOpenQASM3) {
     auto output = std::move(*qc).intoOpenQASM3();
     MQT_ASSERT_SUCCESS(output);
     EXPECT_TRUE(StringRef(output->source).contains("theta"));
-    EXPECT_EQ(StringRef(output->source).contains("theta >="), branching);
     EXPECT_TRUE(StringRef(output->source).contains("cz "));
-    if (branching) {
-      EXPECT_TRUE(StringRef(output->source).contains("if ("));
-    }
+    EXPECT_EQ(StringRef(output->source).contains("if ("), branching);
     auto reparsed = QCProgram::fromOpenQASMString(output->source);
     MQT_ASSERT_SUCCESS(reparsed);
     EXPECT_TRUE(succeeded(verify(reparsed->module())));

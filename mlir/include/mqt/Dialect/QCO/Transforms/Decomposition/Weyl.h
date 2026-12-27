@@ -43,8 +43,10 @@ inline constexpr double WEYL_DIAGONALIZATION_TOLERANCE = 1e-13;
 /// of accumulated 4x4 multiplications in the Weyl chamber algorithm.
 inline constexpr double WEYL_TOLERANCE = 1e-12;
 
-/// Default average-gate fidelity for @ref TwoQubitWeylDecomposition::create.
-inline constexpr double WEYL_DEFAULT_FIDELITY = 1.0 - WEYL_TOLERANCE;
+/// Require agreement in the Weyl coordinates during native synthesis.
+///
+/// Average infidelity is quadratic in the angle error and can round to zero.
+inline constexpr double WEYL_DEFAULT_FIDELITY = 1.;
 
 /// Maps `|Tr(U^dag V)|` to average gate fidelity for 2-qubit unitaries.
 ///
