@@ -362,9 +362,8 @@ result = measure q;
 """)
     program.cleanup()
     if backend == "qir":
-        assert program.to_qir(QIRProfile.BASE).to_llvm_ir()
-        return
-    if backend == "openqasm":
+        restored = program.to_qir(QIRProfile.BASE).to_llvm_ir()
+    elif backend == "openqasm":
         restored = program.to_openqasm3()
     elif backend == "jeff":
         restored = program.to_qco().to_jeff()
