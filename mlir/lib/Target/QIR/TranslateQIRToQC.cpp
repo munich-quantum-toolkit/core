@@ -96,17 +96,7 @@ struct ImportedGate {
 /// toolchains.
 // NOLINTNEXTLINE(misc-no-recursion)
 static ImportedGate lookupGate(StringRef name, const llvm::FunctionType* type) {
-  const auto exported = llvm::StringSwitch<StringRef>(name)
-                            .Case("__quantum__qis__id__body", qir::QIR_I)
-                            .Case("__quantum__qis__sdg__body", qir::QIR_SDG)
-                            .Case("__quantum__qis__tdg__body", qir::QIR_TDG)
-                            .Case("__quantum__qis__r1__body", qir::QIR_P)
-                            .Case("__quantum__qis__phased_rx__body", qir::QIR_R)
-                            .Case("__quantum__qis__u__body", qir::QIR_U)
-                            .Case("__quantum__qis__ccnot__body", qir::QIR_CCX)
-                            .Case("__quantum__qis__toffoli__body", qir::QIR_CCX)
-                            .Default(name);
-  if (const auto gate = qir::lookupQISGate(exported)) {
+  if (const auto gate = qir::lookupQISGate(name)) {
     return {.gate = gate};
   }
   // Any other adjoint inverts the body or the controlled specialization.
@@ -145,32 +135,12 @@ static ImportedGate lookupGate(StringRef name, const llvm::FunctionType* type) {
   }
   const auto canonical = canonicalOperationName(symbol);
   const auto alias = nativeGateAlias(canonical);
-  // Named controls take their qubits directly. A packed specialization
-  // instead carries its full control list in the first argument.
-  StringRef base =
-      alias ? StringRef(alias->canonicalName) : StringRef(canonical);
-  uint8_t controls = 0;
-  const auto* descriptor = qc::lookupStandardGateByOperationSymbol(base);
-  if (descriptor == nullptr && suffix == "body" && base.consume_front("c")) {
-    controls = base.consume_front("c") ? 2 : 1;
-    descriptor = qc::lookupStandardGateByOperationSymbol(base);
+  auto gate = qir::lookupQISGate(qir::canonicalQISName(
+      alias ? StringRef(alias->canonicalName) : StringRef(canonical), suffix));
+  if (gate && alias) {
+    gate->parameters = static_cast<uint8_t>(alias->numNativeParameters());
   }
-  if (descriptor == nullptr || descriptor->operationName.empty()) {
-    return {};
-  }
-  const auto parameters =
-      alias ? alias->numNativeParameters() : descriptor->parameterCount;
-  return {
-      .gate =
-          qir::QISGate{
-              .gate = descriptor->gate,
-              .parameters = static_cast<uint8_t>(parameters),
-              .targets = static_cast<uint8_t>(descriptor->targetCount),
-              .controls = controls,
-              .packed = suffix == "ctl",
-          },
-      .alias = alias,
-  };
+  return {.gate = gate, .alias = alias};
 }
 
 /// Recognize supported LLVM intrinsics and C math declarations.

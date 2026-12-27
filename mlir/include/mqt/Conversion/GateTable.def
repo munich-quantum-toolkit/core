@@ -10,12 +10,14 @@
 
 /// @file GateTable.def
 /// Standard gate signatures for QC, QCO, and QIR. Define one of the
-/// following macros before including this file. Global phase has no target
-/// and is handled separately by the program builders and conversions.
+/// following macros before including this file. Only `MQT_QIS_GATE`
+/// includes global phase, which has no targets.
 ///
 /// - `MQT_GATE(KEY, NAME, GETTER, TARGETS, PARAMS, SUFFIX, CTL_SUFFIX)`
 ///   receives the operation class stem, QIR symbol stem and selector,
 ///   operand counts, and the two QIR specializations.
+/// - `MQT_QIS_GATE` receives the `MQT_GATE` columns followed by the
+///   C++ method name and the parameter names.
 /// - `MQT_PROGRAM_GATE(TARGETS, PARAMS, OP_CLASS, METHOD, ...)` receives
 ///   the same counts, the operation class, the C++ method name, and the
 ///   parameter names in source order.
@@ -27,10 +29,15 @@
 #define MQT_PROGRAM_GATE(...)
 #endif
 
+#ifdef MQT_QIS_GATE
+#define MQT_GATE_ROW MQT_QIS_GATE
+MQT_GATE_ROW(GPhase, gphase, GPHASE, 0, 1, body, ctl, gphase, theta)
+#else
 #define MQT_GATE_ROW(KEY, NAME, GETTER, TARGETS, PARAMS, SUFFIX, CTL_SUFFIX,   \
                      ...)                                                      \
   MQT_GATE(KEY, NAME, GETTER, TARGETS, PARAMS, SUFFIX, CTL_SUFFIX)             \
   MQT_PROGRAM_GATE(TARGETS, PARAMS, KEY##Op, __VA_ARGS__)
+#endif
 
 MQT_GATE_ROW(Id, i, I, 1, 0, body, ctl, id)
 MQT_GATE_ROW(X, x, X, 1, 0, body, ctl, x)
@@ -65,5 +72,6 @@ MQT_GATE_ROW(XXMinusYY, xx_minus_yy, XXMINUSYY, 2, 2, body, ctl, xx_minus_yy,
 MQT_GATE_ROW(RCCX, rccx, RCCX, 3, 0, body, ctl, rccx)
 
 #undef MQT_GATE_ROW
+#undef MQT_QIS_GATE
 #undef MQT_PROGRAM_GATE
 #undef MQT_GATE

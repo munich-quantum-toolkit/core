@@ -24,7 +24,6 @@
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
-#include "llvm/ADT/StringSwitch.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/Analysis/CFG.h"
 #include "llvm/Analysis/CGSCCPassManager.h"
@@ -737,37 +736,17 @@ static Error normalizeNativeQISNames(llvm::Module& module) {
       continue;
     }
     auto [gate, specialization] = name.split("__");
-    auto canonical = mlir::canonicalOperationName(gate);
+    const auto canonical = mlir::canonicalOperationName(gate);
     const auto alias = specialization == "body"
                            ? mlir::nativeGateAlias(canonical)
                            : std::nullopt;
-    if (alias) {
-      canonical = alias->canonicalName.str();
-    }
-    // Runtime names of the QIR gate table that differ from compiler names.
-    canonical = llvm::StringSwitch<std::string>(canonical)
-                    .Cases({"r", "phased_rx"}, "prx")
-                    .Case("r1", "p")
-                    .Case("toffoli", "ccx")
-                    .Case("u", "u3")
-                    .Case("id", "i")
-                    .Case("measure", "mz")
-                    .Default(canonical);
-    if (llvm::StringRef(canonical).ends_with("dg")) {
-      canonical.resize(canonical.size() - 2);
-      if (specialization == "body") {
-        specialization = "adj";
-      } else if (specialization == "ctl") {
-        specialization = "ctladj";
-      } else {
-        continue;
-      }
-    }
-    if (!alias && canonical == gate) {
+    const auto replacement =
+        canonicalQISName(alias ? llvm::StringRef(alias->canonicalName)
+                               : llvm::StringRef(canonical),
+                         specialization);
+    if (replacement.empty() || replacement == function.getName()) {
       continue;
     }
-    const auto replacement =
-        (llvm::Twine(QIR_QIS_PREFIX) + canonical + "__" + specialization).str();
     if (alias) {
       if (auto error = expandNativeAlias(function, *alias, replacement)) {
         return error;

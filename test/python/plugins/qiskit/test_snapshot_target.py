@@ -60,19 +60,23 @@ def backend_for_snapshot(
     return QDMIBackend(device)  # ty: ignore[invalid-argument-type] Prepared snapshot fixture.
 
 
-def serialize_native(target: CompilerTarget, circuit: QuantumCircuit) -> str:
-    """Return the native OpenQASM 3 payload for a prepared snapshot."""
+def serialize_native(target: CompilerTarget, circuit: QuantumCircuit, fmt: ProgramFormat = ProgramFormat.QASM3) -> str:
+    """Return the native text payload for a prepared snapshot."""
     payload = serialize_program(
-        circuit, target=TargetEnvironment(target, PayloadSpecification.from_program_format(ProgramFormat.QASM3))
+        circuit, target=TargetEnvironment(target, PayloadSpecification.from_program_format(fmt))
     ).payload
     assert isinstance(payload, str)
     return payload
 
 
 def assert_native_round_trip(target: CompilerTarget, circuit: QuantumCircuit) -> None:
-    """Compare native OpenQASM with the original circuit, including its phase."""
-    restored = QCProgram.from_openqasm_str(serialize_native(target, circuit)).to_qiskit()
-    np.testing.assert_allclose(Operator(restored).data, Operator(circuit).data, atol=1e-12, rtol=0)
+    """Compare native OpenQASM and QIR with the original circuit, including its phase."""
+    expected = Operator(circuit).data
+    for restored in (
+        QCProgram.from_openqasm_str(serialize_native(target, circuit)),
+        QCProgram.from_qir(serialize_native(target, circuit, ProgramFormat.QIR_ADAPTIVE_STRING)),
+    ):
+        np.testing.assert_allclose(Operator(restored.to_qiskit()).data, expected, atol=1e-12, rtol=0)
 
 
 def test_snapshot_properties_variants_and_opaque_operations(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -183,7 +187,7 @@ def test_variadic_controls_respect_couplings(*, explicit_first: bool) -> None:
 
 
 def test_named_and_variadic_controls() -> None:
-    """Keep named calibrations while allowing X with more controls than the named gates."""
+    """Keep named calibrations and the target's spelling for variadic controls."""
     capability = CompilerTarget.OperationCapability
     snapshot = CompilerTarget(
         5,
@@ -193,6 +197,7 @@ def test_named_and_variadic_controls() -> None:
             capability("cx", 2, 0, fidelity=0.98),
             capability("ccx", 3, 0, fidelity=0.97),
             capability("mcx", 4, 0),
+            capability("phase", CompilerTarget.OperationArity.variadic(1), 1),
         ]),
         duration_unit=CompilerTarget.DurationUnit("ns", 1.0),
     )
@@ -203,6 +208,9 @@ def test_named_and_variadic_controls() -> None:
     circuit = QuantumCircuit(5)
     circuit.mcx([0, 1, 2, 3], 4)
     serialize_native(snapshot, transpile(circuit, target=target, optimization_level=0))
+    circuit.mcp(0.3, [0, 1, 2], 3)
+    qir = serialize_native(snapshot, circuit, ProgramFormat.QIR_ADAPTIVE_STRING)
+    assert "call void @__quantum__qis__phase__ctl(" in qir
 
 
 def test_timed_all_to_all_operation() -> None:
@@ -622,8 +630,11 @@ def test_native_gate_name_conflict() -> None:
     target.add_instruction(CXGate(), name="cs")
     circuit = QuantumCircuit(2)
     circuit.cx(0, 1)
+    conflict = CompilerTarget.from_qiskit(target)
     with pytest.raises(ValueError, match="cannot be emitted as native OpenQASM"):
-        serialize_native(CompilerTarget.from_qiskit(target), circuit)
+        serialize_native(conflict, circuit)
+    with pytest.raises(ValueError, match="target does not support emitted QIR operation"):
+        serialize_native(conflict, circuit, ProgramFormat.QIR_BASE_STRING)
 
     target.add_instruction(CXGate())
     assert_native_round_trip(CompilerTarget.from_qiskit(target), circuit)
