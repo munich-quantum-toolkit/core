@@ -84,27 +84,8 @@ Contributions that do not comply with these guidelines or violate our
 
 ### AI-assisted contributions
 
-We acknowledge the utility of AI-based coding agents (e.g., Claude Code, OpenAI
-Codex, or GitHub Copilot) in modern software development. However, their use
-requires a high degree of responsibility and transparency to maintain code
-quality and licensing compliance.
-
-Please carefully read and follow our dedicated {doc}`ai_usage` before submitting
-any AI-assisted contribution. In short:
-**You are responsible for every line of code you submit**, and a
-**human must always be in the loop**. Agents may perform coding and GitHub tasks
-within an explicitly authorized scope, but you must review their work and remain
-accountable for the result. Every agent-authored or agent-edited public text
-body must begin with `🤖 *AI text below* 🤖`; issue and pull request titles are
-exempt. AI assistance must be disclosed in the PR description. Commit-level
-`Assisted-by: [Model Name] via [Tool Name]` trailers are recommended for commits
-prepared with AI assistance. AI assistance must not be used for contributions to
-issues labeled "good first issue".
-
-If you use an agent, it will automatically read the provided {code}`AGENTS.md`,
-which contains context and instructions to help the agent work on MQT Core. For
-Claude Code, create a symlink with {code}`ln -s AGENTS.md CLAUDE.md` so Claude
-picks up the same file.
+Read the {doc}`ai_usage` for the project's authorization, disclosure and human
+review requirements.
 
 ### Pull Request Workflow
 
@@ -174,9 +155,7 @@ code quality, please follow these practices:
   automatically resolve comments that it thinks have been addressed by your
   changes. Sometimes, it gets stuck, at which point you may resolve it manually.
 
-Note that having your PR reviewed by CodeRabbit does **not** count as an
-AI-assisted contribution for the purpose of the disclosure requirement mentioned
-above.
+A CodeRabbit review alone does not require an AI assistance disclosure.
 
 ## Get Started 🎉
 
@@ -435,7 +414,7 @@ We define some convenient {code}`nox` sessions in our {code}`noxfile.py`:
 
 - {code}`tests` to run the Python tests
 - {code}`minimums` to run the Python tests with the minimum dependencies
-- {code}`lint` to run the Python code formatting and linting
+- {code}`lint` to run all pre-commit checks
 - {code}`docs` to build the documentation
 - {code}`stubs` to regenerate the type stub files for the Python bindings
 
@@ -490,39 +469,16 @@ uvx nox -s minimums
 
 ## Python Code Formatting and Linting
 
-The Python code is formatted and linted using a collection of pre-commit hooks.
-This collection includes
+Run `prek install` from the repository root to enable the pre-commit and
+commit-message hooks. Run it again if you previously installed only the
+pre-commit hook. [Ruff][ruff] formats Python and [ty][ty] checks types. During a
+commit, [prek][prek] stages Ruff formatting fixes. Review other edits before
+staging them.
 
-- [ruff][ruff], an extremely fast Python linter and formatter written in Rust,
-  and
-- [ty][ty], Astral's type checker for Python.
-
-The hooks can be installed by running the following command in the root
-directory:
-
-```console
-prek install
-```
-
-This will install the hooks in the {code}`.git/hooks` directory of the
-repository. The hooks will be executed whenever you commit changes.
-
-You can also run the {code}`nox` session {code}`lint` to run the hooks manually.
-
-```console
-uvx nox -s lint
-```
-
-:::{note}
-
-If you do not want to use {code}`nox`, you can also run the hooks manually by
-using [{code}`prek`][prek].
-
-```console
-prek run --all-files
-```
-
-:::
+For quick feedback on a file, run the repository checks with
+`prek run --group repo --files src/dd/ComplexValue.cpp`. Stage new files first
+so Git can identify added lines. Run `uvx nox -s lint` for the full set of
+pre-commit checks.
 
 ## Python Documentation
 
@@ -633,13 +589,9 @@ them manually in feature or fix PRs. Include user-facing effects, limitations,
 and migration instructions in your PR description so maintainers can collect
 that information during release preparation.
 
-In the PR template's "Proposed changelog entries" section, write a separate list
-item for each noteworthy change. Start each item with `-`, a gitmoji, and an
-imperative verb. Each entry should make sense on its own. To include a change in
-another PR's entry, write `Associate with <PR link>` instead. Remove the section
-when no changelog entry is needed. See the
-[release documentation policy](development.md#release-documentation) for
-details, and apply the relevant labels.
+Use the PR template to propose changelog entries and apply the relevant labels.
+See the
+[release documentation policy](development.md#release-documentation).
 
 (releasing-new-version)=
 

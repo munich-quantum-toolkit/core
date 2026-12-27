@@ -10,8 +10,7 @@ for AI-assisted work.
 Apply guidance in this order:
 
 1. This policy, including its subsystem-specific sections.
-2. Repository configuration and scoped agent instructions that enforce or
-   summarize that policy.
+2. Repository configuration.
 3. Upstream guidance that MQT Core has explicitly adopted.
 4. Existing code, which provides useful evidence but can preserve obsolete or
    inconsistent practice.
@@ -31,9 +30,8 @@ differences between these guides; neither upstream document is imported in full.
   dependency.
 - Use LLVM `raw_ostream` for output, `MemoryBuffer` for file input, and
   `StringRef` for borrowed text. Reuse synchronized diagnostics for concurrent
-  logging. STL stream headers are forbidden, including in tests. Use GoogleTest
-  scoped traces for test context. Keep owned strings where needed; use
-  `SmallString` for suitable temporary buffers.
+  logging. Use GoogleTest scoped traces for test context. Keep owned strings
+  where needed. Consider `SmallString` for temporary buffers.
 - Keep variables local, initialize them when declared, and give each name one
   clear meaning.
 - Use `auto` when the initializer makes the type clear or when spelling the type
@@ -50,30 +48,15 @@ LLVM and MLIR.
 
 ### C++ includes
 
-Order include groups as follows, sorting each group alphabetically:
+The root `.clang-format` orders includes. Add new third-party header prefixes to
+its third-party category. Use quotes for project and third-party headers unless
+the library requires angle brackets. Use angle brackets for system and
+standard-library headers.
 
-1. The matching header for the source file.
-2. MQT Core headers, including MQT's MLIR headers.
-3. Other private project headers.
-4. Third-party library headers.
-5. Upstream MLIR headers.
-6. LLVM headers.
-7. System and standard-library headers.
-
-Use quotes for project and third-party headers. Use angle brackets for system
-and standard-library headers, or when a library requires them. Keep includes
-relative to configured CMake include roots; parent-directory traversal is
-forbidden. Keep includes that depend on macros or declarations at the point
-where they are needed. For example, `<qiskit.h>` needs angle brackets to avoid
-the local `Qiskit.h` on case-insensitive file systems. Keep its extension
-function table, `<qiskit/funcs_py.h>`, in angle brackets so that it sorts after
-the umbrella header.
-
-The root `.clang-format` enforces this order. MQT's MLIR headers use the `mqt/`
-prefix, for example `"mqt/Dialect/QCO/IR/QCOOps.h"`. Upstream MLIR headers use
-`mlir/`, for example `"mlir/IR/MLIRContext.h"`. When adding a dependency,
-include its header prefix in the third-party formatter category. Other quoted
-includes belong to the private project header group.
+Keep includes that depend on macros or declarations where they are needed. On
+case-insensitive file systems, a quoted `qiskit.h` can select the local
+`Qiskit.h` instead of the C API. The extension table needs the umbrella header
+first.
 
 ### C++ documentation comments
 
@@ -86,8 +69,7 @@ Start descriptions with a short sentence stating the entity's purpose or
 observable behavior, on one source line where practical. Separate any further
 content, including `\param` and `\returns`, with a blank `///` line. Add details
 only when they explain something the summary and signature leave unclear.
-Separate further paragraphs with blank `///` lines. Do not use `\brief` or
-`\details` outside the macro exception below.
+Separate further paragraphs with blank `///` lines.
 
 Structural commands such as `@defgroup` and `@name` remain valid; marker-only
 blocks such as `@{` and `@}` need no summary. Do not add a summary solely to
@@ -109,11 +91,6 @@ documentation inside backslash-continued macros: line comments there can consume
 the following declarations after line splicing. Preserve explicit `@brief`
 commands there when Doxygen needs them to retain summaries after macro
 expansion.
-
-The `cpp-documentation-style` lint hook checks project-owned C++ files. It
-rejects block documentation and explicit summary or detail commands, except on
-continued macro lines. It also rejects lint directives written as documentation
-comments.
 
 Keep top-level `@file` documentation and put its summary on the next line,
 without `@brief`:
@@ -183,8 +160,8 @@ Qubit indices follow application order. Duplicate indices raise ValueError.
 """
 ```
 
-Change binding docstrings in the C++ source and regenerate stubs with
-`uvx nox -s stubs`; never edit generated `.pyi` files manually.
+For bindings, edit the C++ docstring and
+[regenerate the stubs](contributing.md#python-documentation).
 
 [google-python-docstrings]: https://google.github.io/styleguide/pyguide.html#381-docstrings
 [pep-257]: https://peps.python.org/pep-0257/#multi-line-docstrings
@@ -194,10 +171,8 @@ Change binding docstrings in the C++ source and regenerate stubs with
 MQT Core adapts Chris Beams's [commit-message guidance][commit-messages] to its
 gitmoji convention:
 
-- Start with the established gitmoji prefix and an imperative subject.
-- Target 50 characters and never exceed 72 characters, including the prefix.
-- Do not end the subject with a period.
-- Add a blank line before the body.
+- Start with the established gitmoji and an imperative subject. Aim for 50
+  characters.
 - Use the body to explain why the change is needed, its constraints, and any
   non-obvious tradeoffs. Do not restate the diff.
 - Wrap prose at 72 characters where practical.
@@ -308,33 +283,8 @@ rendered pages as described under
 
 ## Maintenance
 
-Review subsystem policy, agent instructions, formatting, lint rules, and
-exceptions when a major dependency changes. Update the recorded upstream version
-and remove obsolete exceptions. Existing code does not override a new decision
-merely because migration is incomplete.
-
-### Agent guidance
-
-Treat `AGENTS.md` as a concise routing and guardrail layer, not a second copy of
-the development policy. Keep rationale, examples, and detailed procedures in the
-canonical documentation and link to the applicable sections. Repeat only short,
-non-obvious rules that agents must keep in immediate context to avoid a
-recurring mistake. Enforce mechanical rules in repository tooling instead of
-relying on prose.
-
-Scope instructions to relevant work. Keep skill descriptions short and load
-workflow details on demand. Define outcomes and constraints rather than
-prescribing each step. Complete authorized work through relevant validation;
-repeat checks only for new changes, failures, or unresolved concerns.
-
-Keep working notes with the task. When someone else needs to resume it, record
-the open question, the evidence so far, and the next step. Document a lasting
-design constraint where contributors maintain the affected subsystem and link to
-the specification or maintainer decision that establishes it.
-
-Benchmark only when requested or needed to answer a concrete performance
-question. Keep ad hoc experiments outside the repository unless explicitly
-requested.
+When a major dependency changes, review the affected policy and tooling. Update
+the recorded upstream version and remove obsolete exceptions.
 
 [commit-messages]: https://chris.beams.io/posts/git-commit/
 [google-cpp]: https://google.github.io/styleguide/cppguide.html
@@ -345,12 +295,6 @@ requested.
 Do not change `CHANGELOG.md` or `UPGRADING.md` except in release-preparation PRs
 or when explicitly asked. Feature and fix PR descriptions must explain
 user-facing changes, limitations, and required migrations, with relevant labels.
-
-In the PR description's "Proposed changelog entries" section, write one
-stand-alone Markdown list item per noteworthy change. Start each item with `-`,
-an appropriate gitmoji, and an imperative verb. To include a change in another
-PR's entry, write `Associate with <PR link>` instead. Remove the section when no
-changelog entry is needed.
 
 During release preparation, record noteworthy changes to behavior,
 compatibility, security, or performance with PR references and all contributing
@@ -373,15 +317,10 @@ a replacement. During release preparation, collect these instructions in
 migrations between intermediate unreleased APIs. Preserve published release
 sections except when correcting a verified error.
 
-Before a release, prepare the changelog and upgrade guide from the Git history,
-merged PR descriptions, and any Unreleased notes. Check maintenance branches,
-backports, and frontports to identify which changes ship for the first time.
-Include relevant feature and fix PRs, verify contributor attribution, and record
-why maintenance-only changes do not need public entries. AI tools may help draft
-entries, but a maintainer must verify their claims, PR links, and attribution
-against the release diff and merged PRs before accepting the draft. Check
-migration examples against the released and proposed APIs, build the executable
-documentation, and check its links.
+Follow the {ref}`release procedure <releasing-new-version>`. Account for
+frontports and backports when identifying what ships for the first time. A
+maintainer must verify the draft, PR links and attribution against the release
+diff and merged PRs. Build the executable documentation and check its links.
 
 Between releases, `CHANGELOG.md` and `UPGRADING.md` contain only published
 releases. Create their next sections during release preparation and finalize the
@@ -441,14 +380,10 @@ the same build. Fewer test names alone do not mean less test work.
 
 ## Python test selection
 
-`pytest` runs package tests by default. Repository-script tests use the
-`linkcheck` and `qiskit_c_api` markers registered in `pyproject.toml`. In a
-source checkout, use `pytest -m linkcheck` to select one suite or `pytest -m ""`
-to run all suites. The command-line marker expression replaces the default
-selection, including when selecting a test file explicitly. Nox uses the same
-default selection; pass `nox -s tests -- -m linkcheck` to run a script suite.
-The upstream workflow runs the `qiskit_c_api` suite weekly and whenever the
-adoption script or the vendored Qiskit headers change.
+`pytest` runs package tests by default. From a source checkout, use
+`pytest -m ""` to include repository scripts or select a marker from
+`pyproject.toml` with `pytest -m linkcheck`. The same selection works with
+`nox -s tests -- -m linkcheck`.
 
 ## Documentation validation
 
@@ -496,42 +431,14 @@ clang-tidy configuration on every major LLVM/MLIR upgrade.
 
 ### C++ const and IR handles
 
-MLIR's intermediate representation (IR) is a mutable graph. `Value` and its
-`TypedValue`, `BlockArgument`, and `OpResult` forms, `Operation`, `Block`,
-`Region`, `ModuleOp`, and typed operation wrappers are small handles into that
-graph. A `const` handle does not make the referenced IR immutable and creates a
-false model of const-correctness. Follow MLIR's
-[rationale for the usage of `const`][mlir-const]:
+MLIR handles refer to a mutable graph. Copy handles and range views, including
+typed operations and handles deduced with `auto`. Adding `const` to a handle
+does not protect the graph. See MLIR's
+[rationale for the usage of `const`][mlir-const].
 
-```cpp
-void inspect(Value value, Operation* operation);
-
-for (Value operand : operation->getOperands()) {
-  // Use operand without implying that the IR graph is immutable.
-}
-```
-
-Do not write:
-
-```cpp
-void inspect(const Value value, const Operation* operation);
-```
-
-This rule also applies to local variables, lambda parameters, range variables,
-structured bindings, typed wrappers such as `func::FuncOp`, and `const auto`
-that deduces one of these types. `ValueRange`, `OperandRange`, and `ResultRange`
-are cheap non-owning views over the same handles. Copy these handles and views
-instead of binding them as `const` values or references. Do not add top-level
-`const` to any by-value parameter. Continue to use normal const-correctness for
-ordinary C++ objects, references, pointers, containers, and strings; do not
-distort a generic interface or access through a const container merely because
-one contained value is an MLIR handle. MLIR `Type` and `Attribute` objects are
-immutable values and are not mutable IR graph handles.
-
-The dependency-free source gate checks only explicitly named core handles and
-views. A text check cannot infer the type behind `auto` or distinguish an MLIR
-operation wrapper from an unrelated C++ type whose name ends in `Op`. This
-policy still applies in both cases.
+Keep ordinary const-correctness for containers and their elements. MLIR `Type`
+and `Attribute` are immutable values. Omit top-level `const` on by-value
+parameters.
 
 ### Passes, verifiers, and rewrites
 
@@ -561,23 +468,13 @@ what failed and, when useful, which form is supported.
 
 ### Linear quantum values
 
-Every `!qco.qubit` and one-dimensional qubit tensor or vector SSA value in valid
-QCO IR has exactly one use, including block arguments. `qco::verifyLinearity`
-owns this whole-IR check and positional quantum state correspondence through
-`scf.for`, both `scf.while` regions, `qco.if`, and `qco.index_switch`. Functions
-return their quantum arguments as trailing results in argument order. Classical
-state can change shape across `scf.while` regions. Ordinary MLIR operation
-verification alone does not establish these QCO invariants. Builders and
-transformations must preserve the invariant, and public QCO pipeline boundaries
-must validate it.
+At public QCO boundaries, use `qco::verifyLinearity` to check the
+{ref}`quantum resource rules <quantum-resource-contract>`. Ordinary operation
+verification alone cannot establish positional wire correspondence.
 
-Rewrites on valid QCO IR can use `*value.user_begin()` to obtain the sole
-consumer, or `*value.use_begin()` for its `OpOperand` and operand number. Do not
-repeat `hasOneUse()` guards in these rewrites. Keep linearity checks in the
-verifier and optional debug assertions at internal boundaries. This rule does
-not apply to QC references or classical SSA values, and permits relying on the
-positional correspondence checked by `qco::verifyLinearity`. Exactly-one-use and
-wire correspondence remain separate checks.
+Inside rewrites on verified QCO, use `*value.user_begin()` or
+`*value.use_begin()` for the sole consumer or operand. QC references and
+classical values can have multiple uses.
 
 When forwarding a linear value requires deleting its producer, use a rewrite
 that removes both operations. A fold can only change its root; do not rely on
@@ -621,24 +518,13 @@ iteration order as an observable ordering rule.
 
 ### Tests
 
-MQT Core uses GoogleTest and CTest for MLIR code. Do not add `lit` or FileCheck
-infrastructure. Adapt the useful principles from the
-[MLIR Testing Guide][mlir-testing] as follows:
+Apply the [testing priorities](#testing-priorities) and the
+[MLIR Testing Guide][mlir-testing]. Verify input and successful output around
+pass pipelines. Exercise IR in process unless testing command-line behavior or
+isolating a fatal failure.
 
-- Parse and transform IR in-process. Use a subprocess only for irreducible
-  command-line behavior or necessary process isolation, such as fatal native
-  failures.
-- Use the smallest input that isolates the contract.
-- Give the test a name that states the behavior.
-- Check semantic operations, types, attributes, and diagnostics instead of a
-  large textual snapshot.
-- Test valid and invalid cases when both form part of the contract.
-- Verify input and successful output around pass-pipeline tests.
-- Expose behavioral fixes through an existing workflow when possible; add a
-  focused regression only for a contract it cannot cover.
-- Add MLIR unit tests to the executable of their area (`Dialect`, `Conversion`,
-  `Target`, or `Compiler`). Each executable links its own copy of the static
-  MLIR libraries, so a new one costs a full link.
+Extend the test executable for the affected area. Each additional executable
+links a separate copy of the static MLIR libraries.
 
 ### Debugging
 
