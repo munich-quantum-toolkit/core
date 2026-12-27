@@ -178,30 +178,19 @@ Value deadGatesWithIfOpProgram(QCOProgramBuilder& b) {
   q0 = b.h(q0);
   auto c0 = b.measure(q0).second;
 
-  // This is an `if` with memory effects - it can't be removed.
+  // Only the first conditional has a memory effect from gphase.
   q1 = b.qcoIf(
-      c0, {q1},
-      [&](ValueRange qubits) -> SmallVector<Value> {
-        auto q1Then = b.x(qubits[0]);
-        b.gphase(0.5); // This adds memory effects to the `IfOp`.
-        return {q1Then};
+      c0, q1,
+      [&](Value arg) {
+        auto result = b.x(arg);
+        b.gphase(0.5);
+        return result;
       },
-      [&](ValueRange qubits) -> SmallVector<Value> {
-        auto q1Else = b.h(qubits[0]);
-        return {q1Else};
-      })[0];
+      [&](Value arg) { return b.h(arg); });
 
-  // This is an `if` without memory effects - it can be removed.
-  q1 = b.qcoIf(
-      c0, {q1},
-      [&](ValueRange qubits) -> SmallVector<Value> {
-        auto q1Then = b.x(qubits[0]);
-        return {q1Then};
-      },
-      [&](ValueRange qubits) -> SmallVector<Value> {
-        auto q1Else = b.h(qubits[0]);
-        return {q1Else};
-      })[0];
+  b.qcoIf(
+      c0, q1, [&](Value arg) { return b.x(arg); },
+      [&](Value arg) { return b.h(arg); });
 
   return c0;
 }
@@ -212,18 +201,14 @@ Value deadGatesWithIfOpSimplified(QCOProgramBuilder& b) {
   q0 = b.h(q0);
   auto c0 = b.measure(q0).second;
 
-  // This is an `if` with memory effects - it can't be removed.
-  q1 = b.qcoIf(
-      c0, {q1},
-      [&](ValueRange qubits) -> SmallVector<Value> {
-        auto q1Then = b.x(qubits[0]);
-        b.gphase(0.5); // Due to memory effect, the `IfOp` stays.
-        return {q1Then};
+  b.qcoIf(
+      c0, q1,
+      [&](Value arg) {
+        auto result = b.x(arg);
+        b.gphase(0.5);
+        return result;
       },
-      [&](ValueRange qubits) -> SmallVector<Value> {
-        auto q1Else = b.h(qubits[0]);
-        return {q1Else};
-      })[0];
+      [&](Value arg) { return b.h(arg); });
 
   return c0;
 }
@@ -2876,31 +2861,17 @@ Value ifOneTensor(QCOProgramBuilder& b) {
 Value constantTrueIf(QCOProgramBuilder& b) {
   auto q = b.allocQubitRegister(1);
   auto ifRes = b.qcoIf(
-      true, q.qubits,
-      [&](ValueRange args) {
-        auto innerQubit = b.x(args[0]);
-        return SmallVector{innerQubit};
-      },
-      [&](ValueRange args) {
-        auto innerQubit = b.z(args[0]);
-        return SmallVector{innerQubit};
-      });
-  return measureToRegister(b, ifRes[0]);
+      true, q[0], [&](Value arg) { return b.x(arg); },
+      [&](Value arg) { return b.z(arg); });
+  return measureToRegister(b, ifRes);
 }
 
 Value constantFalseIf(QCOProgramBuilder& b) {
   auto q = b.allocQubitRegister(1);
   auto ifRes = b.qcoIf(
-      false, q.qubits,
-      [&](ValueRange args) {
-        auto innerQubit = b.x(args[0]);
-        return SmallVector{innerQubit};
-      },
-      [&](ValueRange args) {
-        auto innerQubit = b.z(args[0]);
-        return SmallVector{innerQubit};
-      });
-  return measureToRegister(b, ifRes[0]);
+      false, q[0], [&](Value arg) { return b.x(arg); },
+      [&](Value arg) { return b.z(arg); });
+  return measureToRegister(b, ifRes);
 }
 
 SmallVector<Value> nestedTrueIf(QCOProgramBuilder& b) {
@@ -2911,14 +2882,10 @@ SmallVector<Value> nestedTrueIf(QCOProgramBuilder& b) {
   auto measuredQubit = b.measure(q0, c0, 0).first;
   auto index = arith::ConstantIndexOp::create(b, 0);
   auto condition = b.loadClassicalBit(c0, index.getResult());
-  auto ifRes = b.qcoIf(condition, measuredQubit, [&](ValueRange outerArgs) {
-    auto innerResult = b.qcoIf(condition, outerArgs, [&](ValueRange innerArgs) {
-      auto innerQubit = b.x(innerArgs[0]);
-      return SmallVector{innerQubit};
-    });
-    return llvm::to_vector(innerResult);
+  auto ifRes = b.qcoIf(condition, measuredQubit, [&](Value outer) {
+    return b.qcoIf(condition, outer, [&](Value inner) { return b.x(inner); });
   });
-  b.measure(ifRes[0], c1, 0);
+  b.measure(ifRes, c1, 0);
   return {c0, c1};
 }
 
@@ -2931,22 +2898,13 @@ SmallVector<Value> nestedFalseIf(QCOProgramBuilder& b) {
   auto index = arith::ConstantIndexOp::create(b, 0);
   auto condition = b.loadClassicalBit(c0, index.getResult());
   auto ifRes = b.qcoIf(
-      condition, measuredQubit,
-      [&](ValueRange args) {
-        auto innerQubit = b.x(args[0]);
-        return SmallVector{innerQubit};
-      },
-      [&](ValueRange outerArgs) {
-        auto innerResult = b.qcoIf(
-            condition, outerArgs,
-            [&](ValueRange innerArgs) { return llvm::to_vector(innerArgs); },
-            [&](ValueRange innerArgs) {
-              auto innerQubit = b.z(innerArgs[0]);
-              return SmallVector{innerQubit};
-            });
-        return llvm::to_vector(innerResult);
+      condition, measuredQubit, [&](Value arg) { return b.x(arg); },
+      [&](Value outer) {
+        return b.qcoIf(
+            condition, outer, [](Value inner) { return inner; },
+            [&](Value inner) { return b.z(inner); });
       });
-  b.measure(ifRes[0], c1, 0);
+  b.measure(ifRes, c1, 0);
   return {c0, c1};
 }
 
@@ -3116,13 +3074,11 @@ Value nestedForLoopIfOp(QCOProgramBuilder& b) {
       b.scfFor(0, 2, 1, {reg, q0}, [&](Value iv, ValueRange iterArgs) {
         auto q1 = b.h(iterArgs[1]);
         auto [q2, cond] = b.measure(q1);
-        auto ifOp = b.qcoIf(cond, iterArgs[0], [&](ValueRange args) {
-          auto [t0, q3] = b.qtensorExtract(args[0], iv);
-          auto q4 = b.h(q3);
-          auto insert = b.qtensorInsert(q4, t0, iv);
-          return SmallVector{insert};
+        auto ifOp = b.qcoIf(cond, iterArgs[0], [&](Value tensor) {
+          return transformQTensorElement(b, tensor, iv,
+                                         [&](Value q) { return b.h(q); });
         });
-        return SmallVector{ifOp[0], q2};
+        return SmallVector{ifOp, q2};
       });
   return measureToRegister(b, scfFor[1]);
 }
@@ -3194,27 +3150,13 @@ Value nestedForLoopSwitchOp(QCOProgramBuilder& b) {
   reg = b.scfFor(0, n, 1, reg, [&](Value iv, ValueRange iterArgs) {
     auto rem = arith::RemUIOp::create(b, {iv, c3}).getResult();
     auto [t, q] = b.qtensorExtract(iterArgs[0], iv);
-    q = b.qcoIndexSwitch(
-        rem, {q}, SmallVector<int64_t>{0, 1, 2},
-        SmallVector<function_ref<SmallVector<Value>(ValueRange)>>{
-            [&](ValueRange args) {
-              SmallVector<Value> qs(args);
-              qs[0] = b.x(qs[0]);
-              return qs;
-            },
-            [&](ValueRange args) {
-              SmallVector<Value> qs(args);
-              qs[0] = b.y(qs[0]);
-              return qs;
-            },
-            [&](ValueRange args) {
-              SmallVector<Value> qs(args);
-              qs[0] = b.x(qs[0]);
-              qs[0] = b.y(qs[0]);
-              return qs;
-            },
-        },
-        [&](ValueRange args) { return args; })[0];
+    q = b.qcoIndexSwitch(rem, q, {0, 1, 2},
+                         {
+                             [&](Value v) { return b.x(v); },
+                             [&](Value v) { return b.y(v); },
+                             [&](Value v) { return b.y(b.x(v)); },
+                         },
+                         [](Value v) { return v; });
     auto insert = b.qtensorInsert(q, t, iv);
     return SmallVector{insert};
   })[0];
