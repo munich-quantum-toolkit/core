@@ -35,6 +35,7 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/Diagnostics.h"
@@ -58,6 +59,7 @@
 #include "mlir/Transforms/Passes.h"
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/EquivalenceClasses.h"
 #include "llvm/ADT/STLExtras.h"
@@ -459,6 +461,49 @@ static bool inlinePrivateGate(ModuleOp moduleOp, func::FuncOp entry,
   return true;
 }
 
+// Placement needs a fixed set of wires. Give each loop-local allocation one
+// slot and reset it at release so the next iteration starts in |0⟩.
+static LogicalResult reuseLoopScratch(func::FuncOp entry) {
+  DenseMap<Value, Value> origins;
+  if (failed(qco::collectWireOrigins(entry, origins))) {
+    return failure();
+  }
+  IRRewriter rewriter(entry.getContext());
+  for (auto loop : llvm::make_early_inc_range(entry.getOps<scf::ForOp>())) {
+    SmallVector<Value> inputs;
+    SmallVector<Value> outputs;
+    for (auto sink :
+         llvm::make_early_inc_range(loop.getBody()->getOps<qco::SinkOp>())) {
+      auto origin = origins.lookup_or(sink.getQubit(), sink.getQubit());
+      auto alloc = origin.getDefiningOp<qco::AllocOp>();
+      if (!alloc || alloc->getBlock() != loop.getBody()) {
+        continue;
+      }
+      rewriter.moveOpBefore(alloc, loop);
+      inputs.push_back(origin);
+      rewriter.setInsertionPoint(sink);
+      outputs.push_back(qco::ResetOp::create(
+          rewriter, sink.getLoc(), origin.getType(), sink.getQubit()));
+      rewriter.eraseOp(sink);
+    }
+    if (inputs.empty()) {
+      continue;
+    }
+    auto replacement = loop.replaceWithAdditionalYields(
+        rewriter, inputs, /*replaceInitOperandUsesInLoop=*/true,
+        [&](OpBuilder&, Location, ArrayRef<BlockArgument>) { return outputs; });
+    if (failed(replacement)) {
+      return failure();
+    }
+    auto* op = replacement->getOperation();
+    rewriter.setInsertionPointAfter(op);
+    for (auto qubit : op->getResults().take_back(inputs.size())) {
+      qco::SinkOp::create(rewriter, op->getLoc(), qubit);
+    }
+  }
+  return success();
+}
+
 namespace {
 
 enum class TargetPipeline : uint8_t { Auto, PrepareOnly, Compile, Synthesize };
@@ -551,9 +596,6 @@ private:
       return signalPassFailure();
     }
     const auto& target = environment.target();
-    if (failed(mqt::verifyEntryBlockQuantumAllocations(moduleOp))) {
-      return signalPassFailure();
-    }
     const bool gateSet = !target.hasDeviceConstraints();
     auto entry = mqt::getEntryPoint(moduleOp);
     if (gateSet &&
@@ -565,6 +607,7 @@ private:
     }
     SmallVector<Operation*> roots;
     bool hasStatic = false;
+    bool hasScratch = false;
     CallOpInterface call;
     bool severalCalls = false;
     const auto checked = moduleOp.walk([&](Operation* operation) {
@@ -581,6 +624,7 @@ private:
         return WalkResult::interrupt();
       }
       const bool allocation = isa<qco::AllocOp, qtensor::AllocOp>(operation);
+      hasScratch |= allocation && operation->getParentOp() != entry;
       if (!gateSet &&
           (allocation || operation->hasAttr(mqt::kSourceQubitIndicesAttr))) {
         roots.push_back(operation);
@@ -655,6 +699,13 @@ private:
       }
     }
 
+    if (hasScratch && entry && entry.getBody().hasOneBlock() &&
+        failed(reuseLoopScratch(entry))) {
+      return signalPassFailure();
+    }
+    if (failed(mqt::verifyEntryBlockQuantumAllocations(moduleOp))) {
+      return signalPassFailure();
+    }
     if (!gateSet && !environment.supportsIndexedQubits() &&
         failed(resolveQubitRegisters(moduleOp, target.numSites()))) {
       return signalPassFailure();

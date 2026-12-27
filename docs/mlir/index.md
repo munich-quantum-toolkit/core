@@ -60,9 +60,11 @@ When writing IR or a transformation, observe these requirements:
 - A program with an entry point may allocate scratch qubits in a helper or a
   nested block. Release them in the block that allocates them. Allocations in
   the entry block of the entry point may live until the program ends. Mapping
-  and Base QIR require all dynamic allocations in that entry block. Adaptive QIR
-  can allocate and release scratch qubits on each execution of a helper, branch
-  or loop body when the target supports dynamic qubit management.
+  and Base QIR require all dynamic allocations in that entry block. Before
+  mapping, [device compilation](target_compilation.md#scratch-qubits-in-loops)
+  can reuse a qubit across iterations of a counted loop. Adaptive QIR can
+  allocate and release scratch qubits on each execution of a helper, branch or
+  loop body when the target supports dynamic qubit management.
 - Quantum operands of a gate or helper call denote disjoint resources. A
   register and one of its elements cannot be separate operands of the same call.
   Multiple references to a qubit are allowed when used sequentially.

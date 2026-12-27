@@ -548,6 +548,48 @@ static void checkNativeCircuit(StringRef source,
   checkPlacedUnitary(expected.module(), program->module(), *layout);
 }
 
+TEST_F(CompilerPipelineTest, ReusesHelperScratchAcrossIterations) {
+  // A fresh scratch qubit flips the target three times. Reusing the dirty
+  // qubit without a reset would flip it only twice.
+  auto program = QCOProgram::fromMLIRString(R"mlir(module {
+    func.func private @flip(%target: !qco.qubit) -> !qco.qubit {
+      %zero = qco.alloc : !qco.qubit
+      %one = qco.x %zero : !qco.qubit
+      %scratch, %out = qco.ctrl(%one) targets(%t = %target) {
+        %x = qco.x %t : !qco.qubit
+        qco.yield %x : !qco.qubit
+      } : ({!qco.qubit}, {!qco.qubit})
+      qco.sink %scratch : !qco.qubit
+      return %out : !qco.qubit
+    }
+    func.func @main() -> i1 attributes {mqt.entry_point} {
+      %zero = arith.constant 0 : index
+      %one = arith.constant 1 : index
+      %three = arith.constant 3 : index
+      %q = qco.alloc : !qco.qubit
+      %out = scf.for %i = %zero to %three step %one
+          iter_args(%t = %q) -> !qco.qubit {
+        %next = func.call @flip(%t) : (!qco.qubit) -> !qco.qubit
+        scf.yield %next : !qco.qubit
+      }
+      %done, %bit = qco.measure %out : !qco.qubit
+      qco.sink %done : !qco.qubit
+      return %bit : i1
+    }
+  })mlir");
+  MQT_ASSERT_SUCCESS(program);
+  const auto target = llvm::cantFail(
+      CompilerTarget::create(2, CompilerTarget::Connectivity::allToAll(),
+                             CompilerTarget::NativeOperations::unrestricted()));
+  ASSERT_TRUE(succeeded(program->compileForTarget(
+      TargetEnvironment(target, makePayloadSpecification()))));
+  const auto counts =
+      qco::sample(mlir::mqt::getEntryPoint(program->module()), 1, 42);
+  ASSERT_TRUE(succeeded(counts));
+  ASSERT_EQ(counts->size(), 1U);
+  EXPECT_EQ(counts->begin()->first, "1");
+}
+
 TEST_F(CompilerPipelineTest, RestoresCleanAncillasAcrossIterations) {
   using Capability = CompilerTarget::OperationCapability;
   const auto environment = [](size_t count) {

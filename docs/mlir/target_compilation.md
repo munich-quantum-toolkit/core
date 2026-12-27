@@ -94,6 +94,15 @@ See [placement and routing](#placement-and-routing) for site eligibility and
 [resonator-mediated compilation](#resonator-mediated-compilation) for MOVE
 routing on supported devices.
 
+### Scratch qubits in loops
+
+Device compilation can reuse a site across iterations of an `scf.for` loop in
+the entry block. After inlining helpers, each single-qubit allocation and its
+release must be in the loop body. The compiler reserves one qubit per allocation
+site and resets it at release so the next iteration starts in $|0\rangle$. The
+target must support the resulting resets. Allocate registers and qubits for
+other nested control flow in the entry block.
+
 ### Unused qubits
 
 Device compilation removes unused qubits before checking whether the program
