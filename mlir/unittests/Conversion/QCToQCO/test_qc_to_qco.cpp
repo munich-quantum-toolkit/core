@@ -685,6 +685,7 @@ module {
     qc.x %q1 : !qc.qubit
     %q2 = memref.load %reg[%i] : memref<2x!qc.qubit>
     qc.y %q2 : !qc.qubit
+    qc.h %q2 : !qc.qubit
     %q3 = memref.load %reg[%c0] : memref<2x!qc.qubit>
     %unused = qc.measure %q3 : !qc.qubit -> i1
     %q4 = memref.load %reg[%i] : memref<2x!qc.qubit>
@@ -707,7 +708,7 @@ module {
   ASSERT_TRUE(succeeded(runQCToQCOConversion(*moduleOp)));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
-  // %c0 stays open across h and x; each dynamic access closes the register.
+  // Reuse both %c0 and %i until the index changes and may alias the open slot.
   EXPECT_EQ(expectRegisterSlotsReturnToTensor(*moduleOp), 6U);
   expectNoQCOperations(*moduleOp);
 
@@ -898,9 +899,8 @@ module {
   ASSERT_TRUE(succeeded(runQCToQCOConversion(*moduleOp)));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
   EXPECT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
-  // h opens %c0; the swap's dynamic operand closes it before either operand
-  // is taken out again.
-  EXPECT_EQ(expectRegisterSlotsReturnToTensor(*moduleOp), 3U);
+  // The swap reuses the updated %c0 and extracts %i from the same tensor.
+  EXPECT_EQ(expectRegisterSlotsReturnToTensor(*moduleOp), 2U);
   expectNoQCOperations(*moduleOp);
 }
 

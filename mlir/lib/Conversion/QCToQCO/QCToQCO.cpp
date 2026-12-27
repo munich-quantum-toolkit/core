@@ -767,6 +767,13 @@ struct Scope {
   }
 
   Value extract(Location loc, Register& reg, Value index) {
+    if (auto insert = reg.tensor.getDefiningOp<qtensor::InsertOp>();
+        insert && insert.getIndex() == index) {
+      auto qubit = insert.getScalar();
+      reg.tensor = insert.getDest();
+      rewriter.eraseOp(insert);
+      return qubit;
+    }
     auto op = qtensor::ExtractOp::create(rewriter, loc, reg.tensor, index);
     reg.tensor = op.getOutTensor();
     return op.getResult();
