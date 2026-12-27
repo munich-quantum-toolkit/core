@@ -484,22 +484,31 @@ assert mlir.sample(benchmark.generate(), shots=128, seed=17) == {"101": 128}
 
 ### Logical state preparation
 
-The `logical-state-preparation` family prepares logical zero in the
-[planar surface code](https://arxiv.org/abs/quant-ph/0110143). Set `distance` to
-an integer $d$ of at least two. The circuit uses $d^2+(d-1)^2$ data qubits and
-$d(d-1)$ ancillas. The data register size must fit a signed 64-bit circuit
-dimension and, for `jeff` export, a signed 32-bit loop bound.
+The `logical-state-preparation` family implements the ideal preparation of
+$|0_L\rangle$ in the unrotated planar surface code described by
+[Dennis, Kitaev, Landahl, and Preskill, Section VIII.B](https://arxiv.org/pdf/quant-ph/0110143#page=29).
+Set `distance` to an integer $d$ of at least two. The circuit uses $d^2+(d-1)^2$
+data qubits and $d(d-1)$ ancillas. The data register size must fit a signed
+64-bit circuit dimension and, for `jeff` export, a signed 32-bit loop bound.
 
-All data qubits start in $|0\rangle$. Each ancilla measures an $X$ site
-stabilizer. A $-1$ outcome marks a defect. Starting at the topmost defect in
-each column, the circuit applies $Z$ to the edge below each site whenever the
-running defect count is odd. This pairs defects or connects them to the bottom
-rough boundary. The circuit assumes ideal measurements. A single round does not
-protect against faulty syndrome measurements.
+All data qubits start in $|0\rangle$, so the $Z$ plaquette stabilizers and
+logical $Z$ already have eigenvalue $+1$. Each ancilla measures an $X$ site
+stabilizer once. Up to a rotation of the patch, each $X$ check visits its
+neighbors in the same order as in
+[Stim's unrotated surface code](https://github.com/quantumlib/Stim/blob/v1.16.0/src/stim/gen/gen_surface_code.cc).
 
-The circuit decodes the state to check all $X$ site stabilizers, all $Z$
-plaquette stabilizers, and logical $Z$. The one-bit `result` is `0` if all
-checks give $+1$, as they do in ideal execution.
+A $-1$ outcome marks a defect. MQT Core connects defects in pairs or to the
+bottom rough boundary with chains of $Z$ gates. In each column, the circuit
+starts at the topmost defect and applies $Z$ to the edge below each site
+whenever the running defect count is odd. It skips the parity calculation for
+columns without defects.
+
+The benchmark then decodes the state. The one-bit `result` is `0` exactly when
+all site and plaquette stabilizers and logical $Z$ have eigenvalue $+1$. This
+tests initialization and classical feedback under ideal measurements. A faulty
+measurement can produce a long error chain. Fault-tolerant preparation in the
+cited protocol requires repeated measurements of both $X$ and $Z$ stabilizers
+and recovery using the syndrome history.
 
 ```{code-cell} ipython3
 from mqt.core.bench import logical_state_preparation

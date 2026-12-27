@@ -19,11 +19,6 @@
 #include "gtest/gtest.h"
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
-#include "mlir/IR/Block.h"
-#include "mlir/IR/Operation.h"
-#include "mlir/IR/Verifier.h"
-
-#include "llvm/Support/LogicalResult.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -40,14 +35,10 @@ TEST(GenerateProgramTest, CorrectsEveryMBQCMeasurementBranch) {
     auto program =
         value(test::generateQCO(value(MBQC::create({.qubits = qubits}))));
     EXPECT_EQ(program.inspect().numQubits, qubits);
-    // Without a classical result the sampler reads all wires. The leftmost
-    // bit checks the rotation for each record of the earlier measurements.
-    auto entry = mlir::mqt::getEntryPoint(program.module());
-    entry.front().getTerminator()->setOperands({});
-    ASSERT_TRUE(mlir::succeeded(entry.eraseResult(0)));
-    ASSERT_TRUE(mlir::succeeded(mlir::verify(program.module())));
+    // The leftmost bit checks the rotation for each measurement record.
     const auto branches = size_t{1} << (qubits - 1);
-    const auto counts = value(mlir::qco::sample(entry, 32 * branches, 17));
+    const auto counts =
+        value(test::sampleAllWires(std::move(program), 32 * branches));
     EXPECT_EQ(counts.size(), branches);
     for (const auto& [outcome, count] : counts) {
       EXPECT_TRUE(outcome.starts_with('0')) << outcome;
@@ -65,13 +56,8 @@ TEST(GenerateProgramTest, SamplesCorrectedMBQCRotationAfterJeffRoundTrip) {
 
 TEST(GenerateProgramTest, SerializesWideMBQCWithCompactLoops) {
   constexpr size_t maxQubits = std::numeric_limits<int32_t>::max();
-  const auto wide = value(MBQC::create({.qubits = maxQubits}));
-  test::expectJeffRoundTrip(test::expectStructuredCircuit(wide));
-
-  // The cluster size is a signed 32-bit loop bound in jeff.
-  auto oversized =
-      value(test::generateQCO(value(MBQC::create({.qubits = maxQubits + 1}))));
-  EXPECT_TRUE(mlir::failed(std::move(oversized).intoJeff()));
+  test::expectJeffLoopLimit(value(MBQC::create({.qubits = maxQubits})),
+                            value(MBQC::create({.qubits = maxQubits + 1})));
 }
 
 } // namespace mqt::bench

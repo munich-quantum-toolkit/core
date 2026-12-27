@@ -10,6 +10,7 @@
 
 #include "bench/GHZ.hpp"
 #include "bench/JSON.hpp"
+#include "bench/LogicalStatePreparation.hpp"
 #include "bench/ModularMultiplier.hpp"
 #include "bench/QAE.hpp"
 #include "bench/QFTAdder.hpp"
@@ -184,6 +185,7 @@ TEST(GenerateProgramTest,
                           })),
                           2048);
   expectOpenQASMRoundTrip(llvm::cantFail(Shor::create({.number = 15})), 64);
+  expectOpenQASMRoundTrip(llvm::cantFail(LogicalStatePreparation::create()), 8);
 }
 
 template <class Benchmark>

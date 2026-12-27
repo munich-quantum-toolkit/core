@@ -25,9 +25,6 @@
 #include "mlir/IR/Block.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/Operation.h"
-#include "mlir/IR/Verifier.h"
-
-#include "llvm/Support/LogicalResult.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -46,14 +43,9 @@ TEST(GenerateProgramTest, CorrectsEveryFiveQubitBitFlipSyndrome) {
       value(SyndromeMeasurementAndCorrection::create({.dataQubits = 5}));
   auto program = value(test::generateQCO(benchmark));
   EXPECT_EQ(program.inspect().numQubits, 15U);
-  // Without a classical result the sampler reads all wires. In big-endian
-  // order these are the reference, syndrome, injected flips, and decoded data.
-  auto entry = mlir::mqt::getEntryPoint(program.module());
-  entry.front().getTerminator()->setOperands({});
-  ASSERT_TRUE(succeeded(entry.eraseResult(0)));
-  ASSERT_TRUE(succeeded(verify(program.module())));
+  // The bits record the reference, syndrome, injected flips and decoded data.
   // Each of the 1 + 5 + 10 patterns has probability at least 1/32.
-  const auto counts = value(qco::sample(entry, 1024, 17));
+  const auto counts = value(test::sampleAllWires(std::move(program), 1024));
   EXPECT_EQ(counts.size(), 16U);
   for (const auto& [outcome, count] : counts) {
     SCOPED_TRACE(outcome);
@@ -103,15 +95,10 @@ TEST(GenerateProgramTest, SamplesSyndromeMeasurementAndCorrection) {
 TEST(GenerateProgramTest,
      SerializesWideSyndromeMeasurementAndCorrectionWithCompactLoops) {
   constexpr size_t maxQubits = std::numeric_limits<int32_t>::max();
-  const auto wide = value(
-      SyndromeMeasurementAndCorrection::create({.dataQubits = maxQubits}));
-  test::expectJeffRoundTrip(test::expectStructuredCircuit(wide));
-
-  // The number of data qubits is a signed 32-bit loop bound in jeff.
-  auto oversized =
-      value(test::generateQCO(value(SyndromeMeasurementAndCorrection::create(
-          {.dataQubits = maxQubits + 2}))));
-  EXPECT_TRUE(failed(std::move(oversized).intoJeff()));
+  test::expectJeffLoopLimit(value(SyndromeMeasurementAndCorrection::create(
+                                {.dataQubits = maxQubits})),
+                            value(SyndromeMeasurementAndCorrection::create(
+                                {.dataQubits = maxQubits + 2})));
 }
 
 } // namespace mqt::bench
