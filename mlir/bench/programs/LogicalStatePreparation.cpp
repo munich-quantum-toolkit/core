@@ -102,7 +102,7 @@ logicalStatePreparation(qc::QCProgramBuilder& builder,
         return control;
       };
       if (decode || rounds) {
-        builder.scfFor(zero, rows, one, site);
+        builder.scfFor(zero, rows, one, [&](Value row) { site(row); });
         return;
       }
 
