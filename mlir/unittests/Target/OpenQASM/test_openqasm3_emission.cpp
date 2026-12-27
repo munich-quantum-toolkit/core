@@ -3080,7 +3080,7 @@ TEST(OpenQASM3EmissionTest, PreservesManyLoopCarriedParameters) {
       %q = qc.alloc : !qc.qubit
       qc.h %q : !qc.qubit
   )mlir";
-  for (size_t i = 0; i < 96; ++i) {
+  for (size_t i = 0; i < 97; ++i) {
     input += "%r" + std::to_string(i) +
              R"mlir( = scf.for %i = %zero to %one step %one
         iter_args(%angle = %pi) -> f64 {
@@ -3094,14 +3094,7 @@ TEST(OpenQASM3EmissionTest, PreservesManyLoopCarriedParameters) {
     qc.dealloc %q : !qc.qubit
     return %bit : i1
   } })mlir";
-  MLIRContext context(emissionDialects());
-  auto original = parseSourceString<ModuleOp>(input, &context);
-  ASSERT_TRUE(original);
-  auto emitted = qc::emitOpenQASM(*original, ProgramFormat::OpenQASM3);
-  ASSERT_TRUE(succeeded(emitted));
-  auto restored = qc::translateOpenQASMToQC(*emitted, &context);
-  ASSERT_TRUE(restored);
-  expectOneSample(*restored, "0");
+  expectEmissionSample(input);
 }
 
 TEST(OpenQASM3EmissionTest, PreservesIndexedLogicalQubitLoops) {

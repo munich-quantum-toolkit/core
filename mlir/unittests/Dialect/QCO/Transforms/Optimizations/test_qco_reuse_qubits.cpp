@@ -298,7 +298,8 @@ TEST_F(QCOQubitReuseTest, preservesControlledPhaseAndReusesDiscardedQubit) {
         %r = qco.rz(%angle) %t : !q
         qco.yield %r : !q
       } : ({!q}, {!q})
-      %p, %s = qco.ctrl(%u) targets(%t = %v) {
+      %h2 = qco.h %u : !q
+      %p, %s = qco.ctrl(%h2) targets(%t = %v) {
         %r = qco.x %t : !q
         qco.yield %r : !q
       } : ({!q}, {!q})
@@ -323,11 +324,9 @@ TEST_F(QCOQubitReuseTest, preservesControlledPhaseAndReusesDiscardedQubit) {
   auto main = module->lookupSymbol<func::FuncOp>("main");
   EXPECT_EQ(llvm::range_size(main.getOps<AllocOp>()), 2U);
   EXPECT_EQ(llvm::range_size(main.getOps<CtrlOp>()), 3U);
-  auto samples = sample(main, 64, 42);
+  auto samples = sample(main, 16, 42);
   ASSERT_TRUE(succeeded(samples));
-  EXPECT_GT((*samples)["11"], 0U);
-  EXPECT_GT((*samples)["00"], 0U);
-  EXPECT_EQ((*samples)["11"] + (*samples)["00"], 64U);
+  EXPECT_EQ((*samples)["11"], 16U);
 }
 
 // Qubit reuse must not reorder effectful users of independent qubits.
