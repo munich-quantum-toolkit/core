@@ -251,18 +251,16 @@ $R_Z(-\theta)$ and a second CX implement each edge.
 
 ## Evaluate a verified cost
 
-For all three benchmarks, `case.reference.metric` identifies the count to pass
-to `case.evaluate(cost, baseline=before)`. For routing, count inserted SWAPs
-before synthesis. For hopping and MaxCut, count CX gates after target
-compilation. Pass nonnegative integers. The evaluator checks the numbers only
-and raises `ValueError` for counts below the minimum. Audit the model, circuit
-and layouts if that happens.
+Use {py:attr}`case.reference.metric <mqt.core.bench.CostReference.metric>` to
+choose what to count. Verify equivalence and target legality before calling
+{py:meth}`case.evaluate(cost, baseline=before) <mqt.core.bench.hopping.Hopping.evaluate>`.
+If either count falls below the minimum, recheck the circuit, layouts, and cost
+model.
 
-With minimum $m$, baseline $b$ and candidate $c$, `excess` is $c-m$ and
-`fraction_closed` is $(b-c)/(b-m)$. Going from 24 to 19 CX with a minimum of 14
-closes half the gap. A regression gives a negative fraction. If the baseline is
-missing or already optimal, the fraction is `None`. Any excess on a previously
-solved case is a regression.
+With a minimum of 14 CX gates, reducing the count from 24 to 19 gives
+{py:attr}`~mqt.core.bench.CostEvaluation.excess` $=19-14=5$ and
+{py:attr}`~mqt.core.bench.CostEvaluation.fraction_closed`
+$=(24-19)/(24-14)=0.5$.
 
 ## Compare compiler revisions
 
