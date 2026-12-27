@@ -489,13 +489,13 @@ planar surface code. The distance $d$ defaults to three. The $d^2+(d-1)^2$ data
 qubits start in $|0\rangle$, so the $Z$ plaquettes and logical $Z$ already have
 eigenvalue $+1$. Following
 [Dennis et al.](https://arxiv.org/abs/quant-ph/0110143), the circuit measures
-the $X$ sites and applies chains of $Z$ corrections to pair defects or connect
-them to the bottom rough boundary.
+the $X$ sites and applies chains of $Z$ corrections. Each chain pairs two
+defects or connects one to the bottom rough boundary.
 
 **Ideal preparation** uses $d(d-1)$ ancillas and accepts distances of at least
 two. Each $X$ check visits the neighbors in the order used by
 [Stim's unrotated surface code](https://github.com/quantumlib/Stim/blob/v1.16.0/src/stim/gen/gen_surface_code.cc)
-up to a rotation. In each column the circuit computes the running parity from
+up to a rotation. In each column, the circuit computes the running parity from
 the topmost defect, skipping clean columns. A faulty readout can cause a long
 chain of incorrect corrections.
 

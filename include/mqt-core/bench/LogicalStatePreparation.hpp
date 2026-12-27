@@ -40,8 +40,9 @@ struct LogicalStatePreparationOptions {
   size_t distance = 3;
   /// Number of flagged X and Z verification rounds.
   ///
-  /// Requires distance at least three and at least \f$\lfloor(d-1)/2\rfloor\f$
-  /// rounds. Omit for ideal preparation.
+  /// To enable verification, choose a code distance \f$d \geq 3\f$ and
+  /// specify at least \f$\lfloor(d-1)/2\rfloor\f$ rounds. Omit this option
+  /// for ideal preparation.
   std::optional<size_t> verificationRounds = std::nullopt;
 
   static constexpr std::tuple FIELDS{

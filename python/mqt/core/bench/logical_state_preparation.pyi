@@ -29,8 +29,9 @@ class Options:
     def verification_rounds(self) -> int | None:
         """Number of flagged X and Z verification rounds.
 
-        Requires distance at least three and at least (distance - 1) // 2 rounds.
-        Omit for ideal preparation.
+        To enable verification, choose a code distance :math:`d \\geq 3` and
+        specify at least :math:`\\lfloor(d-1)/2\\rfloor` rounds. Omit this option
+        for ideal preparation.
         """
 
 class LogicalStatePreparation:

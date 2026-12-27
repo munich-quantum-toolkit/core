@@ -56,9 +56,9 @@ logicalStatePreparation(qc::QCProgramBuilder& builder,
     return arith::AddIOp::create(builder, a, b).getResult();
   };
 
-  // Store each column's d vertical edges, then any edges to its right.
-  // The dual lattice exchanges rows and columns. Each boundary loop
-  // runs at most once with bounds the OpenQASM importer can prove.
+  // Store each column's d vertical edges, then any edges to its right. The dual
+  // lattice exchanges rows and columns. Each boundary loop runs at most once
+  // with bounds the OpenQASM importer can prove.
   const auto sides = [&](Value major, Value top, bool isX, const auto& touch) {
     builder.scfFor(major, rows, rows, [&](Value) {
       touch(builder.loadQubit(data, add(top, columns)));
@@ -131,6 +131,7 @@ logicalStatePreparation(qc::QCProgramBuilder& builder,
       });
     });
   };
+
   sweep(/*decode=*/false);
 
   if (rounds) {
