@@ -41,7 +41,7 @@ ComplexValue::getLowestFraction(const fp x,
                                 const std::uint64_t maxDenominator) {
   assert(x >= 0.);
 
-  if (!(x < 0x1p64)) {
+  if (maxDenominator == 0 || !(x < 0x1p64)) {
     return {0U, 1U};
   }
   // Start at the integer part instead of counting up to it.
@@ -52,30 +52,27 @@ ComplexValue::getLowestFraction(const fp x,
   }
   std::pair<std::uint64_t, std::uint64_t> upperBound{1U, 0U};
 
-  while ((lowerBound.second <= maxDenominator) &&
-         (upperBound.second <= maxDenominator)) {
-    auto const num = lowerBound.first + upperBound.first;
-    auto const den = lowerBound.second + upperBound.second;
-    auto const median = static_cast<fp>(num) / static_cast<fp>(den);
-    if (std::abs(x - median) <= ComplexNumbers::tolerance()) {
-      if (den <= maxDenominator) {
-        return std::pair{num, den};
-      }
-      if (upperBound.second > lowerBound.second) {
-        return upperBound;
-      }
-      return lowerBound;
+  // Every fraction between the bounds needs at least the sum of their
+  // denominators.
+  while (lowerBound.second <= maxDenominator - upperBound.second) {
+    const auto num = lowerBound.first + upperBound.first;
+    const auto den = lowerBound.second + upperBound.second;
+    const auto mediant = static_cast<fp>(num) / static_cast<fp>(den);
+    if (std::abs(x - mediant) <= ComplexNumbers::tolerance()) {
+      return {num, den};
     }
-    if (x > median) {
+    if (x > mediant) {
       lowerBound = {num, den};
     } else {
       upperBound = {num, den};
     }
   }
-  if (lowerBound.second > maxDenominator) {
-    return upperBound;
-  }
-  return lowerBound;
+  const auto rank = [x](const auto& bound) {
+    const auto [n, d] = bound;
+    const auto error = std::abs(x - (static_cast<fp>(n) / static_cast<fp>(d)));
+    return std::pair{error, d};
+  };
+  return rank(upperBound) < rank(lowerBound) ? upperBound : lowerBound;
 }
 
 namespace {

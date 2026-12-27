@@ -255,6 +255,9 @@ TEST(DDComplexTest, LowestFractions) {
   EXPECT_THAT(ComplexValue::getLowestFraction(0.0), ::testing::Pair(0, 1));
   EXPECT_THAT(ComplexValue::getLowestFraction(0.2), ::testing::Pair(1, 5));
   EXPECT_THAT(ComplexValue::getLowestFraction(0.25), ::testing::Pair(1, 4));
+  EXPECT_THAT(ComplexValue::getLowestFraction(0.3, 2), ::testing::Pair(1, 2));
+  EXPECT_THAT(ComplexValue::getLowestFraction(SQRT2_2, 10),
+              ::testing::Pair(7, 10));
   EXPECT_THAT(ComplexValue::getLowestFraction(0.5), ::testing::Pair(1, 2));
   EXPECT_THAT(ComplexValue::getLowestFraction(0.75), ::testing::Pair(3, 4));
   EXPECT_THAT(ComplexValue::getLowestFraction(1.5), ::testing::Pair(3, 2));
