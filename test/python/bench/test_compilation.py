@@ -21,7 +21,7 @@ from qiskit.quantum_info import Operator, Pauli
 from qiskit.transpiler import Target
 from qiskit_support import supports_qiskit_translation
 
-from mqt.core.bench import CostMetric
+from mqt.core.bench import CostMetric, block_encoding
 from mqt.core.bench.hopping import Hopping, Method
 from mqt.core.bench.max_cut import MaxCut
 from mqt.core.bench.routing import Routing
@@ -29,6 +29,21 @@ from mqt.core.mlir import CompilerTarget, OutputFormat, compile_program
 
 if not supports_qiskit_translation():
     pytest.skip("Qiskit version has no compiler translation adapter", allow_module_level=True)
+
+
+def test_block_encoding() -> None:
+    """Check the LCU block since swapping its weights preserves the output probabilities."""
+    program = block_encoding.BlockEncoding(block_encoding.Options(data_qubits=3)).generate().to_qco()
+    program.run_pass_pipeline("func.func(quantum-loop-unroll)")
+    circuit = program.to_qiskit()
+    first = next(i for i, op in enumerate(circuit.data) if op.name == "measure")
+    assert circuit.data[first].qubits == (circuit.qubits[0],)
+    del circuit.data[first:]
+
+    # Fix the ancilla (the least significant bit) to zero on input and output.
+    block = Operator(circuit).data[::2, ::2]
+    expected = (3 * np.eye(8) + Pauli("XXX").to_matrix()) / 4
+    np.testing.assert_allclose(block, expected, atol=1e-12, rtol=0)
 
 
 @pytest.mark.parametrize("method", [Method.GROUPED, Method.SEPARATE, None])
