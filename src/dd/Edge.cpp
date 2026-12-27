@@ -16,13 +16,13 @@
 #include "dd/DDDefinitions.hpp"
 #include "dd/Node.hpp"
 
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/raw_ostream.h"
 
-#include <array>
 #include <bit>
 #include <cassert>
 #include <cmath>
@@ -33,7 +33,6 @@
 #include <string>
 #include <string_view>
 #include <system_error>
-#include <utility>
 
 using llvm::createStringError;
 using llvm::Error;
@@ -45,62 +44,91 @@ namespace {
 constexpr auto MAX_DENSE_QUBITS =
     static_cast<size_t>(std::bit_width(CVec{}.max_size()) - 1);
 
-void traverseVectorImpl(const vEdge& edge, const std::complex<fp>& amp,
-                        const size_t i, auto f, const fp threshold) {
-  const auto c = amp * static_cast<std::complex<fp>>(edge.w);
-
-  if (threshold > 0. && std::abs(c) < threshold) {
-    return;
-  }
-
-  if (edge.isTerminal()) {
-    f(i, c);
-    return;
-  }
-
-  if (const auto& e = edge.p->e[0]; !e.w.exactlyZero()) {
-    traverseVectorImpl(e, c, i, f, threshold);
-  }
-  if (const auto& e = edge.p->e[1]; !e.w.exactlyZero()) {
-    traverseVectorImpl(e, c, i | (size_t{1} << edge.p->v), f, threshold);
+void forEachChild(const auto& node, const std::complex<fp> amp,
+                  const fp threshold, auto visit) {
+  for (const auto& [k, child] : llvm::enumerate(node.e)) {
+    if (child.w.exactlyZero()) {
+      continue;
+    }
+    const auto value = amp * static_cast<std::complex<fp>>(child.w);
+    if (threshold > 0. && std::abs(value) < threshold) {
+      continue;
+    }
+    visit(k, child, value);
   }
 }
 
-void traverseMatrixImpl(const mEdge& edge, const std::complex<fp>& amp,
-                        const size_t i, const size_t j, auto f,
-                        const size_t level, const fp threshold) {
-  const auto c = amp * static_cast<std::complex<fp>>(edge.w);
+void traverseVectorChildren(const vNode& node, const std::complex<fp> amp,
+                            const size_t i, auto f, const fp threshold) {
+  forEachChild(node, amp, threshold,
+               [&](const size_t bit, const vEdge& child, const auto value) {
+                 const auto index = i | (bit << node.v);
+                 if (child.isTerminal()) {
+                   f(index, value);
+                 } else {
+                   traverseVectorChildren(*child.p, value, index, f, threshold);
+                 }
+               });
+}
 
-  if (c == 0. || (threshold > 0. && std::abs(c) < threshold)) {
+void traverseVectorImpl(const vEdge& edge, auto f, const fp threshold) {
+  const auto amp = static_cast<std::complex<fp>>(edge.w);
+  if (threshold > 0. && std::abs(amp) < threshold) {
     return;
   }
+  if (edge.isTerminal()) {
+    f(0, amp);
+  } else {
+    traverseVectorChildren(*edge.p, amp, 0, f, threshold);
+  }
+}
 
+void traverseMatrixChildren(const mNode* node, const std::complex<fp> amp,
+                            const size_t i, const size_t j, auto f,
+                            const size_t level, const fp threshold) {
   // A terminal represents a scaled identity on all remaining levels.
   // At the index-width limit, split once before computing the dimension.
-  if (edge.isTerminal() && level < std::numeric_limits<size_t>::digits) {
+  if (mNode::isTerminal(node) && level < std::numeric_limits<size_t>::digits) {
     const auto dim = size_t{1} << level;
     for (size_t k = 0; k < dim; ++k) {
-      f(i | k, j | k, c);
+      f(i | k, j | k, amp);
     }
     return;
   }
 
   const auto nextLevel = static_cast<Qubit>(level - 1U);
-  const size_t x = i | (1ULL << nextLevel);
-  const size_t y = j | (1ULL << nextLevel);
-  if (edge.isTerminal() || edge.p->v < nextLevel) {
-    traverseMatrixImpl(edge, amp, i, j, f, nextLevel, threshold);
-    traverseMatrixImpl(edge, amp, x, y, f, nextLevel, threshold);
+  if (mNode::isTerminal(node) || node->v < nextLevel) {
+    const auto stride = size_t{1} << nextLevel;
+    traverseMatrixChildren(node, amp, i, j, f, nextLevel, threshold);
+    traverseMatrixChildren(node, amp, i | stride, j | stride, f, nextLevel,
+                           threshold);
     return;
   }
 
-  const auto coords = {std::pair{i, j}, {i, y}, {x, j}, {x, y}};
-  size_t k = 0U;
-  for (const auto& [a, b] : coords) {
-    if (auto const& e = edge.p->e[k++]; !e.w.exactlyZero()) {
-      traverseMatrixImpl(e, c, a, b, f, nextLevel, threshold);
-    }
+  forEachChild(*node, amp, threshold,
+               [&](const size_t k, const mEdge& child, const auto value) {
+                 // A product of nonzero weights can still underflow.
+                 if (value == 0.) {
+                   return;
+                 }
+                 const auto row = i | ((k / RADIX) << nextLevel);
+                 const auto col = j | ((k % RADIX) << nextLevel);
+                 if (nextLevel == 0U) {
+                   f(row, col, value);
+                 } else {
+                   traverseMatrixChildren(child.p, value, row, col, f,
+                                          nextLevel, threshold);
+                 }
+               });
+}
+
+void traverseMatrixImpl(const mEdge& edge, auto f, const size_t level,
+                        const fp threshold) {
+  const auto amp = static_cast<std::complex<fp>>(edge.w);
+  if (amp == 0. || (threshold > 0. && std::abs(amp) < threshold)) {
+    return;
   }
+  traverseMatrixChildren(edge.p, amp, 0, 0, f, level, threshold);
 }
 
 /// Multiply the weights along one path from the root down to the terminal.
@@ -228,7 +256,7 @@ Expected<CVec> getVector(const vEdge& edge, const fp threshold) {
 
   CVec vec(size_t{1} << edge.minWidth());
   traverseVectorImpl(
-      edge, 1., 0,
+      edge,
       [&vec](const size_t i, const std::complex<fp>& c) { vec.at(i) = c; },
       threshold);
   return vec;
@@ -240,7 +268,7 @@ Error traverseVector(const vEdge& edge, AmplitudeFunc f, const fp threshold) {
         std::make_error_code(std::errc::result_out_of_range),
         "Vector basis indices do not fit in size_t.");
   }
-  traverseVectorImpl(edge, 1., 0, f, threshold);
+  traverseVectorImpl(edge, f, threshold);
   return Error::success();
 }
 
@@ -298,7 +326,7 @@ Expected<CVec> getMatrixEntries(const mEdge& edge, const size_t numQubits,
   const size_t dim = size_t{1} << numQubits;
   CVec mat(dim * dim);
   traverseMatrixImpl(
-      edge, 1., 0, 0,
+      edge,
       [&mat, dim](size_t i, size_t j, const std::complex<fp>& c) {
         mat[(i * dim) + j] = c;
       },
@@ -316,7 +344,7 @@ Error traverseMatrix(const mEdge& edge, const size_t numQubits,
   if (auto error = edge.checkWidth(numQubits)) {
     return error;
   }
-  traverseMatrixImpl(edge, 1., 0, 0, f, numQubits, threshold);
+  traverseMatrixImpl(edge, f, numQubits, threshold);
   return Error::success();
 }
 

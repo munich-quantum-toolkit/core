@@ -360,6 +360,19 @@ TEST(MatrixFunctionality, TraversalKeepsEntriesAtThreshold) {
   }
 }
 
+TEST(MatrixFunctionality, TraversalOmitsUnderflowedProducts) {
+  auto dd = value(Package::create(1, {.exactMatrixWeights = true}));
+  constexpr fp tiny = 1e-200;
+  auto matrix = value(dd->makeDDFromMatrix(CVec{1., tiny, 0., 0.}));
+  matrix.w = dd->cn.lookupRoot({tiny, 0.});
+  size_t visited = 0;
+  value(dd::traverseMatrix(matrix, 1, [&](size_t, size_t, const auto& entry) {
+    EXPECT_EQ(entry, tiny);
+    ++visited;
+  }));
+  EXPECT_EQ(visited, 1U);
+}
+
 TEST(MatrixFunctionality, TraversalUsesOneCallbackAcrossIdentityLevels) {
   auto dd = value(Package::create(4));
   size_t visited = 0;
