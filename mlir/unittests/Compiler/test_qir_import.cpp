@@ -49,16 +49,9 @@ static std::string
 roundTrip(std::string_view source,
           mlir::PayloadEncoding encoding = mlir::PayloadEncoding::Text,
           mlir::QIRProfile profile = mlir::QIRProfile::Base) {
-  auto qc = mlir::QCProgram::fromQIRString(source);
-  if (!qc) {
-    ADD_FAILURE() << llvm::toString(qc.takeError());
-    return {};
-  }
-  auto qir = std::move(*qc).intoQIR(profile);
-  EXPECT_TRUE(mlir::succeeded(qir));
-  auto llvmIR = std::move(*qir).intoLLVMIR(encoding);
-  EXPECT_TRUE(mlir::succeeded(llvmIR));
-  return std::move(*llvmIR);
+  auto qc = value(mlir::QCProgram::fromQIRString(source));
+  auto qir = value(std::move(qc).intoQIR(profile));
+  return value(std::move(qir).intoLLVMIR(encoding));
 }
 
 /// Replace every occurrence of @p from in @p text.

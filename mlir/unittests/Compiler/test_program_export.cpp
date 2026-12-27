@@ -91,7 +91,7 @@ bit[2] c = measure q;
   auto input = llvm::MemoryBuffer::getFile(path.string());
   ASSERT_TRUE(input);
   EXPECT_EQ((*input)->getBuffer(), direct->source);
-  EXPECT_TRUE(static_cast<bool>(QCProgram::fromOpenQASMFile(path)));
+  EXPECT_TRUE(succeeded(QCProgram::fromOpenQASMFile(path).takeError()));
 
   auto inputQC = QCProgram::fromOpenQASMString(direct->source);
   MQT_ASSERT_SUCCESS(inputQC);
