@@ -6023,6 +6023,20 @@ def test_qiskit_opaque_gate_inside_while_loop() -> None:
     assert "scf.while" in text
 
 
+def test_qiskit_native_cu_in_loop_with_break() -> None:
+    """A native gate can first appear in a loop with a measured exit."""
+    circuit = QuantumCircuit(2, 1)
+    circuit.h(0)
+    with circuit.for_loop(range(2)):
+        circuit.cu(0.5, 0.25, 0.125, 0.0625, 0, 1)
+        circuit.measure(1, 0)
+        with circuit.if_test((circuit.clbits[0], True)):
+            circuit.break_loop()
+    source = QCProgram.from_qiskit(circuit, native=True).to_openqasm3().source
+    assert "cu(0.5, 0.25, 0.125, 0.0625) $0, $1;" in source
+    assert "break;" in source
+
+
 @pytest.mark.parametrize("width", [0, 1])
 def test_native_import_never_reads_gate_definitions(width: int) -> None:
     """Opaque gates use their signature; unsupported zero-qubit calls fail first."""
