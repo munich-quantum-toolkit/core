@@ -25,11 +25,11 @@ namespace mqt::bench {
 
 using namespace mlir;
 
-void detail::applyBlockEncoding(qc::QCProgramBuilder& builder, Value ancilla,
-                                Value data, int64_t size) {
+static void applyBlockEncoding(qc::QCProgramBuilder& builder, Value ancilla,
+                               Value data, int64_t size) {
   constexpr auto angle = std::numbers::pi / 3.;
   builder.ry(angle, ancilla);
-  applyControlledXString(builder, ancilla, data, size);
+  detail::applyControlledXString(builder, ancilla, data, size);
   builder.ry(-angle, ancilla);
 }
 
@@ -42,7 +42,7 @@ SmallVector<Value> blockEncoding(qc::QCProgramBuilder& builder,
   auto result = builder.allocClassicalBitRegister(
       static_cast<int64_t>(benchmark.output().width), benchmark.output().name);
 
-  detail::applyBlockEncoding(builder, ancilla, data, size);
+  applyBlockEncoding(builder, ancilla, data, size);
 
   auto failure = builder.measure(ancilla, result, 1);
   builder.scfIf(failure, [&] { builder.z(first); });

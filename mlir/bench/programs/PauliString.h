@@ -40,8 +40,4 @@ inline void measureXParity(mlir::qc::QCProgramBuilder& builder,
   builder.measure(first, result, 0);
 }
 
-/// Apply the unitary encoding of \f$(3I + X^{\otimes n}) / 4\f$.
-void applyBlockEncoding(mlir::qc::QCProgramBuilder& builder,
-                        mlir::Value ancilla, mlir::Value data, int64_t size);
-
 } // namespace mqt::bench::detail
