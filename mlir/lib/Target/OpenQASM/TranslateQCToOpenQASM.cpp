@@ -122,6 +122,9 @@ namespace mlir::qc {
 
 namespace {
 
+using openqasm::frontend::hasSpecialUPhase;
+using openqasm::frontend::lookupNativeGate;
+
 enum class ResourceKind : uint8_t {
   Qubit,
   Bit,
@@ -1221,22 +1224,28 @@ private:
     return parameters == gate.parameterCount && qubits == gate.qubitCount();
   }
 
-  // These spellings have phase conventions that differ from QC.
-  [[nodiscard]] static bool hasSpecialUPhase(StringRef name) {
-    return name == "U" || name == "u2" || name == "u3";
+  [[nodiscard]] const openqasm::frontend::GateCatalogEntry*
+  nativeGate(StringRef name) const {
+    return version2_ ? includedGate(name) : lookupNativeGate(name);
   }
 
   [[nodiscard]] bool hasCompatibleNativeMeaning(
-      const CompilerTarget::OperationCapability& operation) const {
-    const auto* declared = includedGate(operation.name());
+      const CompilerTarget::OperationCapability& operation,
+      size_t controls = 0) const {
+    const auto* declared = nativeGate(operation.name());
     if (declared == nullptr) {
       return true;
     }
-    const auto* canonical =
-        openqasm::frontend::lookupGate(operation.canonicalName());
-    return canonical != nullptr && declared->gate == canonical->gate &&
-           declared->controlCount == canonical->controlCount &&
-           declared->inverse == canonical->inverse;
+    const auto* canonical = lookupNativeGate(operation.canonicalName());
+    if (canonical == nullptr || declared->gate != canonical->gate ||
+        declared->inverse != canonical->inverse) {
+      return false;
+    }
+    if (declared->variadicControls && controls != 0) {
+      return declared->ancillaCount(controls + declared->targetCount) == 0;
+    }
+    return declared->variadicControls == canonical->variadicControls &&
+           declared->controlCount == canonical->controlCount;
   }
 
   [[nodiscard]] LogicalResult recordOpaqueGate(StringRef name,
@@ -4140,7 +4149,7 @@ private:
         }
       }
       return !hasSpecialUPhase(operation.name()) &&
-             hasCompatibleNativeMeaning(operation) &&
+             hasCompatibleNativeMeaning(operation, controlCount) &&
              (isValidIdentifier(operation.name()) ||
               (symbol == "gphase" && operation.name() == "gphase"));
     };
@@ -4160,7 +4169,11 @@ private:
     }
     call.symbol = capability->name().str();
     if (genericControls) {
-      call.modifiers = (Twine("ctrl(") + Twine(controlCount) + ") @ ").str();
+      // A variadic name such as mcx already consumes the controls.
+      const auto* gate = nativeGate(call.symbol);
+      if (gate == nullptr || !gate->variadicControls) {
+        call.modifiers = (Twine("ctrl(") + Twine(controlCount) + ") @ ").str();
+      }
     }
     if (promoteU2) {
       call.parameters.emplace_back("pi / 2");

@@ -769,6 +769,16 @@ operation; the definition body is deliberately ignored. A same-name definition
 with a mismatched signature is rejected. Strict mode always analyzes the custom
 definition normally.
 
+Native OpenQASM 3 output keeps the gate names reported by the target. For
+example, DDSIM uses `i` for `id` and `cs` for `ctrl @ s`. Other targets can use
+`v` for `sx` or `phaseshift` for `p`. The exporter skips a name that would
+change the operation, such as a CX calibration named `cs`. A name such as `mcx`
+already includes its controls.
+
+The default compatibility mode recognizes these additional target names when the
+source leaves them undefined. A custom gate named `cs` still uses its own
+definition. Strict mode requires a definition for these names.
+
 The compatibility spelling `u(theta, phi, lambda)` has the exact QC and Qiskit
 U-gate matrix. OpenQASM 3's `stdgates.inc` defines the four-parameter
 `cu(theta, phi, lambda, gamma)` with the same relative phase as Qiskit's

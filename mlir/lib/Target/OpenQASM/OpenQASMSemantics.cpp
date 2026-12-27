@@ -1112,6 +1112,24 @@ private:
     return gatePolicy == GatePolicy::MQTCompatibility || isGateDeclared(gate);
   }
 
+  [[nodiscard]] const GateCatalogEntry*
+  lookupGateForCall(StringRef name) const {
+    return !program.openQASM2 && gatePolicy == GatePolicy::MQTCompatibility
+               ? lookupNativeGate(name)
+               : lookupGate(name);
+  }
+
+  // Without qubits, a native gate such as global_phase looks like a subroutine.
+  [[nodiscard]] bool isZeroQubitGate(StringRef name) const {
+    if (name == activeSubroutine_ || subroutines_.contains(name) ||
+        lookup(name) != nullptr ||
+        (!activeSubroutine_.empty() && qubitRegisters_.empty())) {
+      return false;
+    }
+    const auto* gate = lookupGateForCall(name);
+    return gate != nullptr && gate->qubitCount() == 0;
+  }
+
   [[nodiscard]] LogicalResult analyzeVersion() {
     if (!syntax.version) {
       return success();
@@ -3379,6 +3397,18 @@ private:
     return std::visit(
         [&](const auto& data) -> LogicalResult {
           using T = std::decay_t<decltype(data)>;
+          if constexpr (std::is_same_v<T, SyntaxSubroutineCallStatement>) {
+            const auto& call = syntax.expressions[data.call];
+            if (isZeroQubitGate(call.identifier)) {
+              return analyzeGateApplication(
+                  {
+                      .location = call.location,
+                      .identifier = call.identifier,
+                      .parameters = call.operands,
+                  },
+                  destination);
+            }
+          }
           if constexpr (!std::is_same_v<T, SyntaxGateCall> &&
                         !std::is_same_v<T, SyntaxFor> &&
                         !std::is_same_v<T, SyntaxWhile>) {
@@ -4770,7 +4800,9 @@ private:
     for (const auto& expression :
          ArrayRef(syntax.expressions)
              .slice(declaration.firstExpression, declaration.expressionCount)) {
-      if (expression.kind == Expr::Kind::Call &&
+      if ((expression.kind == Expr::Kind::Call ||
+           (expression.kind == Expr::Kind::StandaloneCall &&
+            !isZeroQubitGate(expression.identifier))) &&
           failed(resolveSubroutine(expression))) {
         return failure();
       }
@@ -5989,7 +6021,7 @@ private:
                       ? "subroutine arguments must be enclosed in parentheses"
                       : "gate modifiers cannot be applied to subroutines");
     }
-    const GateCatalogEntry* standard = lookupGate(callee);
+    const auto* standard = lookupGateForCall(callee);
     auto custom = customGates.find(callee);
     uint64_t compatibilityControls = 0;
     if (standard == nullptr && custom == customGates.end() &&
@@ -6130,17 +6162,12 @@ private:
 
     size_t emittedOperandCount = call.operands.size();
     if (variadic) {
-      size_t activeBaseOperands = baseOperandCount;
-      if (standard->name == "mcx_vchain") {
-        if (baseOperandCount < 5) {
-          return fail(call.location,
-                      "mcx_vchain requires controls, a target, and ancillas");
-        }
-        const auto ancillas = ((baseOperandCount + 1) / 2) - 2;
-        activeBaseOperands -= ancillas;
-      } else if (standard->name == "mcx_recursive" && baseOperandCount > 5) {
-        --activeBaseOperands;
+      const auto ancillas = standard->ancillaCount(baseOperandCount);
+      if (!ancillas) {
+        return fail(call.location,
+                    "mcx_vchain requires controls, a target, and ancillas");
       }
+      const auto activeBaseOperands = baseOperandCount - *ancillas;
       const auto intrinsicControls = activeBaseOperands - standard->targetCount;
       modifiers.push_back({
           .kind = ModifierKind::Ctrl,

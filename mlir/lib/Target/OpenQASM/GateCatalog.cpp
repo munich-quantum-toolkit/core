@@ -15,11 +15,13 @@
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringRef.h"
 
 #include <array>
 #include <cassert>
 #include <cstddef>
+#include <optional>
 
 namespace mlir::openqasm::frontend {
 
@@ -45,6 +47,16 @@ GateCatalogEntry::GateCatalogEntry(const llvm::StringRef name,
       targetCount(qc::getStandardGateDescriptor(gate).targetCount),
       availability(availability), variadicControls(variadicControls),
       inverse(inverse) {}
+
+std::optional<size_t> GateCatalogEntry::ancillaCount(size_t operands) const {
+  if (name == "mcx_vchain") {
+    if (operands < 5) {
+      return std::nullopt;
+    }
+    return ((operands + 1) / 2) - 2;
+  }
+  return name == "mcx_recursive" && operands > 5 ? 1 : 0;
+}
 
 namespace {
 
@@ -142,6 +154,44 @@ const GateCatalogEntry* lookupGate(const llvm::StringRef name) {
     return result;
   }();
   return INDEX.lookup(name);
+}
+
+const GateCatalogEntry* lookupNativeGate(llvm::StringRef name) {
+  if (const auto* gate = lookupGate(name)) {
+    return gate;
+  }
+  // Target spellings do not reserve names or replace user gate definitions.
+  static const auto INDEX = [] {
+    llvm::StringMap<GateCatalogEntry> gates;
+    for (const auto& entry : CATALOG) {
+      if (entry.variadicControls || nativeGateAlias(entry.name)) {
+        gates.insert_or_assign(entry.name, entry);
+        gates.try_emplace(canonicalOperationName(entry.name), entry);
+        continue;
+      }
+      const auto& op = qc::getStandardGateDescriptor(entry.gate);
+      if (op.operationName.empty() || entry.name != op.operationSymbol) {
+        continue;
+      }
+      for (size_t controls = 0;; ++controls) {
+        const auto spelling =
+            controls == 0 ? entry.name.str()
+                          : qc::controlledGateName(entry.name, controls);
+        if (spelling.empty()) {
+          break;
+        }
+        gates.try_emplace(spelling, entry.name, entry.gate, controls,
+                          Availability::Native);
+      }
+    }
+    return gates;
+  }();
+  // An MCX variant can have its own ancilla convention.
+  auto it = INDEX.find(name.lower());
+  if (it == INDEX.end()) {
+    it = INDEX.find(canonicalOperationName(name));
+  }
+  return it == INDEX.end() ? nullptr : &it->second;
 }
 
 llvm::StringRef canonicalGateName(const qc::StandardGate gate) {

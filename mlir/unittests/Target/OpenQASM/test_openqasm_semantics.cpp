@@ -78,6 +78,7 @@ TEST(OpenQASMFrontendTest, RejectsInvalidScalarSubroutines) {
            "def f() { return; int x = 1; }",
            "def f() { for int i in [0:1] { break; return; } }",
            "def f() { for int i in [0:1] { break; gphase(pi); } }",
+           "def f() { global_phase(pi); }",
            "return;",
        }) {
     SCOPED_TRACE(source);
@@ -98,6 +99,9 @@ TEST(OpenQASMFrontendTest, RejectsInvalidQuantumSubroutines) {
            Case{"def f(qubit q, int i) {}", "only qubit parameters"},
            Case{"def f(qubit q) { qubit local; }", "global scope"},
            Case{"def f(qubit q) { f(q); }", "recursive"},
+           Case{"def f(qubit q) { for int i in [0:1] { break; "
+                "float a = global_phase(pi); } }",
+                "unknown subroutine"},
            Case{"def f(qubit[2] q) { for int i in [0:1] { break; f(q); } }",
                 "recursive"},
            Case{"def f(qubit q) { while (true) { continue; if (true) { g(q); } "
@@ -1297,6 +1301,18 @@ x q;
     EXPECT_EQ(analyzed.program->gates.front().name, "x");
     EXPECT_FALSE(analyzed.program->gates.front().body.empty());
   }
+}
+
+TEST(OpenQASMFrontendTest, ResolvesNativeNamesOnlyForUndeclaredCalls) {
+  using namespace openqasm::frontend;
+  constexpr auto strict = GatePolicy::Strict;
+  EXPECT_FALSE(analyzeOpenQASM("OPENQASM 3; cs $0, $1;", strict));
+  EXPECT_FALSE(analyzeOpenQASM("OPENQASM 3; global_phase(pi);", strict));
+  EXPECT_TRUE(analyzeOpenQASM("OPENQASM 3; gate cs a { x a; } cs $0; "
+                              "def global_phase() {} global_phase();"));
+  EXPECT_TRUE(analyzeOpenQASM("OPENQASM 3; def f(qubit q) { "
+                              "for int i in [0:1] { global_phase(pi); break; } "
+                              "} f($0);"));
 }
 
 TEST(OpenQASMFrontendTest, RequiresGateDefinitionScopes) {

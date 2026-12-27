@@ -17,6 +17,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 
 namespace mlir::openqasm::frontend {
 
@@ -26,6 +27,7 @@ enum class GateAvailability : uint8_t {
   QELib1,
   StandardLibraryAndQELib1,
   Compatibility,
+  Native,
 };
 
 struct GateCatalogEntry {
@@ -44,11 +46,22 @@ struct GateCatalogEntry {
   bool inverse;
 
   [[nodiscard]] size_t qubitCount() const { return controlCount + targetCount; }
+
+  /// Return the trailing ancilla count, or no value for an invalid width.
+  [[nodiscard]] std::optional<size_t> ancillaCount(size_t operands) const;
 };
 
 [[nodiscard]] llvm::ArrayRef<GateCatalogEntry> getGateCatalog();
 
 [[nodiscard]] const GateCatalogEntry* lookupGate(llvm::StringRef name);
+
+/// Resolve a gate call using the additional spellings of compiler targets.
+[[nodiscard]] const GateCatalogEntry* lookupNativeGate(llvm::StringRef name);
+
+/// Return whether the OpenQASM spelling has a different phase from QC.
+[[nodiscard]] inline bool hasSpecialUPhase(llvm::StringRef name) {
+  return name == "U" || name == "u2" || name == "u3";
+}
 
 [[nodiscard]] llvm::StringRef canonicalGateName(qc::StandardGate gate);
 
