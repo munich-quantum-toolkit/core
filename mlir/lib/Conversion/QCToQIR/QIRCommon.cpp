@@ -535,22 +535,14 @@ struct ConvertQCStaticOp final : StatefulOpConversionPattern<StaticOp> {
   matchAndRewrite(StaticOp op, OpAdaptor /*adaptor*/,
                   ConversionPatternRewriter& rewriter) const override {
     const auto index = static_cast<int64_t>(op.getIndex());
-    auto& state = getState();
-
-    const OpBuilder::InsertionGuard guard(rewriter);
-
-    rewriter.setInsertionPoint(state.entryBlock->getTerminator());
-
-    Value qubit;
-    if (const auto it = state.staticQubits.find(index);
-        it != state.staticQubits.end()) {
-      qubit = it->second;
-    } else {
+    auto* entry = &op->getParentRegion()->front();
+    auto& qubit = getState().staticQubits[{entry, index}];
+    if (!qubit) {
+      const OpBuilder::InsertionGuard guard(rewriter);
+      rewriter.setInsertionPointToStart(entry);
       qubit = createPointerFromIndex(rewriter, op.getLoc(), index);
-      state.staticQubits.try_emplace(index, qubit);
     }
     rewriter.replaceOp(op, qubit);
-
     return success();
   }
 };

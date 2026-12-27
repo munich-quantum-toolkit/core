@@ -76,8 +76,8 @@ struct LoweringState {
   /// CBit accesses whose register is backed by a result array.
   DenseSet<Operation*> returnedCBitAccesses;
 
-  /// Pointers for explicit qc.static IDs, which cannot mix with allocations.
-  DenseMap<int64_t, Value> staticQubits;
+  /// One pointer per region entry block and explicit qc.static ID.
+  DenseMap<std::pair<Block*, int64_t>, Value> staticQubits;
 
   /// Next ID for a scalar allocation or a register element.
   int64_t nextQubit = 0;

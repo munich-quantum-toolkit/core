@@ -1886,6 +1886,28 @@ TEST_F(CompilerPipelineTest, QIRCountsPackedStaticQubits) {
   }
 }
 
+TEST_F(CompilerPipelineTest, AdaptiveQIRResolvesStaticQubitsInHelpers) {
+  auto qc = value(QCProgram::fromMLIRString(R"mlir(module {
+    func.func private @flip() {
+      %a = qc.static 0 : !qc.qubit
+      %b = qc.static 3 : !qc.qubit
+      qc.x %a : !qc.qubit
+      qc.x %b : !qc.qubit
+      return
+    }
+    func.func @main() attributes {mqt.entry_point} {
+      %q = qc.static 0 : !qc.qubit
+      qc.h %q : !qc.qubit
+      func.call @flip() : () -> ()
+      return
+    }
+  })mlir"));
+  auto qir = value(std::move(qc).intoQIR(QIRProfile::Adaptive));
+  ASSERT_TRUE(succeeded(verify(qir.module())));
+  const auto ir = value(std::move(qir).intoLLVMIR());
+  EXPECT_TRUE(StringRef(ir).contains("\"required_num_qubits\"=\"4\""));
+}
+
 TEST_F(CompilerPipelineTest, QIRPreservesSparseStaticQubitIdsAndCapacity) {
   auto qc = QCProgram::fromMLIRString(R"mlir(module {
     func.func @main() attributes {mqt.entry_point} {
