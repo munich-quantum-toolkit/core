@@ -19,16 +19,21 @@
 
 #include "gtest/gtest.h"
 
+#include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/LogicalResult.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/SMLoc.h"
 #include "llvm/Support/SourceMgr.h"
+#include "llvm/Support/raw_ostream.h"
 
+#include <cstddef>
 #include <initializer_list>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -36,11 +41,22 @@
 namespace mqt::test::compiler {
 
 /// Execute deterministic QIR and return the output row of every shot.
-static std::vector<std::string> sampleQIR(const std::string& llvmIR) {
+static std::vector<std::string>
+sampleQIR(const std::string& llvmIR, llvm::StringRef expectedInteger = {}) {
+  std::string records;
+  llvm::raw_string_ostream output(records);
   auto session = value(::qir::JitSession::create(
-      llvmIR, "qir", ::qir::Execution::Sampling, 42, nullptr));
+      llvmIR, "qir", ::qir::Execution::Sampling, 42, &output));
   std::vector<std::string> rows;
   EXPECT_EQ(value(session->sample(4, rows)), 0);
+  size_t integers = 0;
+  for (auto line : llvm::split(records, '\n')) {
+    if (line.consume_front("OUTPUT\tINT\t")) {
+      EXPECT_EQ(line.split('\t').first, expectedInteger);
+      ++integers;
+    }
+  }
+  EXPECT_EQ(integers, expectedInteger.empty() ? 0U : rows.size());
   return rows;
 }
 
@@ -344,8 +360,8 @@ c = measure q;
 TEST(QIRImport, RoundTripsFeedbackLoopsAndClassicalValues) {
   // The loop flips qubit 0 three times and counts two ones; the rotations
   // by pi / 4 times the running count add up to pi.
-  for (const auto& [source, row] : {
-           std::pair<std::string_view, std::string>{
+  for (const auto& [source, row, expectedInteger] : {
+           std::tuple<std::string_view, std::string, llvm::StringRef>{
                R"qasm(OPENQASM 3.0;
 include "stdgates.inc";
 qubit[2] q;
@@ -362,6 +378,7 @@ for int i in [0:2] {
 c[1] = measure q[1];
 )qasm",
                "11",
+               "2",
            },
            {
                R"qasm(OPENQASM 3.0;
@@ -372,6 +389,7 @@ x q;
 out[0] = measure q;
 )qasm",
                "100",
+               "",
            },
            {
                R"qasm(OPENQASM 3.0;
@@ -385,6 +403,7 @@ while (result) {
 }
 )qasm",
                "0",
+               "",
            },
        }) {
     auto qc = mlir::QCProgram::fromOpenQASMString(source);
@@ -396,11 +415,8 @@ while (result) {
     const auto exported = roundTrip(*assembly, mlir::PayloadEncoding::Text,
                                     mlir::QIRProfile::Adaptive);
     const std::vector<std::string> expected(4, row);
-    EXPECT_EQ(sampleQIR(*assembly), expected);
-    EXPECT_EQ(sampleQIR(exported), expected);
-    // The integer output of the first program stays an entry result.
-    EXPECT_EQ(exported.find("int_record_output") != std::string::npos,
-              assembly->find("int_record_output") != std::string::npos);
+    EXPECT_EQ(sampleQIR(*assembly, expectedInteger), expected);
+    EXPECT_EQ(sampleQIR(exported, expectedInteger), expected);
   }
 }
 
@@ -465,8 +481,7 @@ TEST(QIRImport, ImportsSwitchesPhisAndScalarOutputs) {
   const auto exported = roundTrip(QIR_FEEDBACK, mlir::PayloadEncoding::Text,
                                   mlir::QIRProfile::Adaptive);
   // The row holds both Results and the Boolean output.
-  EXPECT_EQ(sampleQIR(exported), std::vector<std::string>(4, "111"));
-  EXPECT_NE(exported.find("int_record_output"), std::string::npos);
+  EXPECT_EQ(sampleQIR(exported, "7"), std::vector<std::string>(4, "111"));
 }
 
 TEST(QIRImport, PreservesOutputsWhenAResultIsReused) {
