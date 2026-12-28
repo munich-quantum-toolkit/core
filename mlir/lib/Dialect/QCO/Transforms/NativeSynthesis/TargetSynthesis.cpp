@@ -31,6 +31,7 @@
 #include "mqt/Dialect/QCO/Transforms/NativeSynthesis/NativeCost.h"
 #include "mqt/Dialect/QCO/Transforms/NativeSynthesis/SingleQubitFusion.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
+#include "mqt/Dialect/QCO/Utils/Layout.h"
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 #include "mqt/Support/Pauli.h"
@@ -71,6 +72,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/Sequence.h"
+#include "llvm/ADT/SmallBitVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
@@ -85,6 +87,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <numbers>
@@ -2794,6 +2797,258 @@ protected:
 };
 
 } // namespace
+
+using PlacementCosts = DenseMap<size_t, double>;
+
+/// A missing tuple is illegal. A completely uncalibrated operation only
+/// constrains support. Normalize to the best tuple for a tighter lower bound.
+static PlacementCosts
+placementCosts(const CompilerTarget::OperationCapability& cap,
+               const CompilerTarget& target) {
+  const auto fidelity = [&](const auto& tuple) {
+    return tuple.fidelity().value_or(cap.fidelity().value_or(0.));
+  };
+  double best = 0.;
+  for (const auto& tuple : cap.siteTuples()) {
+    best = std::max(best, fidelity(tuple));
+  }
+  const double offset = best == 0 ? 0 : std::log(best);
+  PlacementCosts costs;
+  costs.reserve(cap.siteTuples().size());
+  for (const auto& tuple : cap.siteTuples()) {
+    const double value = fidelity(tuple);
+    if (best == 0 || value > 0) {
+      auto sites = tuple.sites();
+      const auto a = *target.vertexForSite(sites.front());
+      const auto b = *target.vertexForSite(sites.back());
+      costs.try_emplace(a * target.numSites() + b,
+                        best == 0 ? 0 : offset - std::log(value));
+    }
+  }
+  return costs;
+}
+
+namespace {
+struct PlacementTerm {
+  size_t a;
+  size_t b;
+  const PlacementCosts* costs;
+  size_t count;
+
+  [[nodiscard]] double score(ArrayRef<size_t> mapping,
+                             const CompilerTarget& target) const {
+    const auto x = mapping[a];
+    const auto y = mapping[b];
+    constexpr double unavailable = std::numeric_limits<double>::infinity();
+    if (costs->empty()) {
+      return x == y || target.areAdjacent(x, y) ? 0. : unavailable;
+    }
+    const auto it = costs->find(x * target.numSites() + y);
+    return it == costs->end() ? unavailable
+                              : it->second * static_cast<double>(count);
+  }
+};
+
+} // namespace
+
+/// Search for a cheaper embedding without changing the routed gates.
+static SmallVector<size_t> bestPlacement(ArrayRef<PlacementTerm> terms,
+                                         const CompilerTarget& target) {
+  const size_t width = target.numSites();
+  struct Step {
+    size_t parent;
+    bool ordered = false;
+    SmallVector<const PlacementTerm*, 4> incident;
+    int next = -1;
+    double partial = 0.;
+  };
+  SmallVector<Step, 8> steps(width, Step{.parent = width, .incident = {}});
+  for (const auto& term : terms) {
+    steps[term.a].incident.push_back(&term);
+    if (term.a != term.b) {
+      steps[term.b].incident.push_back(&term);
+    }
+  }
+
+  // Traverse each component once. Only the later endpoint scores a pair.
+  auto current = Layout<size_t>::identity(width);
+  auto mapping = current.getProgramToHardware();
+  double minimum = 0.;
+  SmallVector<size_t> order;
+  for (size_t root = 0; root < width; ++root) {
+    if (steps[root].ordered || steps[root].incident.empty()) {
+      continue;
+    }
+    auto i = order.size();
+    order.push_back(root);
+    for (; i < order.size(); ++i) {
+      const auto wire = order[i];
+      auto& step = steps[wire];
+      step.ordered = true;
+      llvm::erase_if(step.incident, [&](const PlacementTerm* term) {
+        const auto other = term->a == wire ? term->b : term->a;
+        auto& next = steps[other];
+        if (next.ordered) {
+          minimum += term->score(mapping, target);
+          return false;
+        }
+        if (next.parent == width) {
+          next.parent = wire;
+          order.push_back(other);
+        }
+        return true;
+      });
+    }
+  }
+  if (!std::isfinite(minimum) || minimum == 0.) {
+    return {};
+  }
+  // Keep the incumbent when reordering the sum only changes roundoff.
+  const double tolerance = minimum * std::numeric_limits<double>::epsilon() *
+                           static_cast<double>(terms.size());
+  // Cap candidate sites, including failed extensions on disconnected graphs.
+  size_t budget = 4096;
+  // Each partial assignment is a full permutation of the sites. Swapping
+  // two free sites never disturbs an earlier assignment.
+  SmallVector<size_t> best;
+  llvm::SmallBitVector available(width, true);
+  size_t depth = 0;
+  while (budget > 0) {
+    const auto wire = order[depth];
+    auto& step = steps[wire];
+    size_t site = width;
+    if (step.parent == width) {
+      step.next = step.next < 0 ? available.find_first()
+                                : available.find_next(step.next);
+      if (step.next >= 0) {
+        site = static_cast<size_t>(step.next);
+      }
+    } else {
+      auto neighbors = target.explicitNeighbours(mapping[step.parent]);
+      if (std::cmp_less(++step.next, neighbors.size())) {
+        site = neighbors[step.next];
+      }
+    }
+    if (site == width) {
+      if (depth == 0) {
+        break;
+      }
+      step.next = -1;
+      available.set(mapping[order[--depth]]);
+      continue;
+    }
+    --budget;
+    if (!available.test(site)) {
+      continue;
+    }
+    current.swap(mapping[wire], site);
+    double score = step.partial;
+    for (const auto* term : step.incident) {
+      score += term->score(mapping, target);
+      if (score + tolerance >= minimum) {
+        break;
+      }
+    }
+    if (score + tolerance >= minimum) {
+      continue;
+    }
+    if (depth + 1 == order.size()) {
+      minimum = score;
+      best.assign(mapping.begin(), mapping.end());
+    } else {
+      available.reset(site);
+      steps[order[++depth]].partial = score;
+    }
+  }
+  return best;
+}
+
+void improveFidelity(ModuleOp moduleOp, const CompilerTarget& target) {
+  auto attr = moduleOp->getAttr(mqt::kLayoutAttr);
+  if (!attr || target.connectivityKind() !=
+                   CompilerTarget::Connectivity::Kind::Explicit) {
+    return;
+  }
+  // With overlapping capabilities, moving a gate may change its native
+  // spelling and calibration.
+  llvm::SmallDenseSet<StringRef> names;
+  bool calibrated = false;
+  for (const auto& op : target.operations()) {
+    if (!names.insert(op.canonicalName()).second) {
+      return;
+    }
+    auto fidelities = llvm::map_range(
+        op.siteTuples(), [](const auto& t) { return t.fidelity(); });
+    calibrated = calibrated || !llvm::all_equal(fidelities);
+  }
+  if (!calibrated) {
+    return;
+  }
+  auto layout =
+      mqt::QubitLayout::fromAttr(attr, [&] { return moduleOp.emitError(); });
+  if (failed(layout) || !layout->sites ||
+      ArrayRef(*layout->sites) != target.siteIds()) {
+    return;
+  }
+  using Capability = CompilerTarget::OperationCapability;
+  using Counts = llvm::MapVector<std::pair<size_t, size_t>, size_t>;
+  llvm::MapVector<const Capability*, Counts> counts;
+  const auto record = [&](Operation* op, ArrayRef<SiteId> sites) {
+    if (sites.empty() || isa<BarrierOp>(op)) {
+      return success();
+    }
+    if (sites.size() > 2 || !knownSites(sites)) {
+      return failure();
+    }
+    auto ctrl = dyn_cast<CtrlOp>(op);
+    auto gate = dyn_cast_or_null<UnitaryOpInterface>(
+        ctrl ? getSingleTargetGate(ctrl) : op);
+    const auto match = target.findOperation(
+        gate ? gate.getBaseSymbol() : op->getName().stripDialect(),
+        sites.size(), gate ? gate.getNumParams() : 0,
+        [&](size_t i) { return gate.getParameter(i); }, sites,
+        ctrl ? ctrl.getNumControls() : 0);
+    if (!match.capability || match.genericControls) {
+      return failure();
+    }
+    ++counts[match.capability][{*target.vertexForSite(sites.front()),
+                                *target.vertexForSite(sites.back())}];
+    return success();
+  };
+  if (failed(collectStaticSites(moduleOp, /*indexed=*/false, record,
+                                /*retain=*/false)) ||
+      counts.empty()) {
+    return;
+  }
+  SmallVector<PlacementCosts, 4> costs;
+  costs.reserve(counts.size());
+  SmallVector<PlacementTerm> terms;
+  for (const auto& [cap, gates] : counts) {
+    // A readout or gate repeated equally on every site has constant cost.
+    if (gates.size() == target.numSites() &&
+        cap->arity() == Capability::Arity::fixed(1) &&
+        llvm::all_equal(llvm::make_second_range(gates))) {
+      continue;
+    }
+    const auto& table = costs.emplace_back(placementCosts(*cap, target));
+    for (const auto& [pair, count] : gates) {
+      terms.push_back(
+          {.a = pair.first, .b = pair.second, .costs = &table, .count = count});
+    }
+  }
+  auto mapping = bestPlacement(terms, target);
+  if (mapping.empty() ||
+      failed(layout->place({mapping.begin(), mapping.end()}))) {
+    return;
+  }
+  layout->sites.emplace(target.siteIds().begin(), target.siteIds().end());
+  moduleOp->setAttr(mqt::kLayoutAttr, layout->toAttr(moduleOp.getContext()));
+  for (auto root : mqt::getEntryPoint(moduleOp).front().getOps<StaticOp>()) {
+    const auto old =
+        *target.vertexForSite(static_cast<SiteId>(root.getIndex()));
+    root.setIndex(static_cast<uint64_t>(target.siteForVertex(mapping[old])));
+  }
+}
 
 void populateTargetNativeSynthesisPipeline(OpPassManager& pm,
                                            bool preserveUnitary) {

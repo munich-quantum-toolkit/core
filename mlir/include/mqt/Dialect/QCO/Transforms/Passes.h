@@ -124,6 +124,9 @@ void exchangeCircuits(ModuleOp first, ModuleOp second);
 void selectNativeImprovement(ModuleOp moduleOp,
                              ArrayRef<OwningOpRef<ModuleOp>> candidates);
 
+/// Reassign a routed native circuit to better calibrated sites.
+void improveFidelity(ModuleOp moduleOp, const CompilerTarget& target);
+
 /// Replace the circuit and its layout if a verified alternative improves them.
 ///
 /// Minimize two-qubit count, two-qubit depth, wire depth and total count in
