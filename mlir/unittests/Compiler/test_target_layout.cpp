@@ -549,42 +549,55 @@ static void checkNativeCircuit(StringRef source,
 }
 
 TEST_F(CompilerPipelineTest, ReusesHelperScratchAcrossIterations) {
-  // A fresh scratch qubit flips the target three times. Reusing the dirty
-  // qubit without a reset would flip it only twice.
-  auto program = QCOProgram::fromMLIRString(R"mlir(module {
-    func.func private @flip(%target: !qco.qubit) -> !qco.qubit {
-      %zero = qco.alloc : !qco.qubit
-      %one = qco.x %zero : !qco.qubit
-      %scratch, %out = qco.ctrl(%one) targets(%t = %target) {
-        %x = qco.x %t : !qco.qubit
-        qco.yield %x : !qco.qubit
-      } : ({!qco.qubit}, {!qco.qubit})
-      qco.sink %scratch : !qco.qubit
-      return %out : !qco.qubit
+  // Eleven calls must fit on two sites. A dirty scratch would flip the
+  // target only six times if it were reused without resetting.
+  auto qc = QCProgram::fromMLIRString(R"mlir(module {
+    func.func private @flip(%target: !qc.qubit) {
+      %q = qc.alloc : !qc.qubit
+      qc.x %q : !qc.qubit
+      qc.ctrl(%q) targets(%t = %target) {
+        qc.x %t : !qc.qubit
+        qc.yield
+      } : {!qc.qubit}, {!qc.qubit}
+      qc.dealloc %q : !qc.qubit
+      return
     }
     func.func @main() -> i1 attributes {mqt.entry_point} {
       %zero = arith.constant 0 : index
       %one = arith.constant 1 : index
       %three = arith.constant 3 : index
-      %q = qco.alloc : !qco.qubit
-      %out = scf.for %i = %zero to %three step %one
-          iter_args(%t = %q) -> !qco.qubit {
-        %next = func.call @flip(%t) : (!qco.qubit) -> !qco.qubit
-        scf.yield %next : !qco.qubit
+      %q = qc.alloc : !qc.qubit
+      func.call @flip(%q) : (!qc.qubit) -> ()
+      scf.for %i = %zero to %three step %one {
+        scf.for %j = %zero to %three step %one {
+          func.call @flip(%q) : (!qc.qubit) -> ()
+        }
+        %first = arith.cmpi eq, %i, %zero : index
+        scf.if %first {
+          func.call @flip(%q) : (!qc.qubit) -> ()
+        }
       }
-      %done, %bit = qco.measure %out : !qco.qubit
-      qco.sink %done : !qco.qubit
+      %bit = qc.measure %q : !qc.qubit -> i1
+      qc.dealloc %q : !qc.qubit
       return %bit : i1
     }
   })mlir");
+  MQT_ASSERT_SUCCESS(qc);
+  auto program = std::move(*qc).intoQCO();
   MQT_ASSERT_SUCCESS(program);
   const auto target = llvm::cantFail(
       CompilerTarget::create(2, CompilerTarget::Connectivity::allToAll(),
                              CompilerTarget::NativeOperations::unrestricted()));
-  ASSERT_TRUE(succeeded(program->compileForTarget(
-      TargetEnvironment(target, makePayloadSpecification()))));
-  const auto counts =
-      qco::sample(mlir::mqt::getEntryPoint(program->module()), 1, 42);
+  const auto payload = llvm::cantFail(
+      PayloadSpecification::forProgramFormat(ProgramFormat::QIRAdaptive));
+  ASSERT_TRUE(
+      succeeded(program->compileForTarget(TargetEnvironment(target, payload))));
+  auto moduleOp = program->module();
+  auto layout = mlir::mqt::QubitLayout::fromAttr(
+      moduleOp->getAttr("mqt.layout"), [&] { return moduleOp.emitError(); });
+  ASSERT_TRUE(succeeded(layout));
+  EXPECT_EQ(layout->inputCount, 1);
+  const auto counts = qco::sample(mlir::mqt::getEntryPoint(moduleOp), 1, 42);
   ASSERT_TRUE(succeeded(counts));
   ASSERT_EQ(counts->size(), 1U);
   EXPECT_EQ(counts->begin()->first, "1");

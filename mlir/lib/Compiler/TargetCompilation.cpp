@@ -10,6 +10,7 @@
 
 #include "mqt/Compiler/TargetCompilation.h"
 
+#include "mqt/Compiler/ProgramFormat.h"
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetEnvironment.h"
 #include "mqt/Conversion/QCOToQC/QCOToQC.h"
@@ -35,7 +36,6 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
-#include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/Diagnostics.h"
@@ -59,7 +59,6 @@
 #include "mlir/Transforms/Passes.h"
 
 #include "llvm/ADT/ArrayRef.h"
-#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/EquivalenceClasses.h"
 #include "llvm/ADT/STLExtras.h"
@@ -340,9 +339,10 @@ attachRoutingTarget(ModuleOp moduleOp,
 }
 
 /// Retain source order before cleanup removes idle inputs or shrinks tensors.
-static LogicalResult prepareLayout(ModuleOp moduleOp, size_t maxQubits,
-                                   func::FuncOp entry,
-                                   ArrayRef<Operation*> roots) {
+static LogicalResult
+prepareLayout(ModuleOp moduleOp, size_t maxQubits, func::FuncOp entry,
+              ArrayRef<Operation*> roots,
+              std::optional<size_t> firstAncilla = std::nullopt) {
   const auto skip = [&] {
     moduleOp->removeAttr(mqt::kSourceQubitCountAttr);
     return success();
@@ -374,7 +374,17 @@ static LogicalResult prepareLayout(ModuleOp moduleOp, size_t maxQubits,
   }
   Builder builder(moduleOp.getContext());
   int64_t offset = 0;
-  for (auto [op, size] : llvm::zip_equal(roots, sizes)) {
+  for (auto [i, op, size] : llvm::enumerate(roots, sizes)) {
+    if (i == firstAncilla) {
+      auto layout =
+          mqt::getCircuitLayout(moduleOp, static_cast<int64_t>(count));
+      if (failed(layout)) {
+        return failure();
+      }
+      layout->inputCount = offset;
+      moduleOp->setAttr(mqt::kLayoutAttr,
+                        layout->toAttr(moduleOp.getContext()));
+    }
     SmallVector<int64_t> indices(size);
     std::iota(indices.begin(), indices.end(), offset);
     offset += static_cast<int64_t>(size);
@@ -459,52 +469,6 @@ static bool inlinePrivateGate(ModuleOp moduleOp, func::FuncOp entry,
   call->erase();
   callee.erase();
   return true;
-}
-
-/// Reuse scratch qubits across iterations of entry-block `scf.for` loops.
-///
-/// Placement needs a fixed set of wires. Move each single-qubit allocation
-/// out of the loop if the same block releases the qubit. Reset it at release
-/// so the next iteration starts in |0⟩.
-static LogicalResult reuseLoopScratch(func::FuncOp entry) {
-  DenseMap<Value, Value> origins;
-  if (failed(qco::collectWireOrigins(entry, origins))) {
-    return failure();
-  }
-  IRRewriter rewriter(entry.getContext());
-  for (auto loop : llvm::make_early_inc_range(entry.getOps<scf::ForOp>())) {
-    SmallVector<Value> inputs;
-    SmallVector<Value> outputs;
-    for (auto sink :
-         llvm::make_early_inc_range(loop.getBody()->getOps<qco::SinkOp>())) {
-      auto origin = origins.lookup_or(sink.getQubit(), sink.getQubit());
-      auto alloc = origin.getDefiningOp<qco::AllocOp>();
-      if (!alloc || alloc->getBlock() != loop.getBody()) {
-        continue;
-      }
-      rewriter.moveOpBefore(alloc, loop);
-      inputs.push_back(origin);
-      rewriter.setInsertionPoint(sink);
-      outputs.push_back(qco::ResetOp::create(
-          rewriter, sink.getLoc(), origin.getType(), sink.getQubit()));
-      rewriter.eraseOp(sink);
-    }
-    if (inputs.empty()) {
-      continue;
-    }
-    auto replacement = loop.replaceWithAdditionalYields(
-        rewriter, inputs, /*replaceInitOperandUsesInLoop=*/true,
-        [&](OpBuilder&, Location, ArrayRef<BlockArgument>) { return outputs; });
-    if (failed(replacement)) {
-      return failure();
-    }
-    auto* op = replacement->getOperation();
-    rewriter.setInsertionPointAfter(op);
-    for (auto qubit : op->getResults().take_back(inputs.size())) {
-      qco::SinkOp::create(rewriter, op->getLoc(), qubit);
-    }
-  }
-  return success();
 }
 
 namespace {
@@ -627,12 +591,18 @@ private:
         return WalkResult::interrupt();
       }
       const bool allocation = isa<qco::AllocOp, qtensor::AllocOp>(operation);
-      hasScratch |= allocation && operation->getParentOp() != entry;
-      if (!gateSet &&
-          (allocation || operation->hasAttr(mqt::kSourceQubitIndicesAttr))) {
-        roots.push_back(operation);
-      }
-      if (gateSet && allocation) {
+      if (allocation && !gateSet) {
+        if (operation->hasAttr(mqt::kSourceQubitIndicesAttr)) {
+          operation->emitError(
+              "layout preparation requires input without source tags");
+          return WalkResult::interrupt();
+        }
+        if (operation->getParentOp() == entry) {
+          roots.push_back(operation);
+        } else {
+          hasScratch = true;
+        }
+      } else if (allocation) {
         if (operation->getBlock() != &entry.getBody().front()) {
           operation->emitError(
               "gate-set synthesis requires entry-block allocations");
@@ -676,7 +646,7 @@ private:
       return signalPassFailure();
     }
     if (!gateSet) {
-      if (hasStatic) {
+      if (hasStatic || hasScratch) {
         moduleOp->removeAttr(mqt::kSourceQubitCountAttr);
       } else if (failed(prepareLayout(moduleOp, target.numSites(), entry,
                                       roots))) {
@@ -701,9 +671,17 @@ private:
         return signalPassFailure();
       }
     }
-    if (hasScratch && entry && entry.getBody().hasOneBlock() &&
-        failed(reuseLoopScratch(entry))) {
-      return signalPassFailure();
+    if (hasScratch && entry && entry.getBody().hasOneBlock()) {
+      const auto firstAncilla = roots.size();
+      const auto format = environment.payloadSpecification().compilerOutput();
+      qco::hoistScratchQubits(entry, roots,
+                              format != ProgramFormat::QIRBase &&
+                                  format != ProgramFormat::IQMJSON &&
+                                  target.supportsOperation("reset", 1, 0));
+      if (failed(prepareLayout(moduleOp, target.numSites(), entry, roots,
+                               firstAncilla))) {
+        return signalPassFailure();
+      }
     }
     if (failed(mqt::verifyEntryBlockQuantumAllocations(moduleOp))) {
       return signalPassFailure();

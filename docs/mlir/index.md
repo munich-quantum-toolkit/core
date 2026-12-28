@@ -61,9 +61,9 @@ When writing IR or a transformation, observe these requirements:
   nested block. Release them in the block that allocates them. Allocations in
   the entry block of the entry point may live until the program ends. Mapping
   and compilation for the QIR Base Profile require all dynamic qubit allocations
-  in that block. Before mapping, the compiler can move scratch allocations out
-  of counted loops. With the QIR Adaptive Profile, local allocations can remain
-  in place if the target supports dynamic qubit management.
+  in that block. Before mapping, the compiler can move scalar scratch qubits out
+  of nested loops and branches. With the QIR Adaptive Profile, local allocations
+  can remain in place if the target supports dynamic qubit management.
 - Quantum operands of a gate or helper call denote disjoint resources. A
   register and one of its elements cannot be separate operands of the same call.
   Multiple references to a qubit are allowed when used sequentially.

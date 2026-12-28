@@ -24,9 +24,20 @@
 
 namespace mlir {
 class RewriterBase;
+namespace func {
+class FuncOp;
+} // namespace func
 } // namespace mlir
 
 namespace mlir::qco {
+
+/// Share local qubits across calls, branches and loops.
+///
+/// Append scratch allocations after the original program inputs. If the
+/// target cannot reset a qubit, keep dirty entry-block lifetimes separate.
+void hoistScratchQubits(func::FuncOp entry,
+                        llvm::SmallVectorImpl<Operation*>& roots,
+                        bool allowEntryReset);
 
 /// Carry extra wires through all paths of a QCO branch or SCF loop.
 Operation* extendControlFlow(Operation* op, ValueRange addons,
