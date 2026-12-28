@@ -57,8 +57,25 @@ qubits. An explicit `output` selects another compiler representation. Omit
 `target` for target-independent optimization, which preserves the input's
 program family and may remove idle qubits. For a subcircuit that must accept
 [arbitrary input states](mqt_compiler_collection.md#run-passes-explicitly), pass
-`options=CompilationOptions(qubits_initially_zero=False)`. See the
+`options=CompilationOptions(qubits_initially_zero=False)` to `compile_program`.
+See the
 [Qiskit example](mqt_compiler_collection.md#use-qiskit-circuits-directly).
+
+For several passes, set the input assumption once when importing the circuit.
+
+```python
+from mqt.core.mlir import QCProgram
+
+program = QCProgram.from_qiskit(circuit, qubits_initially_zero=False).to_qco()
+program.run_pass_pipeline("decompose-multi-controlled")
+result = program.to_qiskit(copy=True)
+```
+
+You can bind parameters or simulate `result` directly. With `copy=True`, you can
+also keep running passes on `program` with the same input assumption. Qiskit and
+OpenQASM exports do not carry this setting. If you import an exported subcircuit
+into MQT Core again, set `qubits_initially_zero=False` on that import before
+further optimization.
 
 For explicit compiler pipelines or repeated compilation,
 {py:meth}`~mqt.core.mlir.CompilerTarget.from_qiskit` creates an independent

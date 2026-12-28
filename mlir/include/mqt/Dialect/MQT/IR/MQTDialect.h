@@ -27,17 +27,22 @@
 #include "mqt/Dialect/MQT/IR/MQTDialect.h.inc" // IWYU pragma: export
 
 namespace mlir::mqt {
-/// Temporary module marker for compilation with arbitrary program inputs.
+/// A program with this module attribute accepts arbitrary qubit inputs.
 inline constexpr llvm::StringLiteral ARBITRARY_QUBIT_INPUTS_ATTR =
     "mqt.arbitrary_qubit_inputs";
+
+/// Record the input requirement on the module shared by QC and QCO.
+inline void markArbitraryQubitInputs(ModuleOp moduleOp) {
+  moduleOp->setAttr(ARBITRARY_QUBIT_INPUTS_ATTR,
+                    UnitAttr::get(moduleOp.getContext()));
+}
 
 /// Mark arbitrary inputs for this scope without clearing an outer restriction.
 [[nodiscard]] inline auto scopedArbitraryQubitInputs(ModuleOp moduleOp,
                                                      bool enable = true) {
   const bool added = enable && !moduleOp->hasAttr(ARBITRARY_QUBIT_INPUTS_ATTR);
   if (added) {
-    moduleOp->setAttr(ARBITRARY_QUBIT_INPUTS_ATTR,
-                      UnitAttr::get(moduleOp.getContext()));
+    markArbitraryQubitInputs(moduleOp);
   }
   return llvm::scope_exit([moduleOp, added] {
     if (added) {

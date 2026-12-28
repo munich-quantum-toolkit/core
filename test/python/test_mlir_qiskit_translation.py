@@ -6097,16 +6097,21 @@ def test_decompose_with_arbitrary_qubit_inputs() -> None:
     """An idle input can be entangled with the qubits of a controlled gate."""
     circuit = QuantumCircuit(5)
     circuit.append(library.C3SXGate(), range(4))
-    options = CompilationOptions(qubits_initially_zero=False, verify=True)
-    program = QCProgram.from_qiskit(circuit).to_qco()
-    program.decompose_multi_controlled(options=options)
-    decomposed = program.to_qiskit()
+    program = QCProgram.from_qiskit(circuit, qubits_initially_zero=False).to_qco()
+    program.run_pass_pipeline("decompose-multi-controlled")
+    decomposed = program.to_qiskit(copy=True)
+    assert not program.qubits_initially_zero
     assert all(inst.operation.num_qubits <= 2 for inst in decomposed.data)
     np.testing.assert_allclose(Operator(decomposed).data, Operator(circuit).data, atol=1e-12, rtol=0)
+
+    reimported = QCProgram.from_qiskit(decomposed, qubits_initially_zero=False)
+    optimized = compile_program(reimported, output=OutputFormat.QISKIT)
+    assert Operator(optimized).equiv(Operator(circuit))
 
     target = Target(num_qubits=5)
     target.add_instruction(library.UGate(Parameter("theta"), Parameter("phi"), Parameter("lam")))
     target.add_instruction(library.CZGate(), dict.fromkeys((i, i + 1) for i in range(4)))
+    options = CompilationOptions(qubits_initially_zero=False, verify=True)
     compiled = compile_program(circuit, target=target, output=OutputFormat.QISKIT, options=options)
     assert Operator.from_circuit(compiled).equiv(Operator(circuit))
 

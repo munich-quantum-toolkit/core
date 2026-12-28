@@ -97,9 +97,9 @@ routing on supported devices.
 ### Unused qubits
 
 By default, device compilation removes unused qubits before checking whether the
-program fits on the device. With
-`CompilationOptions(qubits_initially_zero=False)`, the device must have room for
-every program qubit, including idle inputs.
+program fits on the device. When the program or compilation options specify
+`qubits_initially_zero=False`, the device must have room for every program
+qubit, including idle inputs.
 
 For custom pipelines, `remove-unused-qubits` removes unused allocation/release
 pairs, and the QC and QTensor register-shrinking passes remove unused slots.

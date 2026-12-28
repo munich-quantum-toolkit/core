@@ -539,7 +539,11 @@ runDefaultPipelineImpl(CompilerInput program, ProgramFormat output,
                        OpPassManager& pipeline, bool recordLayout,
                        const CompilationOptions& options) {
   if (output == ProgramFormat::QCImport) {
-    return CompilerProgram(std::move(std::get<QCProgram>(program)));
+    auto& qc = std::get<QCProgram>(program);
+    if (!options.qubitsInitiallyZero) {
+      qc.setQubitsInitiallyZero(false);
+    }
+    return CompilerProgram(std::move(qc));
   }
   const bool openQASMOutput =
       output == ProgramFormat::OpenQASM2 || output == ProgramFormat::OpenQASM3;

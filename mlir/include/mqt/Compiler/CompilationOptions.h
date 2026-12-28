@@ -54,7 +54,8 @@ struct CompilationOptions {
   std::optional<double> verificationTolerance;
   /// Keep relative phases before measurement and reset in target compilation.
   bool preserveUnitary = false;
-  /// Assume program qubits start in |0⟩. Disable for arbitrary input states.
+  /// Set to false to require arbitrary inputs on the resulting program.
+  /// The default respects the program's existing input assumption.
   bool qubitsInitiallyZero = true;
 };
 

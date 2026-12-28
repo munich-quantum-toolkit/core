@@ -322,8 +322,8 @@ int mqtCoreRunCompiler(int argc, char** argv) {
 
   llvm::cl::opt<bool> qubitsInitiallyZero(
       "qubits-initially-zero",
-      llvm::cl::desc("Assume program qubits start in zero. Set to false for "
-                     "arbitrary input states."),
+      llvm::cl::desc("Set to false for arbitrary inputs. By default, retain "
+                     "the program's input assumption."),
       llvm::cl::init(true), llvm::cl::cat(category));
 
   llvm::cl::opt<bool> verifyCompilation(

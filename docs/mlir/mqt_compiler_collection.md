@@ -567,27 +567,35 @@ $|0\rangle$. For example, `decompose_multi_controlled()` can borrow an idle
 qubit as a clean ancilla. If you then run the compiled circuit on a state where
 that qubit starts in $|1\rangle$, the result can change.
 
-When compiling a subcircuit for arbitrary inputs, pass
-`CompilationOptions(qubits_initially_zero=False)` to each compilation or pass
-pipeline. This keeps idle program qubits and lets the compiler borrow them only
-if it can restore their state and correlations for every input. An explicit
-reset still establishes a known zero.
+For a subcircuit that accepts arbitrary inputs, set
+`qubits_initially_zero=False` on import or set
+`program.qubits_initially_zero = False` before the first optimization. This
+keeps idle program qubits and lets the compiler borrow them only if it can
+restore their state and correlations for every input. An explicit reset still
+establishes a known zero.
 
 ```{code-cell} ipython3
-from mqt.core.mlir import CompilationOptions
-
 block = QCProgram.from_openqasm_str(
-    'OPENQASM 3; include "stdgates.inc"; qubit[5] q; ctrl(3) @ sx q[0], q[1], q[2], q[3];'
+    'OPENQASM 3; include "stdgates.inc"; qubit[5] q; ctrl(3) @ sx q[0], q[1], q[2], q[3];',
+    qubits_initially_zero=False,
 ).to_qco()
-options = CompilationOptions(qubits_initially_zero=False, verify=True)
-block.decompose_multi_controlled(options=options)
+block.decompose_multi_controlled()
+block.cleanup()
+assert not block.qubits_initially_zero
 assert block.inspect().num_qubits == 5
 ```
 
-In C++, set `CompilationOptions::qubitsInitiallyZero` to `false`. On the command
-line, pass `--qubits-initially-zero=false`. The compiler's `--verify` checks all
-program inputs regardless of this setting. To check a circuit with selected
-inputs fixed to zero, use `zero_inputs` in the
+Copies, conversions between QC and QCO, and MLIR files retain the setting.
+Changing it later cannot undo earlier optimizations. When compiling an external
+circuit directly, pass `options=CompilationOptions(qubits_initially_zero=False)`
+to `compile_program`. The resulting QC or QCO program retains the setting.
+Default options respect the program's input assumption.
+
+In C++, call `program.setQubitsInitiallyZero(false)` or set
+`CompilationOptions::qubitsInitiallyZero` to `false`. On the command line, pass
+`--qubits-initially-zero=false`. The compiler's `--verify` checks all program
+inputs regardless of this setting. To check a circuit with selected inputs fixed
+to zero, use `zero_inputs` in the
 [standalone verifier](../dd_package.md#verify-a-compiled-program).
 
 You can also pass a pipeline to `compile_program`.

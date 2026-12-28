@@ -810,7 +810,7 @@ class CompilationOptions:
     ) -> None: ...
     @property
     def qubits_initially_zero(self) -> bool:
-        """Assume program qubits start in the zero state. Set to False for arbitrary input states."""
+        """Set to False to retain arbitrary inputs on the resulting program. True respects the program's existing setting."""
 
     @qubits_initially_zero.setter
     def qubits_initially_zero(self, arg: bool, /) -> None: ...
@@ -1014,21 +1014,27 @@ class QCProgram(Program):
         """
 
     @staticmethod
-    def from_openqasm_str(source: str) -> QCProgram:
+    def from_openqasm_str(source: str, *, qubits_initially_zero: bool = True) -> QCProgram:
         """Translate supported OpenQASM to QC MLIR.
 
         Accepts versionless input and versions 2.0, 3.0, and 3.1.
+        Set ``qubits_initially_zero=False`` for arbitrary inputs.
         """
 
     @staticmethod
-    def from_openqasm_file(path: str | bytes | os.PathLike[str | bytes]) -> QCProgram:
+    def from_openqasm_file(
+        path: str | bytes | os.PathLike[str | bytes], *, qubits_initially_zero: bool = True
+    ) -> QCProgram:
         """Translate a supported OpenQASM file to QC MLIR.
 
         Accepts versionless input and versions 2.0, 3.0, and 3.1.
+        Set ``qubits_initially_zero=False`` for arbitrary inputs.
         """
 
     @staticmethod
-    def from_qiskit(circuit: qiskit.circuit.QuantumCircuit, *, native: bool = False) -> QCProgram:
+    def from_qiskit(
+        circuit: qiskit.circuit.QuantumCircuit, *, native: bool = False, qubits_initially_zero: bool = True
+    ) -> QCProgram:
         """Translate a Qiskit {py:class}`~qiskit.circuit.QuantumCircuit` to QC MLIR.
 
         Args:
@@ -1037,6 +1043,8 @@ class QCProgram(Program):
             native: Whether the circuit is already compiled for a device. Fixes circuit
                 indices to device qubits and preserves gate names and operands without
                 importing definitions. The caller validates device support and placements.
+            qubits_initially_zero: Set to False for a subcircuit that receives arbitrary
+                input states. The setting persists across QC and QCO passes.
         """
 
     @staticmethod
@@ -1153,6 +1161,17 @@ class QCProgram(Program):
         """
 
     @property
+    def qubits_initially_zero(self) -> bool:
+        """Whether compilation may assume that all program qubits start in zero.
+
+        Set this to False before optimizing a subcircuit for arbitrary inputs.
+        Copies and conversions between QC and QCO retain this setting. Changing
+        it cannot undo earlier optimizations.
+        """
+
+    @qubits_initially_zero.setter
+    def qubits_initially_zero(self, arg: bool, /) -> None: ...
+    @property
     def parameters(self) -> list[str]:
         """Bindable input names in argument order. If no input is named, use current argument positions (arg0, arg1, etc.)."""
 
@@ -1241,7 +1260,7 @@ class QCOProgram(Program):
         X/Y/Z/P/SWAP and RX/RY/RZ gates and qco.rccx. min_qubits must be at least 3.
         The pass borrows and restores ancilla qubits when this reduces the estimated
         entangling cost. It allocates no additional qubits. Set
-        ``options.qubits_initially_zero=False`` for arbitrary program inputs.
+        ``program.qubits_initially_zero=False`` before optimizing for arbitrary inputs.
         """
 
     def compile_for_target(self, target_environment: TargetEnvironment, *, options: CompilationOptions = ...) -> None:
@@ -1298,6 +1317,17 @@ class QCOProgram(Program):
         control-flow, and operation counts.
         """
 
+    @property
+    def qubits_initially_zero(self) -> bool:
+        """Whether compilation may assume that all program qubits start in zero.
+
+        Set this to False before optimizing a subcircuit for arbitrary inputs.
+        Copies and conversions between QC and QCO retain this setting. Changing
+        it cannot undo earlier optimizations.
+        """
+
+    @qubits_initially_zero.setter
+    def qubits_initially_zero(self, arg: bool, /) -> None: ...
     @property
     def parameters(self) -> list[str]:
         """Bindable input names in argument order. If no input is named, use current argument positions (arg0, arg1, etc.)."""

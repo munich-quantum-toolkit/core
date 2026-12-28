@@ -1141,7 +1141,7 @@ TEST_F(CompilerPipelineTest, FailedRunKeepsReproducerAndTraceAndRestoresSeed) {
                                        {.seed = 9876,
                                         .traceFile = tracePath.str().str(),
                                         .qubitsInitiallyZero = false})));
-  EXPECT_FALSE(mlir::mqt::hasArbitraryQubitInputs(moduleOp));
+  EXPECT_TRUE(source->qubitsInitiallyZero());
   EXPECT_EQ(moduleOp->getAttr(COMPILATION_SEED_ATTR), previousSeed);
   EXPECT_FALSE(moduleOp.getContext()->hasActionHandler());
   auto reproducer = llvm::MemoryBuffer::getFile(path);
@@ -1721,14 +1721,22 @@ TEST_F(CompilerPipelineTest, ArbitraryInputsSurviveOptimization) {
     mark q[0];
     ctrl(3) @ x q[0], q[1], q[2], target;
   )"));
-  auto program = value(std::move(qc).intoQCO());
-  auto reference = program.copy();
+  auto reference = value(qc.copy().intoQCO());
+  auto imported =
+      value(runDefaultPipeline(qc.copy(), ProgramFormat::QCImport, std::nullopt,
+                               {.qubitsInitiallyZero = false}));
+  EXPECT_TRUE(qc.qubitsInitiallyZero());
+  auto& input = std::get<QCProgram>(imported);
+  EXPECT_FALSE(input.qubitsInitiallyZero());
+  auto program = value(input.copy().intoQCO());
+  ASSERT_TRUE(succeeded(program.cleanup()));
   ASSERT_TRUE(succeeded(program.runPassPipeline(
       "quantum-context-sensitive-specialization,decompose-multi-controlled,"
-      "reuse-qubits,remove-unused-qubits",
-      {.qubitsInitiallyZero = false})));
-  EXPECT_FALSE(mlir::mqt::hasArbitraryQubitInputs(program.module()));
+      "reuse-qubits,remove-unused-qubits")));
+  EXPECT_FALSE(program.qubitsInitiallyZero());
   expectFullUnitaryEqual(reference.module(), program.module(), 5);
+  auto restored = value(QCOProgram::fromMLIRString(program.str()));
+  EXPECT_FALSE(value(std::move(restored).intoQC()).qubitsInitiallyZero());
 }
 
 TEST_F(CompilerPipelineTest, ArbitraryInputsNeedExplicitResets) {
@@ -1739,9 +1747,12 @@ TEST_F(CompilerPipelineTest, ArbitraryInputsNeedExplicitResets) {
   auto program = value(std::move(qc).intoQCO());
   ASSERT_TRUE(succeeded(
       program.runPassPipeline("canonicalize", {.qubitsInitiallyZero = false})));
+  EXPECT_FALSE(program.qubitsInitiallyZero());
   EXPECT_EQ(program.operationCounts()["qco.reset"], 2U);
   ASSERT_TRUE(succeeded(program.bindParameters({{"theta", 0.5}})));
+  ASSERT_TRUE(succeeded(program.runPassPipeline("canonicalize")));
   EXPECT_EQ(program.operationCounts()["qco.reset"], 2U);
+  program.setQubitsInitiallyZero(true);
   ASSERT_TRUE(succeeded(program.runPassPipeline("canonicalize")));
   EXPECT_EQ(program.operationCounts()["qco.reset"], 0U);
 }

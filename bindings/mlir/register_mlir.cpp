@@ -176,8 +176,23 @@ entryFunc(const mlir::QCOProgram& program) {
 }
 
 template <class T>
-static void registerParameterBinding(nb::class_<T, mlir::Program>& binding) {
+static void registerProgramInputs(nb::class_<T, mlir::Program>& binding) {
   binding
+      .def_prop_rw(
+          "qubits_initially_zero",
+          [](const T& program) {
+            requireValid(program);
+            return program.qubitsInitiallyZero();
+          },
+          [](T& program, bool initiallyZero) {
+            requireValid(program);
+            program.setQubitsInitiallyZero(initiallyZero);
+          },
+          R"pb(Whether compilation may assume that all program qubits start in zero.
+
+Set this to False before optimizing a subcircuit for arbitrary inputs.
+Copies and conversions between QC and QCO retain this setting. Changing
+it cannot undo earlier optimizations.)pb")
       .def_prop_ro(
           "parameters",
           [](const T& program) {
@@ -246,6 +261,18 @@ without changing the program.
 
 Binding folds expressions using the bound values. Folding failures may
 leave the program modified. Use ``copy=True`` to preserve the input.)pb");
+}
+
+template <class Source>
+static auto
+bindOpenQASMImport(llvm::Expected<mlir::QCProgram> (*read)(Source)) {
+  return [read](Source source, bool initiallyZero) {
+    auto program = unwrap(read(source));
+    if (!initiallyZero) {
+      program.setQubitsInitiallyZero(false);
+    }
+    return program;
+  };
 }
 
 template <class T>
@@ -2035,8 +2062,8 @@ An explicit seed overrides all compiler randomness; None preserves pass defaults
            "preserve_unitary"_a = false, "qubits_initially_zero"_a = true)
       .def_rw("qubits_initially_zero",
               &mlir::CompilationOptions::qubitsInitiallyZero,
-              "Assume program qubits start in the zero state. Set to False for "
-              "arbitrary input states.")
+              "Set to False to retain arbitrary inputs on the resulting "
+              "program. True respects the program's existing setting.")
       .def_rw("preserve_unitary", &mlir::CompilationOptions::preserveUnitary,
               "Keep relative phases before measurement and reset during target "
               "compilation.")
@@ -2190,23 +2217,34 @@ Args:
 Returns:
     The QC program, ready for compilation or conversion to another format.)pb")
       .def_static("from_openqasm_str",
-                  bindResult(&mlir::QCProgram::fromOpenQASMString), "source"_a,
+                  bindOpenQASMImport(&mlir::QCProgram::fromOpenQASMString),
+                  "source"_a, nb::kw_only(), "qubits_initially_zero"_a = true,
                   R"pb(Translate supported OpenQASM to QC MLIR.
 
-Accepts versionless input and versions 2.0, 3.0, and 3.1.)pb")
+Accepts versionless input and versions 2.0, 3.0, and 3.1.
+Set ``qubits_initially_zero=False`` for arbitrary inputs.)pb")
       .def_static("from_openqasm_file",
-                  bindResult(&mlir::QCProgram::fromOpenQASMFile), "path"_a,
+                  bindOpenQASMImport(&mlir::QCProgram::fromOpenQASMFile),
+                  "path"_a, nb::kw_only(), "qubits_initially_zero"_a = true,
                   R"pb(Translate a supported OpenQASM file to QC MLIR.
 
-Accepts versionless input and versions 2.0, 3.0, and 3.1.)pb")
+Accepts versionless input and versions 2.0, 3.0, and 3.1.
+Set ``qubits_initially_zero=False`` for arbitrary inputs.)pb")
       .def_static(
           "from_qiskit",
-          [](const nb::handle circuit, const bool native) {
-            return bindings::qiskit::importCircuit(circuit, native);
+          [](const nb::handle circuit, const bool native,
+             const bool initiallyZero) {
+            auto program = bindings::qiskit::importCircuit(circuit, native);
+            if (!initiallyZero) {
+              program.setQubitsInitiallyZero(false);
+            }
+            return program;
           },
           "circuit"_a, nb::kw_only(), "native"_a = false,
+          "qubits_initially_zero"_a = true,
           nb::sig("def from_qiskit(circuit: qiskit.circuit.QuantumCircuit, *, "
-                  "native: bool = False) -> QCProgram"),
+                  "native: bool = False, qubits_initially_zero: bool = True) "
+                  "-> QCProgram"),
           R"pb(Translate a Qiskit {py:class}`~qiskit.circuit.QuantumCircuit` to QC MLIR.
 
 Args:
@@ -2214,7 +2252,9 @@ Args:
         metadata.
     native: Whether the circuit is already compiled for a device. Fixes circuit
         indices to device qubits and preserves gate names and operands without
-        importing definitions. The caller validates device support and placements.)pb")
+        importing definitions. The caller validates device support and placements.
+    qubits_initially_zero: Set to False for a subcircuit that receives arbitrary
+        input states. The setting persists across QC and QCO passes.)pb")
       .def_static(
           "from_pennylane", &bindings::pennylane::importCircuit, "tape"_a,
           nb::kw_only(), "wires"_a = nb::none(),
@@ -2386,7 +2426,7 @@ The cleanup keeps unused qubits available as ancillas. Supports controlled
 X/Y/Z/P/SWAP and RX/RY/RZ gates and qco.rccx. min_qubits must be at least 3.
 The pass borrows and restores ancilla qubits when this reduces the estimated
 entangling cost. It allocates no additional qubits. Set
-``options.qubits_initially_zero=False`` for arbitrary program inputs.)pb")
+``program.qubits_initially_zero=False`` before optimizing for arbitrary inputs.)pb")
       .def(
           "compile_for_target",
           [](mlir::QCOProgram& program,
@@ -2460,8 +2500,8 @@ The source is consumed even on failure. Set ``copy=True`` to preserve it.)pb");
 
   registerInspection(qcProgram);
   registerInspection(qcoProgram);
-  registerParameterBinding(qcProgram);
-  registerParameterBinding(qcoProgram);
+  registerProgramInputs(qcProgram);
+  registerProgramInputs(qcoProgram);
 
   auto jeffProgram = nb::class_<mlir::JeffProgram, mlir::Program>(
       m, "JeffProgram",

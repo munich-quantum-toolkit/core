@@ -474,7 +474,7 @@ LogicalResult runWithCompilationOptions(PassManager& pm, ModuleOp moduleOp,
   if (options.enableStatistics) {
     pm.enableStatistics();
   }
-  const auto inputs =
+  auto inputs =
       mqt::scopedArbitraryQubitInputs(moduleOp, !options.qubitsInitiallyZero);
   auto previous = moduleOp->getAttr(COMPILATION_SEED_ATTR);
   const auto restoreSeed = llvm::scope_exit([&] {
@@ -490,7 +490,12 @@ LogicalResult runWithCompilationOptions(PassManager& pm, ModuleOp moduleOp,
         Builder(moduleOp.getContext())
             .getI64IntegerAttr(std::bit_cast<int64_t>(*options.seed)));
   }
-  return pm.run(moduleOp);
+  auto result = pm.run(moduleOp);
+  if (succeeded(result)) {
+    // Later passes on the same program must respect its input states.
+    inputs.release();
+  }
+  return result;
 }
 
 void populateQCStructuralCleanupPipeline(OpPassManager& pm) {
