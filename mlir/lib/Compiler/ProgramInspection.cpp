@@ -93,10 +93,8 @@ static bool holdsQubits(Type type) {
 
 static std::optional<int64_t> constantIndex(Value index) {
   // Avoid folding the same constant on each register access.
-  if (auto constant = index.getDefiningOp<arith::ConstantIndexOp>()) {
-    return constant.value();
-  }
-  return getConstantIntValue(index);
+  auto constant = index.getDefiningOp<arith::ConstantIndexOp>();
+  return constant ? constant.value() : getConstantIntValue(index);
 }
 
 namespace {
@@ -133,10 +131,8 @@ struct CircuitDepth {
   } measurement{};
 
   std::optional<Slot> slot(Value input, ValueRange indices, Value output = {}) {
-    if (indices.size() != 1) {
-      return std::nullopt;
-    }
-    auto index = constantIndex(indices.front());
+    const auto index =
+        indices.size() == 1 ? constantIndex(indices.front()) : std::nullopt;
     if (!index) {
       return std::nullopt;
     }
@@ -171,11 +167,8 @@ struct CircuitDepth {
 
   bool access(Value reg, Value index, TypedValue<IntegerType> value,
               bool write) {
-    if (!reg.getDefiningOp<cbit::AllocOp>()) {
-      return false;
-    }
     const auto first = index ? constantIndex(index) : 0;
-    if (!first) {
+    if (!first || !reg.getDefiningOp<cbit::AllocOp>()) {
       return false;
     }
     const auto width = value.getType().getWidth();
@@ -200,17 +193,15 @@ struct CircuitDepth {
     };
 
     auto& pending = writes[reg];
-    const auto recordSource = [&] {
-      auto& state = ready[value];
-      state.available = layer;
+    const auto recordSource = [&](Layers& state) {
+      auto* next = pending.empty() ? nullptr : pending.back();
       bool saved = false;
       // A value copied across a register write needs its own snapshot.
       for (auto* user : value.getUsers()) {
         if (!isa<cbit::StoreOp, cbit::WriteOp>(user)) {
           saved = true;
-        } else if (!pending.empty() &&
-                   (user->getBlock() != pending.back()->getBlock() ||
-                    pending.back()->isBeforeInBlock(user))) {
+        } else if (next && (user->getBlock() != next->getBlock() ||
+                            next->isBeforeInBlock(user))) {
           return;
         }
       }
@@ -218,7 +209,9 @@ struct CircuitDepth {
       sources.push_back({target, saved});
     };
     if (!write) {
-      recordSource();
+      auto& result = ready[value];
+      result.available = layer;
+      recordSource(result);
       measurement = {};
       return true;
     }
@@ -226,14 +219,14 @@ struct CircuitDepth {
     pending.pop_back();
     if (value == measurement.value) {
       // A measurement occupies its destination in the same layer.
-      auto& measured = ready[value].available;
-      layer = std::max(layer + 1, measured);
-      measured = layer;
-      ready[measurement.qubit] = {layer};
+      auto& result = ready[value];
+      layer = std::max(layer + 1, result.available);
+      result.available = layer;
       depth = std::max(depth, layer);
       if (!value.hasOneUse()) {
-        recordSource();
+        recordSource(result);
       }
+      ready[measurement.qubit] = {layer};
     } else if (const auto it = ready.find(value); it != ready.end()) {
       auto& state = it->second;
       layer = std::max({layer, state.available, state.copied});
@@ -378,12 +371,14 @@ struct CircuitDepth {
 // Operation interfaces and primitive gate arities are fixed by the name.
 // Calls, modifiers and explicit unitaries need per-instance inspection.
 struct OpStats {
+  enum class Kind : uint8_t { Dynamic, Primitive, NonGate };
+
   size_t total = 0;
   size_t gates = 0;
   size_t arity = 0;
   bool controlFlow = false;
   bool countOnly = false;
-  bool nonGate = false;
+  Kind kind = Kind::Dynamic;
 };
 
 } // namespace
@@ -391,62 +386,53 @@ struct OpStats {
 static void inspectEntryPoint(func::FuncOp entry, QuantumProgramInfo& info,
                               bool known, CircuitDepth& circuit,
                               DenseMap<OperationName, OpStats>& stats) {
+  using Kind = OpStats::Kind;
   entry.getBody().walk<WalkOrder::PreOrder>([&](Operation* op) {
     if (auto load = dyn_cast<memref::LoadOp>(op)) {
       known = known && isa<qc::QubitType>(load.getType());
       return WalkResult::skip();
     }
-    const auto record = [&](size_t arity) {
-      ++info.numGates;
-      info.numSingleQubitGates += arity == 1;
-      info.numTwoQubitGates += arity == 2;
-      known = known && circuit.schedule(op, arity != 0);
-      return WalkResult::skip();
-    };
-    auto& kind = stats[op->getName()];
-    if (kind.gates != 0) {
-      ++kind.gates;
-      return record(kind.arity);
+    auto& stat = stats[op->getName()];
+    if (stat.kind == Kind::Dynamic) {
+      const bool delay = isa<qc::DelayOp, qco::DelayOp>(op);
+      if (delay || isa<qc::BarrierOp, qco::BarrierOp>(op)) {
+        known = known && circuit.schedule(op, delay);
+        return WalkResult::skip();
+      }
+      TypeSwitch<Operation*>(op)
+          .Case<qc::UnitaryOpInterface, qco::UnitaryOpInterface>(
+              [&](auto gate) {
+                stat.arity = gate.getNumQubits();
+                const bool call = isa<qc::CallOp, qco::CallOp>(op);
+                if (call || op->getNumRegions() != 0 ||
+                    isa<qc::UnitaryOp, qco::UnitaryOp>(op)) {
+                  ++info.gateCounts[gateName(gate)];
+                  known = known && !call;
+                } else {
+                  stat.kind = Kind::Primitive;
+                }
+              })
+          .Case<qc::MeasureOp, qco::MeasureOp, qc::ResetOp, qco::ResetOp>(
+              [&](Operation*) {
+                stat.arity = 1;
+                stat.kind = Kind::Primitive;
+              })
+          .Default([&](Operation*) { stat.kind = Kind::NonGate; });
     }
-    if (kind.nonGate) {
+    if (stat.kind == Kind::NonGate) {
+      if (stat.controlFlow) {
+        ++info.controlFlowCounts[op->getName().getStringRef().str()];
+        known = false;
+      }
       known = known && circuit.visitNonGate(op);
       return WalkResult::advance();
     }
-    const bool delay = isa<qc::DelayOp, qco::DelayOp>(op);
-    if (delay || isa<qc::BarrierOp, qco::BarrierOp>(op)) {
-      known = known && circuit.schedule(op, delay);
-      return WalkResult::skip();
-    }
-    return TypeSwitch<Operation*, WalkResult>(op)
-        .Case<qc::UnitaryOpInterface, qco::UnitaryOpInterface>([&](auto gate) {
-          const auto arity = gate.getNumQubits();
-          const bool call = isa<qc::CallOp, qco::CallOp>(op);
-          if (!call && op->getNumRegions() == 0 &&
-              !isa<qc::UnitaryOp, qco::UnitaryOp>(op)) {
-            kind.arity = arity;
-            ++kind.gates;
-          } else {
-            ++info.gateCounts[gateName(gate)];
-            known = known && !call;
-          }
-          return record(arity);
-        })
-        .Case<qc::MeasureOp, qco::MeasureOp, qc::ResetOp, qco::ResetOp>(
-            [&](Operation*) {
-              kind.arity = 1;
-              ++kind.gates;
-              return record(1);
-            })
-        .Default([&](Operation*) {
-          if (kind.controlFlow) {
-            ++info.controlFlowCounts[op->getName().getStringRef().str()];
-            known = false;
-          } else {
-            kind.nonGate = true;
-          }
-          known = known && circuit.visitNonGate(op);
-          return WalkResult::advance();
-        });
+    stat.gates += stat.kind == Kind::Primitive;
+    ++info.numGates;
+    info.numSingleQubitGates += stat.arity == 1;
+    info.numTwoQubitGates += stat.arity == 2;
+    known = known && circuit.schedule(op, stat.arity != 0);
+    return WalkResult::skip();
   });
   if (known) {
     info.depth = circuit.depth;
@@ -460,14 +446,12 @@ QuantumProgramInfo::QuantumProgramInfo(ModuleOp moduleOp) {
   if (localQubits) {
     numQubits = 0;
   }
-  const auto addAllocation = [&](const uint64_t size) {
-    if (!numQubits) {
-      return;
-    }
-    if (size > std::numeric_limits<uint64_t>::max() - *numQubits) {
+  const auto addAllocation = [&](std::optional<uint64_t> size) {
+    if (!numQubits || !size ||
+        *size > std::numeric_limits<uint64_t>::max() - *numQubits) {
       numQubits.reset();
     } else {
-      *numQubits += size;
+      *numQubits += *size;
     }
   };
   CircuitDepth circuit;
@@ -479,48 +463,33 @@ QuantumProgramInfo::QuantumProgramInfo(ModuleOp moduleOp) {
       countOperations(op, operationCounts);
       return WalkResult::skip();
     }
-    auto& kind = stats[op->getName()];
-    if (++kind.total == 1) {
-      kind.controlFlow = isa<BranchOpInterface, RegionBranchOpInterface>(op);
-      hasControlFlow |= kind.controlFlow;
+    auto& stat = stats[op->getName()];
+    if (++stat.total == 1) {
+      stat.controlFlow = isa<BranchOpInterface, RegionBranchOpInterface>(op);
+      hasControlFlow |= stat.controlFlow;
     }
-    if (kind.countOnly) {
+    if (stat.countOnly) {
       return WalkResult::advance();
     }
-    if (auto store = dyn_cast<cbit::StoreOp>(op)) {
-      if (op->getBlock() == entryBlock) {
-        circuit.writes[store.getReg()].push_back(op);
-      }
-    } else if (auto write = dyn_cast<cbit::WriteOp>(op)) {
-      if (op->getBlock() == entryBlock) {
-        circuit.writes[write.getReg()].push_back(op);
-      }
-    } else if (auto qubit = dyn_cast<qc::StaticOp>(op)) {
-      staticQubits.push_back(qubit.getIndex());
-    } else if (auto qubit = dyn_cast<qco::StaticOp>(op)) {
-      staticQubits.push_back(qubit.getIndex());
-    } else if (isa<qc::AllocOp, qco::AllocOp>(op)) {
-      addAllocation(1);
-    } else {
-      ShapedType type;
-      if (auto alloc = dyn_cast<memref::AllocOp>(op)) {
-        if (isa<qc::QubitType>(alloc.getType().getElementType())) {
-          type = alloc.getType();
-        }
-      } else if (auto alloc = dyn_cast<qtensor::AllocOp>(op)) {
-        type = alloc.getType();
-      } else {
-        kind.countOnly = true;
-      }
-      if (type) {
-        if (const auto size = type.hasStaticShape() ? type.tryGetNumElements()
-                                                    : std::nullopt) {
-          addAllocation(static_cast<uint64_t>(*size));
-        } else {
-          numQubits.reset();
-        }
-      }
-    }
+    TypeSwitch<Operation*>(op)
+        .Case<cbit::StoreOp, cbit::WriteOp>([&](auto write) {
+          if (op->getBlock() == entryBlock) {
+            circuit.writes[write.getReg()].push_back(op);
+          }
+        })
+        .Case<qc::StaticOp, qco::StaticOp>(
+            [&](auto qubit) { staticQubits.push_back(qubit.getIndex()); })
+        .Case<qc::AllocOp, qco::AllocOp>([&](Operation*) { addAllocation(1); })
+        .Case<memref::AllocOp, qtensor::AllocOp>([&](auto alloc) {
+          ShapedType type = alloc.getType();
+          if (isa<memref::AllocOp>(op) &&
+              !isa<qc::QubitType>(type.getElementType())) {
+            return;
+          }
+          addAllocation(type.hasStaticShape() ? type.tryGetNumElements()
+                                              : std::nullopt);
+        })
+        .Default([&](Operation*) { stat.countOnly = true; });
     return WalkResult::advance();
   });
   if (entry) {
@@ -530,10 +499,10 @@ QuantumProgramInfo::QuantumProgramInfo(ModuleOp moduleOp) {
     }
     inspectEntryPoint(entry, *this, entryBlock != nullptr, circuit, stats);
   }
-  for (const auto& [name, kind] : stats) {
-    operationCounts[name.getStringRef().str()] += kind.total;
-    if (kind.gates != 0) {
-      gateCounts[name.stripDialect().str()] += kind.gates;
+  for (const auto& [name, stat] : stats) {
+    operationCounts[name.getStringRef().str()] += stat.total;
+    if (stat.gates != 0) {
+      gateCounts[name.stripDialect().str()] += stat.gates;
     }
   }
   llvm::sort(staticQubits);
