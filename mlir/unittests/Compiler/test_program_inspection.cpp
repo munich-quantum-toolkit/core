@@ -541,6 +541,14 @@ TEST(ProgramInspection, ForwardedMeasurements) {
   check("bit[2] c; h q[0]; c[0] = measure q[0]; c[1] = measure q[1]; "
         "h q[3]; c[0] = c[1]; c[1] = measure q[2];",
         3);
+  // The second copy waits for the first copy's busy destination.
+  check("bit[3] c; h q[0]; c[0] = measure q[0]; c[1] = measure q[1]; "
+        "c[0] = c[1]; c[2] = c[1]; c[2] = measure q[2];",
+        3);
+  // A copy must not delay a rotation that uses the saved value.
+  check("bit[2] c; h q[0]; c[0] = measure q[0]; c[1] = measure q[1]; "
+        "bool saved = c[1]; c[0] = saved; rx(float(saved)) q[2];",
+        2);
   // A saved measurement cannot reserve a later destination.
   check("bit c; bit dst; c = measure q[0]; bool saved = c; "
         "dst = measure q[1]; rx(float(dst)) q[2]; dst = saved;",

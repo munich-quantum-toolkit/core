@@ -105,7 +105,11 @@ using Slot = std::pair<Value, int64_t>;
 /// Schedule the entry block in order. Only QC qubits and classical registers
 /// can change in place. QCO results and classical SSA values keep their layer.
 struct CircuitDepth {
-  DenseMap<Value, size_t> ready;
+  struct Layers {
+    size_t available = 0;
+    size_t copied = 0;
+  };
+  DenseMap<Value, Layers> ready;
   DenseMap<Slot, size_t> bits;
   DenseMap<Value, Value> roots;
   DenseMap<Slot, Value> elements;
@@ -173,7 +177,7 @@ struct CircuitDepth {
     }
     const Slot target{reg, *first};
     if (!write) {
-      ready[value] = layer;
+      ready[value] = {layer};
       pending = {value, {}, target};
       return true;
     }
@@ -185,14 +189,20 @@ struct CircuitDepth {
     };
     if (value == pending.value && pending.qubit) {
       // A measurement occupies its destination in the same layer.
-      layer = std::max(layer + 1, ready.lookup(value));
-      ready[pending.qubit] = layer;
-      ready[value] = layer;
+      auto& measured = ready[value].available;
+      layer = std::max(layer + 1, measured);
+      measured = layer;
+      ready[pending.qubit] = {layer};
       depth = std::max(depth, layer);
       // Canonicalization can forward the result to one later bit copy.
       pending = {value, {}, target, value.hasNUses(2)};
     } else {
-      layer = std::max(layer, ready.lookup(value));
+      if (auto it = ready.find(value); it != ready.end()) {
+        // Copies share a bit. Other uses see the original value.
+        auto& [available, copied] = it->second;
+        layer = std::max({layer, available, copied});
+        copied = layer;
+      }
       if (value == pending.value) {
         assign(pending.source);
       }
@@ -218,7 +228,7 @@ struct CircuitDepth {
         references.push_back(input);
       }
       if (auto it = ready.find(input); it != ready.end()) {
-        layer = std::max(layer, it->second);
+        layer = std::max(layer, it->second.available);
         // Each QCO qubit has exactly one use.
         if (isa<qco::QubitType>(input.getType())) {
           ready.erase(it);
@@ -229,7 +239,7 @@ struct CircuitDepth {
     for (auto& region : op->getRegions()) {
       auto walk = region.walk([&](Operation* inner) {
         for (auto input : inner->getOperands()) {
-          layer = std::max(layer, ready.lookup(input));
+          layer = std::max(layer, ready.lookup(input).available);
         }
         return isa<CallOpInterface>(inner) ? WalkResult::interrupt()
                                            : WalkResult::advance();
@@ -246,10 +256,10 @@ struct CircuitDepth {
       return true;
     }
     for (auto qubit : references) {
-      ready[qubit] = layer;
+      ready[qubit] = {layer};
     }
     for (auto result : op->getResults()) {
-      ready[result] = layer;
+      ready.try_emplace(result, Layers{layer});
     }
     if (auto measure = dyn_cast<qc::MeasureOp>(op)) {
       pending = {measure.getResult(), references.front(), {}};
