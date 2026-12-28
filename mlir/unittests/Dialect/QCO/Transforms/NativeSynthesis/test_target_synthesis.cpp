@@ -1055,6 +1055,14 @@ TEST_F(TargetSynthesisTest, ReadOnlyNativeCostMatchesSynthesis) {
         ASSERT_TRUE(matrix);
         composed.premultiplyBy(*matrix);
       }
+      // Static placement can choose the operand order on each link. Runtime
+      // indices on an all-to-all target still require both orders.
+      const auto graph = valid(Target::create(
+          2, Connectivity::fromCouplings({{0, 1}}),
+          NativeOperations::fromOperations(target.operations())));
+      EXPECT_FALSE(analysis.select(composed, target, std::nullopt));
+      EXPECT_EQ(analysis.select(composed, graph, std::nullopt).has_value(),
+                name != "cx" && name != "ecr" && name != "rzx");
       const auto estimate = analysis.runCost(composed, separate, target, sites);
       mlir::qco::NativeCostTracker tracker(target, 2023, shared.get());
       auto gates = llvm::to_vector(

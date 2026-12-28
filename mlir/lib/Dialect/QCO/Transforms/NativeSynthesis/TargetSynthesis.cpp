@@ -779,11 +779,21 @@ static auto recipeCost(const Selection& recipe) {
                    recipe.entangler.angles == Angles::ZeroToHalfPi};
 }
 
-/// Check the ordered sites, or require uniform support for unknown sites.
+/// Choose an operand order that native synthesis can legalize.
 static std::optional<bool> recipeOrder(const CompilerTarget& target,
                                        CompilerTarget::Entangler entangler,
                                        NativeCostAnalysis::Sites sites) {
   if (!sites && target.hasUniformOperationSupport()) {
+    return false;
+  }
+  using enum CompilerTarget::GateKind;
+  const bool symmetric = llvm::is_contained(
+      {RXX, RYY, RZZ, ISWAP, CZ, SQRTISWAP, CP}, entangler.gate);
+  // Static placement can orient a symmetric gate later. Runtime indices cannot.
+  if (!sites && symmetric &&
+      target.connectivityKind() ==
+          CompilerTarget::Connectivity::Kind::Explicit &&
+      llvm::is_contained(target.synthesisEntanglers(), entangler)) {
     return false;
   }
   if (sites ? target.supports(entangler, *sites) : target.supports(entangler)) {
@@ -792,9 +802,7 @@ static std::optional<bool> recipeOrder(const CompilerTarget& target,
   if (sites &&
       target.supports(entangler, std::array{(*sites)[1], (*sites)[0]})) {
     // Symmetric recipes retain program order; legalization orders native gates.
-    return entangler.gate == CompilerTarget::GateKind::CX ||
-           entangler.gate == CompilerTarget::GateKind::ECR ||
-           entangler.gate == CompilerTarget::GateKind::RZX;
+    return !symmetric;
   }
   return std::nullopt;
 }
