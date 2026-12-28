@@ -836,12 +836,12 @@ across commuting gates, can change the final count.
 
 Trials share numeric gate matrices and compute Weyl coordinates on demand. They
 also share gate costs when these are independent of the routing edge. Each trial
-evaluates fusion in its own layout.
+evaluates fusion and refines its layout independently.
 
-Two trials that finish a traversal in the same direction with the same layout
-would take the same route back. The later trial can stop if the earlier one
-reached this layout in its first round. The earlier trial has at least as many
-rounds left and wins ties.
+The first starting layout is the primary one. It can be an embedding, a greedy
+placement or the identity. Ties favor this trial. For other ties the mapper
+compares the refined site assignments in program qubit order. Reordering the
+other starts leaves the ranking unchanged.
 
 The mapper saves the SWAP sequences found by each trial and replays the winner
 without repeating the searches. The extra storage scales with the wire records
@@ -863,8 +863,8 @@ strategy inside branches and loops, counting each body once. This requires a
 native cost estimate, nonzero lookahead, refinement rounds and search storage.
 
 A fixed window can omit some ready pairs on wide circuits. The mapper tries both
-the full layer and the fixed window from the winning placement. If a later trial
-took the lead, the mapper also tries the full layer from the best earlier
+the full layer and the fixed window from the winning placement. If the primary
+trial loses, the mapper also tries the full layer from the next best distinct
 placement. A placement that works well for one pair can be worse for several
 ready pairs. The mapper also tries a decay factor of 0.85 to give later
 interactions more weight. The mapper ranks refinements by estimated native

@@ -601,8 +601,9 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     the interaction weights.
 
     The `ntrials` option sets the number of starting layouts to generate.
-    The pass tries the greedy layout when available, then identity if a slot
-    remains, and fills the rest of the slots with seeded random layouts.
+    The primary trial starts from an embedding, a greedy layout or the
+    identity. If a slot remains, the mapper tries the identity and fills
+    the remaining slots with seeded random layouts.
     A distinct embedding can replace the last random start. When no embedding
     fills that slot, the mapper tries up to four exchanges
     in the greedy layout. A budget of one million pair and neighbor visits
@@ -615,14 +616,11 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     a forward traversal needs no SWAPs or a round returns to its starting
     layout. If the entry block has no two-qubit gates and its only control
     flow is `scf.for`, a forward traversal suffices. Each loop restores its
-    incoming layout.
-    After either traversal a trial can stop if an earlier trial reached
-    the same layout in the same direction in its first round. Both would
-    refine the same layout, and the earlier trial wins ties. With zero
-    rounds the starting layouts are compared directly.
+    incoming layout. With zero rounds the mapper compares the starting
+    layouts directly.
 
-    The last forward traversal can stop once its cost exceeds a score
-    retained by the same trial or an earlier start. The mapper excludes
+    Each trial refines its layout independently. Its last forward traversal
+    can stop once the cost exceeds its best score. The mapper excludes
     gates that can still fuse and keeps ties for further refinement.
 
     The mapper records the SWAPs found by each search and replays the
@@ -640,9 +638,9 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     program qubits. If no pair becomes adjacent within `nlookahead` SWAPs,
     the mapper discards the sequence and runs A* on the leading pair.
 
-    If a later trial took the lead, the mapper also tries the full layer
-    from the best earlier placement. Other refinements use a fixed window
-    and a decay factor of 0.85 for longer lookahead. When the program is
+    If the primary trial loses, the mapper also tries the full layer
+    from the next best distinct placement. Other refinements use a fixed
+    window and a decay factor of 0.85 for longer lookahead. When the program is
     wider than the window, the mapper can try up to one interaction per
     program qubit from the same starting layout. A changed placement from
     the longer lookahead also gets a window refinement. Each search uses
@@ -688,7 +686,8 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
 
     The pass ranks candidates by estimated native two-qubit count, then estimated
     qubit-dependency depth. Within a trial, the latest equally scoring layout
-    wins. Across trials, the earliest equally scoring trial wins.
+    wins. Across trials, ties favor the primary trial, then the
+    lexicographically smallest refined site assignment in program qubit order.
     Counts are static: loop bodies and branch arms contribute their operations
     without execution frequencies. Depth is the maximum within any block; it
     excludes classical scheduling and is not a runtime control-flow bound.
