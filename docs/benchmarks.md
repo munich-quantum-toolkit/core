@@ -1086,10 +1086,12 @@ print(counts)
 
 The `toffoli-heavy` family computes the three-party generalized inner product
 {cite:p}`podolskiiInnerProductSet2020`. Set `triples` to a positive number $n$
-of disjoint triples of data qubits. The default is two. Hadamard gates prepare
-the data in a uniform superposition. Starting with a target in $|0\rangle$, the
-circuit flips it for each triple in $|111\rangle$. The one-bit `result` is the
-parity of the number of such triples.
+of disjoint triples of data qubits. The default is two.
+
+The benchmark uses Hadamard gates to prepare the data in a uniform
+superposition. Starting with a target in $|0\rangle$, the circuit flips it for
+each triple in $|111\rangle$. The one-bit `result` is the parity of the number
+of such triples.
 
 Each triple flips the target independently with probability $1/8$, so each
 multiplies $P(0)-P(1)$ by $1-2/8=3/4$. Thus $P(1)=(1-(3/4)^n)/2$.
