@@ -50,7 +50,7 @@ def test_block_encoding() -> None:
 
 @pytest.mark.parametrize("triples", [1, 2])
 def test_toffoli_heavy(triples: int) -> None:
-    """Check the coherent oracle and each released scratch qubit after a binary jeff round trip."""
+    """Check for swapped controls, relative phases, and dirty scratch qubits that sampling can miss."""
     benchmark = toffoli_heavy.ToffoliHeavy(toffoli_heavy.Options(triples=triples))
     payload = benchmark.generate().to_qco().to_jeff().to_bytes()
     program = JeffProgram.from_bytes(payload).to_qco()
