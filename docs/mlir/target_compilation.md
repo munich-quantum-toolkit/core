@@ -94,15 +94,6 @@ See [placement and routing](#placement-and-routing) for site eligibility and
 [resonator-mediated compilation](#resonator-mediated-compilation) for MOVE
 routing on supported devices.
 
-### Scratch qubits in loops
-
-Device compilation can reuse a site across iterations of an `scf.for` loop in
-the entry block. After inlining helpers, each single-qubit allocation and its
-release must be in the loop body. The compiler reserves one qubit per allocation
-site and resets it at release so the next iteration starts in $|0\rangle$. The
-target must support the resulting resets. Allocate registers and qubits for
-other nested control flow in the entry block.
-
 ### Unused qubits
 
 Device compilation removes unused qubits before checking whether the program
@@ -123,12 +114,12 @@ print(f"Selected format: {compiled.program_format}")
 ```
 
 Device defaults prefer QPY when a supported Qiskit version is installed,
-OpenQASM 3, Adaptive Profile QIR (binary, then text), IQM JSON, Base Profile QIR
-(binary, then text), then OpenQASM 2. An environment selects an executable
-device format and can be reused for compilation and serialization. `output`
-selects an inspection or interchange representation. `QC_IMPORT` and raw `QCO`
-stop before target compilation and cannot take a target. jeff output does not
-retain hardware placement.
+OpenQASM 3, the QIR Adaptive Profile, IQM JSON, the QIR Base Profile, then
+OpenQASM 2. For each QIR profile, the compiler prefers bitcode over text. An
+environment selects an executable device format and can be reused for
+compilation and serialization. `output` selects an inspection or interchange
+representation. `QC_IMPORT` and raw `QCO` stop before target compilation and
+cannot take a target. jeff output does not retain hardware placement.
 
 OpenQASM includes its standard gate library. Targeted output retains native
 calls; nonstandard names require receiver definitions, and standard names must
@@ -462,6 +453,13 @@ An attached layout still requires space for every input. When the remaining
 qubits or fixed sites do not fit, the compiler keeps the physical graph. This
 allows native gates on a connected pair alongside independent readout on an
 isolated site.
+
+An `scf.for` loop in the entry block can reuse one scratch qubit per allocation
+site across all iterations. After inlining, the loop body must allocate and
+release each qubit directly. The compiler moves the allocation before the loop
+and resets the qubit at release so the next iteration starts in $|0\rangle$. The
+target must support reset. Allocate registers and qubits for other nested
+control flow in the entry block.
 
 When CZ is available on every routing edge, its operand order alone cannot
 improve the cost of an adjacent placement. The mapper can skip ranking such

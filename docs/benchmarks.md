@@ -229,8 +229,9 @@ print("Program:", program_path.name)
 print("Manifest:", manifest_path.name)
 ```
 
-Compile the generated program for DDSIM, then simulate its Adaptive QIR program.
-Simulation prints counts JSON that the evaluator accepts directly.
+Compile the generated program for DDSIM and simulate the resulting bitcode. This
+example uses the QIR Adaptive Profile. Simulation prints counts JSON that the
+evaluator accepts directly.
 
 ```{code-cell} ipython3
 compiled_path = root / "circuit.bc"
@@ -900,9 +901,9 @@ and case IDs distinguish widths:
 
 #### Compile and execute the retry loop
 
-Four data qubits and one ancilla give five qubits in this example. DDSIM
-executes the generated program through Adaptive QIR. See {doc}`getting_started`
-for the basic compile-and-submit workflow and {doc}`installation` for setup.
+Four data qubits and one ancilla give five qubits in this example. Let the
+compiler select the execution format for DDSIM. See {doc}`getting_started` for
+the basic compile-and-submit workflow and {doc}`installation` for setup.
 
 ```{code-cell} ipython3
 from mqt.core.bench import repeat_until_success

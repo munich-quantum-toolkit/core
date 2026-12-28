@@ -461,8 +461,11 @@ static bool inlinePrivateGate(ModuleOp moduleOp, func::FuncOp entry,
   return true;
 }
 
-// Placement needs a fixed set of wires. Give each loop-local allocation one
-// slot and reset it at release so the next iteration starts in |0⟩.
+/// Reuse scratch qubits across iterations of entry-block `scf.for` loops.
+///
+/// Placement needs a fixed set of wires. Move each single-qubit allocation
+/// out of the loop if the same block releases the qubit. Reset it at release
+/// so the next iteration starts in |0⟩.
 static LogicalResult reuseLoopScratch(func::FuncOp entry) {
   DenseMap<Value, Value> origins;
   if (failed(qco::collectWireOrigins(entry, origins))) {
@@ -698,7 +701,6 @@ private:
         return signalPassFailure();
       }
     }
-
     if (hasScratch && entry && entry.getBody().hasOneBlock() &&
         failed(reuseLoopScratch(entry))) {
       return signalPassFailure();

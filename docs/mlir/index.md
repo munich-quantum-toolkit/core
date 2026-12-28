@@ -60,11 +60,10 @@ When writing IR or a transformation, observe these requirements:
 - A program with an entry point may allocate scratch qubits in a helper or a
   nested block. Release them in the block that allocates them. Allocations in
   the entry block of the entry point may live until the program ends. Mapping
-  and Base QIR require all dynamic allocations in that entry block. Before
-  mapping, [device compilation](target_compilation.md#scratch-qubits-in-loops)
-  can reuse a qubit across iterations of a counted loop. Adaptive QIR can
-  allocate and release scratch qubits on each execution of a helper, branch or
-  loop body when the target supports dynamic qubit management.
+  and compilation for the QIR Base Profile require all dynamic qubit allocations
+  in that block. Before mapping, the compiler can move scratch allocations out
+  of counted loops. With the QIR Adaptive Profile, local allocations can remain
+  in place if the target supports dynamic qubit management.
 - Quantum operands of a gate or helper call denote disjoint resources. A
   register and one of its elements cannot be separate operands of the same call.
   Multiple references to a qubit are allowed when used sequentially.
@@ -129,7 +128,7 @@ single bit determines the position, only its two possible values participate.
 More general indices can require one comparison per candidate wire. When
 submitting a runtime view to an all-to-all device with uniform gate support,
 select `ProgramFormat.QIR_ADAPTIVE_MODULE` for indexed placement. The DDSIM CLI
-uses adaptive QIR for QCO and JEFF inputs to `simulate`.
+uses the QIR Adaptive Profile for QCO and jeff inputs to `simulate`.
 
 For example, this helper borrows one qubit. The caller restores it before
 passing the complete register to the next loop iteration:
