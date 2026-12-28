@@ -15,6 +15,7 @@
 #include "bench/QFTAdder.hpp"
 #include "bench/QPE.hpp"
 #include "bench/Shor.hpp"
+#include "bench/ToffoliHeavy.hpp"
 #include "bench/WState.hpp"
 #include "mqt/Compiler/Programs.h"
 #include "mqt/Compiler/Target.h"
@@ -22,6 +23,7 @@
 #include "mqt/bench/Generate.h"
 
 #include "PortableExecution.h"
+#include "TestUtils.h"
 #include "support/TestSupport.hpp"
 
 #include "gtest/gtest.h"
@@ -168,6 +170,27 @@ static void expectStaticTargetExecution(const Benchmark& benchmark) {
   MQT_ASSERT_SUCCESS(compiled);
   expectOpenQASMSampling(benchmark, std::get<OpenQASMProgram>(*compiled).source,
                          2048);
+}
+
+TEST(GenerateProgramTest, ExecutesToffoliHeavyWithCleanScratch) {
+  test::expectSamplingMatchesReference(
+      llvm::cantFail(ToffoliHeavy::create({.triples = 1})));
+  const auto benchmark = llvm::cantFail(ToffoliHeavy::create());
+  expectPortableExecution(benchmark, 2048);
+  expectStaticTargetExecution(benchmark);
+}
+
+TEST(GenerateProgramTest, SerializesWideToffoliHeavyWithCompactLoops) {
+  constexpr size_t maxTriples = std::numeric_limits<int32_t>::max() / 3;
+  const auto wide =
+      llvm::cantFail(ToffoliHeavy::create({.triples = maxTriples}));
+  test::expectJeffRoundTrip(test::expectStructuredCircuit(wide));
+  auto oversized = ::mqt::test::value(test::generateQCO(
+      llvm::cantFail(ToffoliHeavy::create({.triples = maxTriples + 1}))));
+  const auto info = oversized.inspect();
+  EXPECT_EQ(info.numQubits, 3 * (maxTriples + 1) + 2);
+  EXPECT_EQ(info.gateCounts.at("ccx"), 3U);
+  EXPECT_TRUE(mlir::failed(std::move(oversized).intoJeff()));
 }
 
 TEST(GenerateProgramTest, CompilesRuntimePhasesForStaticTargets) {

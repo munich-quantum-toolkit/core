@@ -29,8 +29,16 @@ using ::mqt::test::value;
 
 TEST(GenerateProgramTest, SamplesBlockEncodingAgainstReference) {
   test::expectSamplingMatchesReference(value(BlockEncoding::create()));
-  test::expectPortableExecution(value(BlockEncoding::create({.dataQubits = 3})),
-                                2048);
+  const auto benchmark = value(BlockEncoding::create({.dataQubits = 3}));
+  test::expectPortableExecution(benchmark, 2048);
+
+  // Skipping the same wire in both loops preserves the distribution.
+  auto program = value(test::generateQCO(benchmark));
+  ASSERT_TRUE(mlir::succeeded(
+      program.runPassPipeline("func.func(quantum-loop-unroll)")));
+  const auto counts = program.inspect().gateCounts;
+  EXPECT_EQ(counts.at("cx"), 5U);
+  EXPECT_EQ(counts.at("h"), 1U);
 }
 
 TEST(GenerateProgramTest, SerializesWideBlockEncodingWithCompactLoops) {

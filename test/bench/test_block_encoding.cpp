@@ -16,12 +16,12 @@
 
 #include "gtest/gtest.h"
 
+#include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <string>
 #include <system_error>
 
 namespace mqt::bench {
@@ -73,17 +73,16 @@ TEST(BlockEncoding, RoundTripsJSON) {
   const auto restored = test::fromManifest<BlockEncoding>(manifest);
   EXPECT_EQ(toManifestJSON(restored), manifest);
   EXPECT_EQ(restored.options().dataQubits, 5U);
-  EXPECT_NE(manifest.find(R"("model":"block_encoding")"), std::string::npos);
-  EXPECT_NE(manifest.find(R"("parameters":{"data_qubits":5})"),
-            std::string::npos);
+  EXPECT_TRUE(
+      llvm::StringRef(manifest).contains(R"("model":"block_encoding")"));
+  EXPECT_TRUE(
+      llvm::StringRef(manifest).contains(R"("parameters":{"data_qubits":5})"));
 }
 
 TEST(BlockEncoding, DescribesJSONSchema) {
   const auto schema = llvm::cantFail(describeBenchmarkJSON("block-encoding"));
-  EXPECT_NE(
-      schema.find(
-          R"("data_qubits":{"default":1,"maximum":9223372036854775807,"minimum":1,"type":"integer"})"),
-      std::string::npos);
+  EXPECT_TRUE(llvm::StringRef(schema).contains(
+      R"("data_qubits":{"default":1,"maximum":9223372036854775807,"minimum":1,"type":"integer"})"));
 }
 
 TEST(BlockEncoding, RejectsInvalidJSONParameters) {

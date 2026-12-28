@@ -11,15 +11,12 @@
 #include "bench/ToffoliHeavy.hpp"
 
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
-#include "mqt/Dialect/QC/IR/QCDialect.h"
+#include "mqt/Dialect/QC/IR/QCOps.h"
 
 #include "Programs.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
-#include "mlir/Dialect/Func/IR/FuncOps.h"
-#include "mlir/IR/Types.h"
 #include "mlir/IR/Value.h"
-#include "mlir/IR/ValueRange.h"
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/SmallVector.h"
@@ -39,23 +36,16 @@ SmallVector<Value> toffoliHeavy(qc::QCProgramBuilder& builder,
   auto one = builder.indexConstant(1);
   auto two = builder.indexConstant(2);
 
-  // Uncompute each call's scratch qubit before the builder releases it.
-  auto c3x = builder.createFunction(
-      "c3x", SmallVector<Type>(4, qc::QubitType::get(builder.getContext())),
-      [&](ValueRange qubits) {
-        auto scratch = builder.allocQubit();
-        builder.mcx({qubits[0], qubits[1]}, scratch);
-        builder.mcx({scratch, qubits[2]}, qubits[3]);
-        builder.mcx({qubits[0], qubits[1]}, scratch);
-        return SmallVector<Value>{};
-      });
-
   builder.scfFor(0, size, 3, [&](Value i) {
     auto a = builder.loadQubit(data, i);
     auto b = builder.loadQubit(data, arith::AddIOp::create(builder, i, one));
     auto c = builder.loadQubit(data, arith::AddIOp::create(builder, i, two));
     builder.h(a).h(b).h(c);
-    builder.call(c3x, {a, b, c, target});
+    auto scratch = qc::AllocOp::create(builder);
+    builder.mcx({a, b}, scratch);
+    builder.mcx({scratch, c}, target);
+    builder.mcx({a, b}, scratch);
+    qc::DeallocOp::create(builder, scratch);
   });
   builder.measure(target, result, 0);
   return {result};

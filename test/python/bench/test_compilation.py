@@ -36,8 +36,6 @@ def test_block_encoding() -> None:
     program = block_encoding.BlockEncoding(block_encoding.Options(data_qubits=3)).generate().to_qco()
     program.run_pass_pipeline("func.func(quantum-loop-unroll)")
     circuit = program.to_qiskit()
-    # Reading out the parity needs at most one Hadamard across all data qubits.
-    assert circuit.count_ops().get("h", 0) <= 1
     first = next(i for i, op in enumerate(circuit.data) if op.name == "measure")
     assert circuit.data[first].qubits == (circuit.qubits[0],)
     del circuit.data[first:]
@@ -55,7 +53,7 @@ def test_toffoli_heavy(triples: int) -> None:
     payload = benchmark.generate().to_qco().to_jeff().to_bytes()
     program = JeffProgram.from_bytes(payload).to_qco()
     # Expose each scratch lifetime on a separate wire so a dirty release remains observable.
-    program.run_pass_pipeline("func.func(quantum-loop-unroll),inline")
+    program.run_pass_pipeline("func.func(quantum-loop-unroll)")
     circuit = program.to_qiskit()
     target = 3 * triples
     assert circuit.num_qubits == target + 1 + triples
@@ -63,18 +61,27 @@ def test_toffoli_heavy(triples: int) -> None:
     assert circuit.data[first].qubits == (circuit.qubits[target],)
     del circuit.data[first:]
 
-    # Cancel preparation on the low data wires. Both target inputs have all high scratch bits zero.
-    preparation = QuantumCircuit(target)
+    # Placement reuses one scratch wire and may reorder every input.
+    device = CompilerTarget(
+        target + 2,
+        connectivity=CompilerTarget.Connectivity.all_to_all(),
+        native_operations=CompilerTarget.NativeOperations.unrestricted(),
+    )
+    placed = compile_program(benchmark.generate(), target=device, output=OutputFormat.QISKIT)
+    assert placed.num_qubits == target + 2
+    placed.remove_final_measurements(inplace=True)
+
+    # Undo the expected parity permutation on the rows with clean scratch.
+    preparation = QuantumCircuit(target + 1)
     preparation.h(range(target))
-    circuit.compose(preparation, front=True, inplace=True)
     inputs = np.arange(1 << (target + 1))
     outputs = inputs.copy()
     for offset in range(0, target, 3):
         outputs ^= ((inputs >> offset) & 7 == 7) << target
-    # Unit magnitude leaves no amplitude on any other output. The phase must be common to all inputs.
-    amplitudes = Operator(circuit).data[outputs, inputs]
-    np.testing.assert_allclose(amplitudes, amplitudes[0], atol=1e-12, rtol=0)
-    assert abs(amplitudes[0]) == pytest.approx(1.0, abs=1e-12)
+    expected = Operator(preparation)
+    for actual in (Operator(circuit), Operator.from_circuit(placed)):
+        # A unitary block leaves no amplitude on dirty scratch outputs.
+        assert Operator(actual.data[outputs, : len(outputs)]).equiv(expected, atol=1e-12, rtol=0)
 
 
 @pytest.mark.parametrize("method", [Method.GROUPED, Method.SEPARATE, None])
