@@ -224,12 +224,21 @@ TEST(ProgramInspection, MeasurementWaitsForItsBitAcrossTensorOperations) {
       cbit.write %b, %c : i1, !cbit.reg<1>
       %h = qco.h %z : !qco.qubit
       %full = qtensor.insert %h into %rest[%i] : tensor<1x!qco.qubit>
-      %final, %s = qtensor.extract %full[%i] : tensor<1x!qco.qubit>
       %u = qco.static 2 : !qco.qubit
-      %t, %v = qco.if %a args(%p = %s, %q0 = %u) -> (!qco.qubit, !qco.qubit) {
+      %cond = arith.constant true
+      %reg, %w = qco.if %cond args(%t0 = %full, %q0 = %u) -> (tensor<1x!qco.qubit>, !qco.qubit) {
+        %r0, %s0 = qtensor.extract %t0[%i] : tensor<1x!qco.qubit>
+        %t1 = qtensor.insert %s0 into %r0[%i] : tensor<1x!qco.qubit>
+        %w0 = qco.x %q0 : !qco.qubit
+        qco.yield %t1, %w0 : tensor<1x!qco.qubit>, !qco.qubit
+      } else args(%t0 = %full, %q0 = %u) {
+        qco.yield %t0, %q0 : tensor<1x!qco.qubit>, !qco.qubit
+      }
+      %final, %s = qtensor.extract %reg[%i] : tensor<1x!qco.qubit>
+      %t, %v = qco.if %a args(%p = %s, %q0 = %w) -> (!qco.qubit, !qco.qubit) {
         %z0 = qco.x %q0 : !qco.qubit
         qco.yield %p, %z0 : !qco.qubit, !qco.qubit
-      } else args(%p = %s, %q0 = %u) {
+      } else args(%p = %s, %q0 = %w) {
         qco.yield %p, %q0 : !qco.qubit, !qco.qubit
       }
       %a0, %a1, %a2 = qco.rccx %t, %x, %v : !qco.qubit, !qco.qubit, !qco.qubit
@@ -242,8 +251,8 @@ TEST(ProgramInspection, MeasurementWaitsForItsBitAcrossTensorOperations) {
   )");
   MQT_ASSERT_SUCCESS(qco);
   const auto info = qco->inspect();
-  expectCounts(info, 4, 0, {{"measure", 2}, {"h", 1}, {"x", 1}, {"rccx", 1}});
-  // Both arms forward %s, so the conditional X need not wait for %z.
+  expectCounts(info, 5, 0, {{"measure", 2}, {"h", 1}, {"x", 2}, {"rccx", 1}});
+  // Neither conditional uses the measured wire, so neither waits for %h.
   EXPECT_EQ(info.depth, 4);
   auto qc = std::move(*qco).intoQC();
   ASSERT_TRUE(mlir::succeeded(qc));
@@ -514,6 +523,9 @@ TEST(ProgramInspection, ConditionalLayers) {
   checkCircuit(bits + "if (c[0] && c[1]) x q[2]; if (c[1]) x q[3];", 4);
   checkCircuit("bit c = measure q[0]; bool saved = c; h q[1]; h q[1]; "
                "c = measure q[1]; if (saved) x q[2];",
+               3, /*canonicalize=*/true);
+  checkCircuit("bit c = measure q[0]; bool saved = c; if (saved) x q[1]; "
+               "c = measure q[2]; bit dst = saved;",
                3, /*canonicalize=*/true);
   checkCircuit(bits + "float a = float(c[0]); if (c[1]) rx(a) q[1];", 3);
   checkCircuit("gate foo a { h a; } bit c; if (c) inv @ foo q[0];",

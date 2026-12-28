@@ -113,7 +113,12 @@ struct CircuitDepth {
     std::optional<unsigned> source = std::nullopt;
   };
   DenseMap<Value, Layers> ready;
-  SmallVector<std::pair<Slot, bool>> sources; // Slot and saved-value flag.
+  struct Source {
+    Slot slot;
+    unsigned width;
+    bool saved; // Non-copy users keep the original layer.
+  };
+  SmallVector<Source> sources;
   struct Bit {
     size_t readable = 0;
     size_t writable = 0;
@@ -127,9 +132,9 @@ struct CircuitDepth {
   bool hasControlFlow = false;
   size_t start = 0;
   SmallVector<Value, 4> references;
-  llvm::SmallSetVector<Value, 4> reads;
+  llvm::SmallSetVector<unsigned, 4> reads;
   SmallVector<std::pair<Slot, bool>, 4> touched;
-  DenseMap<Value, SmallVector<Value, 2>> dependencies;
+  DenseMap<Value, SmallVector<unsigned, 2>> dependencies;
 
   void touch(Slot slot, unsigned width, bool write, unsigned source = 0) {
     for (unsigned i = 0; i < width; ++i) {
@@ -147,7 +152,7 @@ struct CircuitDepth {
     const auto state = ready.lookup(value);
     start = std::max(start, state.available);
     if (state.source) {
-      reads.insert(value);
+      reads.insert(*state.source);
     } else if (auto it = dependencies.find(value); it != dependencies.end()) {
       reads.insert_range(it->second);
       if (value.hasOneUse()) {
@@ -203,14 +208,19 @@ struct CircuitDepth {
     auto root = roots.lookup_or(input, input);
     roots.erase(input);
     roots[output] = root;
+    const bool insert = isa<qtensor::InsertOp>(output.getDefiningOp());
+    // Only an extract whose qubit is used contributes to this layer.
+    if (lastYield != nullptr && (insert || forwarded(qubit))) {
+      return true;
+    }
     auto& cell = elements[{root, *at}];
     if (lastYield != nullptr) {
       if (!cell) {
         cell = qubit;
       }
       references.push_back(cell);
-      capture(cell);
-    } else if (output.getDefiningOp<qtensor::InsertOp>()) {
+      start = std::max(start, ready.lookup(cell).available);
+    } else if (insert) {
       cell = qubit;
     } else if (cell) {
       ready[qubit] = ready.lookup(cell);
@@ -234,10 +244,16 @@ struct CircuitDepth {
     if (write) {
       ++pos;
     }
-    if (lastYield != nullptr && write) {
-      advances = true;
-      touch(target, width, /*write=*/true);
-      capture(value);
+    const auto id = static_cast<unsigned>(sources.size());
+    if (lastYield != nullptr) {
+      if (write) {
+        advances = true;
+        touch(target, width, /*write=*/true);
+        capture(value);
+      } else {
+        reads.insert(id);
+        sources.push_back({target, width, false});
+      }
       return true;
     }
     size_t layer = 0;
@@ -270,9 +286,9 @@ struct CircuitDepth {
       }
       wait(target, /*read=*/false);
       if (state.source) {
-        const auto& [source, saved] = sources[*state.source];
-        wait(source, /*read=*/true);
-        assign(source, saved);
+        const auto& source = sources[*state.source];
+        wait(source.slot, /*read=*/true);
+        assign(source.slot, source.saved);
       }
       state.copied = layer;
       assign(target);
@@ -292,8 +308,7 @@ struct CircuitDepth {
       return true;
     }
     // A copy after the next register write needs a snapshot.
-    auto* next =
-        lastYield != nullptr || pos == pending.size() ? nullptr : pending[pos];
+    auto* next = pos == pending.size() ? nullptr : pending[pos];
     bool saved = false;
     for (auto* user : value.getUsers()) {
       if (!isa<cbit::StoreOp, cbit::WriteOp>(user)) {
@@ -301,15 +316,17 @@ struct CircuitDepth {
       } else if (next != nullptr) {
         auto* owner = next->getBlock()->findAncestorOpInBlock(*user);
         if (next->isBeforeInBlock(owner)) {
+          // Earlier conditions still depend on the live bit.
+          if (hasControlFlow) {
+            dependencies[value].push_back(id);
+            sources.push_back({target, width, true});
+          }
           return true;
         }
       }
     }
-    result.source = static_cast<unsigned>(sources.size());
-    sources.push_back({target, saved});
-    if (lastYield != nullptr) {
-      reads.insert(value);
-    }
+    result.source = id;
+    sources.push_back({target, width, saved});
     return true;
   }
 
@@ -361,11 +378,9 @@ struct CircuitDepth {
       }
       op = std::exchange(lastYield, nullptr)->getParentOp();
       addLayer = std::exchange(advances, false);
-      for (auto value : reads) {
-        const auto index = *ready.at(value).source;
-        touch(sources[index].first,
-              cast<IntegerType>(value.getType()).getWidth(), /*write=*/false,
-              index);
+      for (auto index : reads) {
+        const auto& source = sources[index];
+        touch(source.slot, source.width, /*write=*/false, index);
       }
       if (addLayer) {
         const auto end = layer + 1;
@@ -406,18 +421,18 @@ struct CircuitDepth {
     return true;
   }
 
-  // Follow the sole use through nested conditionals. Yields preserve the wire.
+  // Follow the sole use through nested conditionals to a yield or reinsertion.
   static bool forwarded(Value value) {
     while (auto cond = dyn_cast<qco::IfOp>(*value.user_begin())) {
-      // Skip the condition.
-      const auto i = value.use_begin()->getOperandNumber() - 1;
+      const auto i = value.use_begin()->getOperandNumber() -
+                     cond.getQubits().getBeginOperandIndex();
       if (!forwarded(cond.thenBlock()->getArgument(i)) ||
           !forwarded(cond.elseBlock()->getArgument(i))) {
         return false;
       }
       value = cond.getLinearResults()[i];
     }
-    return isa<qco::YieldOp>(*value.user_begin());
+    return isa<qco::YieldOp, qtensor::InsertOp>(*value.user_begin());
   }
 
   bool enter(Operation* op) {
