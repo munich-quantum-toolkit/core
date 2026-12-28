@@ -522,27 +522,29 @@ TEST(ProgramInspection, ModifierWaitsForCapturedMeasurement) {
               2);
 }
 
-TEST(ProgramInspection, SavedMeasurementDoesNotReserveLaterDestination) {
-  // Forwarding the load of c makes the final copy use the measurement
-  // result directly. It still cannot reserve dst for the first measurement.
-  auto qc = mlir::QCProgram::fromOpenQASMString(R"(
-    OPENQASM 3.0; include "stdgates.inc";
-    qubit[3] q; bit c; bit dst;
-    c = measure q[0];
-    bool saved = c;
-    dst = measure q[1];
-    rx(float(dst)) q[2];
-    dst = saved;
-  )");
-  MQT_ASSERT_SUCCESS(qc);
-  EXPECT_EQ(qc->inspect().depth, 2);
-  auto qco = std::move(*qc).intoQCO();
-  ASSERT_TRUE(mlir::succeeded(qco));
-  EXPECT_EQ(qco->inspect().depth, 2);
-  mlir::PassManager manager(qco->module().getContext());
-  manager.addPass(mlir::createCanonicalizerPass());
-  ASSERT_TRUE(mlir::succeeded(manager.run(qco->module())));
-  EXPECT_EQ(qco->inspect().depth, 2);
+TEST(ProgramInspection, ForwardedMeasurements) {
+  const auto check = [](const std::string& body, size_t depth) {
+    SCOPED_TRACE(body);
+    auto qc = mlir::QCProgram::fromOpenQASMString(
+        R"(OPENQASM 3.0; include "stdgates.inc"; qubit[4] q; )" + body);
+    MQT_ASSERT_SUCCESS(qc);
+    EXPECT_EQ(qc->inspect().depth, depth);
+    auto qco = std::move(*qc).intoQCO();
+    ASSERT_TRUE(mlir::succeeded(qco));
+    EXPECT_EQ(qco->inspect().depth, depth);
+    mlir::PassManager manager(qco->module().getContext());
+    manager.addPass(mlir::createCanonicalizerPass());
+    ASSERT_TRUE(mlir::succeeded(manager.run(qco->module())));
+    EXPECT_EQ(qco->inspect().depth, depth);
+  };
+  // Forwarding a bit copy across an independent gate preserves the dependency.
+  check("bit[2] c; h q[0]; c[0] = measure q[0]; c[1] = measure q[1]; "
+        "h q[3]; c[0] = c[1]; c[1] = measure q[2];",
+        3);
+  // A saved measurement cannot reserve a later destination.
+  check("bit c; bit dst; c = measure q[0]; bool saved = c; "
+        "dst = measure q[1]; rx(float(dst)) q[2]; dst = saved;",
+        2);
 }
 
 TEST(ProgramInspection, MeasurementWaitsForItsBitAcrossTensorOperations) {

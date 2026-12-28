@@ -117,6 +117,7 @@ struct CircuitDepth {
     Value value;
     Value qubit;
     Slot source;
+    bool forwarded = false;
   } pending{};
 
   std::optional<Slot> slot(Value input, ValueRange indices, Value output = {}) {
@@ -188,7 +189,8 @@ struct CircuitDepth {
       ready[pending.qubit] = layer;
       ready[value] = layer;
       depth = std::max(depth, layer);
-      pending = {value, {}, target};
+      // Canonicalization can forward the result to one later bit copy.
+      pending = {value, {}, target, value.hasNUses(2)};
     } else {
       layer = std::max(layer, ready.lookup(value));
       if (value == pending.value) {
@@ -202,7 +204,9 @@ struct CircuitDepth {
 
   /// Classical expressions and barriers propagate layers without adding one.
   bool schedule(Operation* op, bool addLayer) {
-    pending = {};
+    if (!pending.forwarded) {
+      pending = {};
+    }
     size_t layer = 0;
     SmallVector<Value> references;
     for (auto input : op->getOperands()) {
