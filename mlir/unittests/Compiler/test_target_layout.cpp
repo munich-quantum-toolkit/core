@@ -614,6 +614,26 @@ TEST_F(CompilerPipelineTest, UntargetedVerificationRespectsItsQubitLimit) {
       << error;
 }
 
+TEST_F(CompilerPipelineTest, RejectsUnknownInputWidthBeforePlacement) {
+  auto program = QCOProgram::fromMLIRString(R"mlir(module {
+    func.func @main(%n: index) attributes {mqt.entry_point} {
+      %q = qtensor.alloc(%n) : tensor<?x!qco.qubit>
+      qtensor.dealloc %q : tensor<?x!qco.qubit>
+      return
+    }
+  })mlir");
+  MQT_ASSERT_SUCCESS(program);
+  program->setQubitsInitiallyZero(false);
+  auto result =
+      runDefaultPipeline(std::move(*program), ProgramFormat::QCOOptimized,
+                         TargetEnvironment(makeSparseUCZTarget(false),
+                                           makePayloadSpecification()));
+  ASSERT_FALSE(result);
+  const auto error = llvm::toString(result.takeError());
+  EXPECT_TRUE(StringRef(error).contains("fixed-width qubit registers"))
+      << error;
+}
+
 TEST_F(CompilerPipelineTest, KeepsIdleInputsOutsideTheInteractionGraph) {
   // Only sites 0 and 1 support CZ. Site 2 must still hold the idle input.
   using Capability = CompilerTarget::OperationCapability;

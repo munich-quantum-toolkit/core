@@ -368,12 +368,13 @@ prepareLayout(ModuleOp moduleOp, std::optional<size_t> siteCount,
     }
     auto tensor = dyn_cast<qtensor::AllocOp>(op);
     const auto size = tensor ? getConstantIntValue(tensor.getSize()) : 1;
-    if (!size || *size <= 0) {
-      return skip();
-    }
-    if (std::cmp_greater(*size, maxQubits - count)) {
+    if (!size || *size <= 0 || std::cmp_greater(*size, maxQubits - count)) {
       // Without a layout, placement counts only the extracted tensor slots.
       if (siteCount && mqt::hasArbitraryQubitInputs(moduleOp)) {
+        if (!size) {
+          return op->emitError("device placement for arbitrary inputs requires "
+                               "fixed-width qubit registers");
+        }
         return op->emitError()
                << "requires more program qubits than the target site count of "
                << maxQubits;
