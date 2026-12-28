@@ -217,20 +217,22 @@ struct Circuit {
                     bool forward) {
     auto block = dd::MatrixDD::one();
     while (!stop.stop_requested()) {
-      const auto* ready = llvm::find_if(zone, [&](auto wire) {
-        if (pending[wire].empty()) {
-          return false;
+      // A gate is ready when it leads one stack for each of its wires.
+      // Scan backwards so the first ready wire in the zone wins.
+      llvm::SmallDenseMap<size_t, unsigned> hits;
+      auto ready = gates.size();
+      for (const auto wire : llvm::reverse(zone)) {
+        if (!pending[wire].empty()) {
+          const auto i = pending[wire].back();
+          if (++hits[i] == gates[i].wires.size()) {
+            ready = i;
+          }
         }
-        const auto i = pending[wire].back();
-        const auto& wires = gates[i].wires;
-        return llvm::all_of(wires, [&](auto q) {
-          return pending[q].back() == i && llvm::is_contained(zone, q);
-        });
-      });
-      if (ready == zone.end()) {
+      }
+      if (ready == gates.size()) {
         break;
       }
-      auto& gate = gates[pending[*ready].back()];
+      auto& gate = gates[ready];
       if (block.isOneTerminal()) {
         block = gate.matrix;
       } else {
