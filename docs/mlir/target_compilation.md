@@ -504,6 +504,12 @@ controlled phase gates at other supported angles. Native calls respect the
 operand order advertised for each pair. On a pair that supports CX in both
 directions, native synthesis can lower a SWAP to three alternating CX gates.
 
+On an explicit coupling graph, fusion can use CZ or RZZ before placement even
+when each edge lists only one operand order. Exchanging the operands preserves
+the gate, so synthesis can choose the supported order after placement. For
+directional gates such as CX and RZX, fusion still requires both orders before
+placement.
+
 After routing, fixed gates can turn a two-qubit Pauli rotation into a
 single-qubit rotation even when the angle is unknown. For example, an RZZ
 followed by a CX on the same pair is equivalent to that CX followed by an RZ on
