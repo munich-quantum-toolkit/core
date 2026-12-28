@@ -54,7 +54,7 @@ public:
   [[nodiscard]] size_t qubits() const noexcept;
   /// Return the ideal probability of a big-endian logical outcome.
   ///
-  /// Requires a binary outcome of output().width bits.
+  /// Requires a binary outcome of `output().width` bits.
   [[nodiscard]] double probability(std::string_view outcome) const;
   /// Compare sampled logical outcomes with the ideal distribution.
   [[nodiscard]] llvm::Expected<Evaluation> evaluate(const Counts& counts) const;

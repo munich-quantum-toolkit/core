@@ -60,7 +60,7 @@ public:
 
   /// Return the cut size of a big-endian logical outcome on the cycle.
   ///
-  /// Requires a binary outcome of output().width bits.
+  /// Requires a binary outcome of `output().width` bits.
   [[nodiscard]] size_t cutSize(std::string_view outcome) const;
   /// Score sampled cuts without computing an ideal output distribution.
   [[nodiscard]] llvm::Expected<QAOAEvaluation>
