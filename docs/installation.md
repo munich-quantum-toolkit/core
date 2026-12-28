@@ -99,9 +99,9 @@ development libraries and headers require a source installation.
 
 The wheels use portable CPU settings and the pinned LLVM/MLIR SDK with
 assertions and ABI-breaking checks disabled. Linux builds target manylinux_2_28
-using Clang 23.1.8, mold from the SDK, and ThinLTO. macOS builds use Apple Clang
-and ThinLTO with a macOS 13.3 deployment target. Windows wheels use Visual
-Studio’s clang-cl and lld-link with ThinLTO. Select the same tools with
+using Clang, mold from the SDK, and ThinLTO. macOS builds use Apple Clang and
+ThinLTO with a macOS 13.3 deployment target. Windows wheels use Visual Studio’s
+clang-cl and lld-link with ThinLTO. Select the same tools with
 `cmake --preset windows-clang` in an x64 or ARM64 Visual Studio 2026 developer
 shell with Clang and the MSVC 14.52 or newer C++ libraries installed. Python
 package builds in such a shell select this preset automatically.
@@ -262,8 +262,8 @@ downloads a compatible LLVM/MLIR SDK when none is available. See
 {ref}`setting-up-mlir` for supported platforms and offline builds.
 
 Local Release source builds default to `DEPLOY=OFF`, which enables native CPU
-tuning and LTO when the compiler supports them. To use mold from the SDK with
-matching Clang 23.1.8 on Linux, pass the same setting as the release wheels.
+tuning and LTO when the compiler supports them. To use mold from the SDK with a
+matching Clang on Linux, pass the same setting as the release wheels.
 
 ```console
 CC=clang-23 CXX=clang++-23 uv pip install mqt.core --no-binary mqt.core \
