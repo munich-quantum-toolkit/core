@@ -341,7 +341,7 @@ def test_qiskit_uninitialized_local() -> None:
     circuit.add_uninitialized_var(variable)
     with circuit.while_loop((circuit.clbits[0], True), None, None, None, label=None):
         circuit.store(variable, expr.lift(True))  # ruff: ignore[boolean-positional-value-in-call] - Qiskit requires a positional value.
-    with circuit.if_test(variable):
+    with circuit.if_test(expr.logic_and(circuit.clbits[0], variable)):
         circuit.x(0)
     with pytest.raises(RuntimeError, match="initialization"):
         QCProgram.from_qiskit(circuit)
