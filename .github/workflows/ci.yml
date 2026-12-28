@@ -61,6 +61,7 @@ jobs:
             "cmake/**",
             "pyproject.toml",
             "scripts/check_wheel_runtime.py",
+            "scripts/pgo/**",
             "docs/cpp_api.md"
           ]
         }
