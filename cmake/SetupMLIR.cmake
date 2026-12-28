@@ -9,8 +9,7 @@
 set(MQT_MLIR_SOURCE_INCLUDE_DIR "${PROJECT_SOURCE_DIR}/mlir/include")
 set(MQT_MLIR_BUILD_INCLUDE_DIR "${PROJECT_BINARY_DIR}/mlir/include")
 set(MQT_MLIR_MIN_VERSION "23.1" CACHE STRING "Required MLIR release series")
-option(MQT_CORE_AUTO_INSTALL_MLIR "Download LLVM/MLIR when no compatible SDK is found" ON)
-set(MQT_CORE_MLIR_VERSION "23.1.8" CACHE STRING "LLVM/MLIR version to download")
+include("${CMAKE_CURRENT_LIST_DIR}/InstallMLIR.cmake")
 get_property(_mqt_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
 string(TOUPPER "${CMAKE_BUILD_TYPE}" _mqt_build_type)
 set(_mqt_mlir_assertions_default OFF)
@@ -78,57 +77,7 @@ if(NOT MLIR_FOUND)
   set(_mqt_mlir_prefix
       "${PROJECT_BINARY_DIR}/_deps/llvm-${MQT_CORE_MLIR_VERSION}-${_mqt_mlir_assertions}")
 
-  # shortcut: setup-mlir selects the host SDK; target selection needs upstream cross-build support.
-  if(CMAKE_CROSSCOMPILING)
-    message(FATAL_ERROR "Automatic LLVM/MLIR setup supports native builds only. Set MLIR_DIR.")
-  endif()
-
-  if(NOT EXISTS "${_mqt_mlir_prefix}/.complete")
-    if(NOT MQT_CORE_AUTO_INSTALL_MLIR OR FETCHCONTENT_FULLY_DISCONNECTED)
-      message(
-        FATAL_ERROR "No compatible LLVM/MLIR SDK found and downloading is disabled. Set MLIR_DIR.")
-    endif()
-    include(FetchContent)
-    # Pin setup-mlir together with its version manifest.
-    fetchcontent_declare(
-      setup_mlir
-      URL
-        https://github.com/munich-quantum-software/setup-mlir/archive/5b120b8f6731c52c56f4aec985ff1aee99f4ee3c.tar.gz
-      URL_HASH SHA256=e5a0f736ee7715be4ad325a51005d6c1ce09bf963de3b7d6c7a802025c9418cd)
-    fetchcontent_makeavailable(setup_mlir)
-    if(WIN32)
-      set(_mqt_mlir_command
-          pwsh
-          -NoProfile
-          -ExecutionPolicy
-          Bypass
-          -File
-          "${setup_mlir_SOURCE_DIR}/installation/setup-mlir.ps1"
-          -llvm_version
-          "${MQT_CORE_MLIR_VERSION}"
-          -install_prefix
-          "${_mqt_mlir_prefix}")
-      if(NOT MQT_CORE_MLIR_ASSERTIONS)
-        list(APPEND _mqt_mlir_command -no_assertions)
-      endif()
-    else()
-      set(_mqt_mlir_command
-          bash
-          "${setup_mlir_SOURCE_DIR}/installation/setup-mlir.sh"
-          -v
-          "${MQT_CORE_MLIR_VERSION}"
-          -p
-          "${_mqt_mlir_prefix}"
-          -a
-          "${_mqt_mlir_assertions}")
-    endif()
-    message(
-      STATUS
-        "Installing LLVM/MLIR ${MQT_CORE_MLIR_VERSION} (assertions ${_mqt_mlir_assertions}) in ${_mqt_mlir_prefix}"
-    )
-    execute_process(COMMAND ${_mqt_mlir_command} COMMAND_ERROR_IS_FATAL ANY)
-    file(WRITE "${_mqt_mlir_prefix}/.complete" "")
-  endif()
+  mqt_install_mlir("${_mqt_mlir_prefix}" "${_mqt_mlir_assertions}")
 
   # Do not cache these paths: changing the requested SDK must select a new prefix.
   set(LLVM_DIR "${_mqt_mlir_prefix}/lib/cmake/llvm")
