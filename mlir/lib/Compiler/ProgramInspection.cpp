@@ -322,7 +322,6 @@ struct CircuitDepth {
         layer = std::max(layer, read ? bit.readable : bit.writable);
       }
     };
-    wait(target, !write);
     const auto assign = [&](Slot slot, bool replace, bool saved = false) {
       for (unsigned i = 0; i < width; ++i) {
         auto& bit = bits[{slot.first, slot.second + i}];
@@ -335,22 +334,30 @@ struct CircuitDepth {
     };
 
     auto [measured, qubit] = std::exchange(measurement, {});
-    if (write) {
+    if (write && value != measured) {
       // A copy synchronizes both slots. Other users keep the original layer.
-      if (value != measured) {
-        if (auto it = ready.find(value); it != ready.end()) {
-          auto& state = it->second;
-          layer = std::max({layer, state.available, state.copied});
-          if (state.source) {
-            const auto& [source, saved] = sources[*state.source];
-            wait(source, /*read=*/true);
-            assign(source, false, saved);
-          }
-          state.copied = layer;
-        }
-        assign(target, true);
+      Layers empty;
+      auto it = ready.find(value);
+      auto& state = it == ready.end() ? empty : it->second;
+      layer = std::max(state.available, state.copied);
+      if (!state.source && width == 1) {
+        auto& bit = bits[target];
+        state.copied = std::max(layer, bit.writable);
+        bit = {state.copied, state.copied, sources.size()};
         return true;
       }
+      wait(target, /*read=*/false);
+      if (state.source) {
+        const auto& [source, saved] = sources[*state.source];
+        wait(source, /*read=*/true);
+        assign(source, false, saved);
+      }
+      state.copied = layer;
+      assign(target, true);
+      return true;
+    }
+    wait(target, !write);
+    if (write) {
       // A measurement occupies its destination in the same layer.
       layer = std::max(layer + 1, ready.lookup(value).available);
       depth = std::max(depth, layer);
