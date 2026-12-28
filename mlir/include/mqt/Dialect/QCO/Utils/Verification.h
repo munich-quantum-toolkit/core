@@ -52,9 +52,9 @@ namespace mlir::qco {
 /// including the check that each ancilla returns to zero.
 ///
 /// Terminal readout uses a single alternating DD when all inputs are free
-/// and the measured sources match up to a permutation. Otherwise Alternating
-/// returns Unsupported. Construction handles those cases by building the two
-/// sets of effects separately.
+/// and the measured sources match up to a permutation. Otherwise Auto and
+/// Construction build the measurement effects separately. Alternating uses
+/// the relative map and its input support projector to compare the effects.
 enum class VerificationMethod : uint8_t {
   Construction,
   Alternating,

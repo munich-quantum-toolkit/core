@@ -328,7 +328,8 @@ struct Comparison {
       // onto at most four columns. Alternation builds the full miter first.
       const bool useMiter = automatic && width == *inputs && width > 3 &&
                             width - zero.count() > 2;
-      const bool alignOutputs = alternating || sampling || useMiter;
+      const bool alignOutputs =
+          (alternating && !readout) || sampling || useMiter;
       if (alignOutputs || readout) {
         if (alignOutputs && width != *inputs) {
           return func.emitError(
@@ -589,8 +590,10 @@ static void cancelCommon(Circuit& a, Circuit& b, bool suffix,
 }
 
 // Work backwards for coherent checks to compare B† A P with P on the
-// input columns P. Terminal readout needs A B† at the output instead.
-static LogicalResult alternate(Circuit& a, Circuit& b, Comparison& comparison) {
+// input columns P. For readout, build A P B† from the inputs instead.
+// Aligned, unrestricted readout only needs its off-block weight.
+static LogicalResult alternate(Circuit& a, Circuit& b, Comparison& comparison,
+                               bool effects = false) {
   auto& package = a.package;
   const auto& stop = comparison.options.limits.stop;
   const bool forward =
@@ -598,8 +601,8 @@ static LogicalResult alternate(Circuit& a, Circuit& b, Comparison& comparison) {
   if (!forward) {
     cancelCommon(a, b, /*suffix=*/false, comparison.zero);
   }
-  // By symmetry, a one-sided comparison needs no adjoints.
-  if (a.gates.empty()) {
+  // Only interchange the sides if they share the same output projectors.
+  if (!effects && a.gates.empty()) {
     a.gates.swap(b.gates);
     std::swap(a.scale, b.scale);
   }
@@ -611,6 +614,11 @@ static LogicalResult alternate(Circuit& a, Circuit& b, Comparison& comparison) {
   const auto amplification =
       std::exp2(.5 * static_cast<double>(comparison.zero.count()));
   Circuit relative(package);
+  if (effects) {
+    // Keep the input projector between the two circuits. Compression of
+    // this product would also perturb its support projector.
+    relative.replace(a.root);
+  }
   auto& miter = relative.root;
   while (a.remaining != 0 || b.remaining != 0) {
     // Favor the side with the larger fraction left after synthesis.
@@ -634,8 +642,8 @@ static LogicalResult alternate(Circuit& a, Circuit& b, Comparison& comparison) {
       }
       next = forward ? package.multiply(next, adjoint)
                      : package.multiply(adjoint, next);
-      if ((a.remaining != 0 || b.remaining != 0) && !next.isTerminal() &&
-          std::isfinite(amplification)) {
+      if (!effects && (a.remaining != 0 || b.remaining != 0) &&
+          !next.isTerminal() && std::isfinite(amplification)) {
         next = comparison.compress(package, next, amplification);
       }
       relative.replace(next);
@@ -644,6 +652,15 @@ static LogicalResult alternate(Circuit& a, Circuit& b, Comparison& comparison) {
   }
   if (stop.stop_requested()) {
     return failure();
+  }
+  if (effects) {
+    // M = A B† and M† M = B B† for the two input isometries A and B.
+    // Conjugating both sets of measurement effects by B preserves distance.
+    a.replace(miter);
+    b.replace(package.multiply(package.conjugateTranspose(miter), miter));
+    // The second Gram matrix uses each input map twice.
+    comparison.uncertainty *= 2.;
+    return success();
   }
   a.root = package.applyOperation(miter, a.root);
   a.data = a.root.p;
@@ -1054,9 +1071,6 @@ static VerificationResult compareReadout(Circuit& a, Circuit& b,
   auto fixed = comparison.zero;
   fixed.resize(width, true); // Ancillas also start in zero.
   const bool unrestricted = fixed.none();
-  if (alternating && !unrestricted) {
-    return {Verdict::Unsupported};
-  }
   cancelCommon(a, b, /*suffix=*/false, fixed);
   // Keep the relative DD small when alternating two nonempty circuits.
   // Removing a phase from only one decomposition can spoil cancellation.
@@ -1073,9 +1087,6 @@ static VerificationResult compareReadout(Circuit& a, Circuit& b,
   }
   SmallVector<std::array<dd::Qubit, 2>> swaps;
   const bool aligned = unrestricted && alignReadout(a, b, swaps);
-  if (alternating && !aligned) {
-    return {Verdict::Unsupported};
-  }
   if (aligned) {
     if (a.gates.empty() && b.gates.empty()) {
       // Each swap joins two independent bits in the identity comparison.
@@ -1091,11 +1102,12 @@ static VerificationResult compareReadout(Circuit& a, Circuit& b,
   }
   std::ranges::reverse(a.gates);
   std::ranges::reverse(b.gates);
-  if (aligned) {
-    if (failed(alternate(a, b, comparison))) {
+  if (aligned || alternating) {
+    if (failed(alternate(a, b, comparison, /*effects=*/!aligned))) {
       return {Verdict::Inconclusive};
     }
-    return offBlock(a.root, a, comparison);
+    return aligned ? offBlock(a.root, a, comparison)
+                   : compareEffects(a, b, comparison);
   }
   // Bound the change of the stacked Gram matrix by
   // (2 ||A||_op + ||E||_op) ||E||_F for perturbation E. Charge the full
