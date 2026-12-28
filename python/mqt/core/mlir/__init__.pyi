@@ -810,7 +810,7 @@ class CompilationOptions:
     ) -> None: ...
     @property
     def qubits_initially_zero(self) -> bool:
-        """Assume program qubits start in |0⟩. Set to False for arbitrary input states."""
+        """Assume program qubits start in the zero state. Set to False for arbitrary input states."""
 
     @qubits_initially_zero.setter
     def qubits_initially_zero(self, arg: bool, /) -> None: ...

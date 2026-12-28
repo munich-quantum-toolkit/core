@@ -2035,8 +2035,8 @@ An explicit seed overrides all compiler randomness; None preserves pass defaults
            "preserve_unitary"_a = false, "qubits_initially_zero"_a = true)
       .def_rw("qubits_initially_zero",
               &mlir::CompilationOptions::qubitsInitiallyZero,
-              "Assume program qubits start in |0⟩. Set to False for arbitrary "
-              "input states.")
+              "Assume program qubits start in the zero state. Set to False for "
+              "arbitrary input states.")
       .def_rw("preserve_unitary", &mlir::CompilationOptions::preserveUnitary,
               "Keep relative phases before measurement and reset during target "
               "compilation.")
