@@ -27,7 +27,7 @@ struct OpenQASMProgram {
 /// and Adaptive QIR.
 [[nodiscard]] llvm::ArrayRef<OpenQASMProgram> standardPipelinePrograms();
 
-/// OpenQASM programs that additionally round-trip through jeff.
+/// OpenQASM programs that additionally round-trip through `jeff`.
 [[nodiscard]] llvm::ArrayRef<OpenQASMProgram> jeffCompatiblePrograms();
 
 /// Straight-line compiler programs that additionally support Base QIR.

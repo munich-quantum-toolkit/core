@@ -200,7 +200,7 @@ Provider discovery also works with regular Python installations. A standalone
 native executable uses the configured [QDMI registry](qdmi/driver.md); Python
 package discovery belongs to the Python launcher.
 
-### Export jeff and QPY
+### Export `jeff` and QPY
 
 The native compiler can export `jeff`. The Python command can additionally
 export Qiskit's QPY format when Qiskit is installed:
@@ -211,9 +211,9 @@ uvx --with=qiskit mqt-core compile circuit.qasm -o circuit.qpy
 ```
 
 When `--emit` is omitted, `.jeff`, `.qasm`, `.ll`, `.bc`, and `.qpy` select
-jeff, OpenQASM 3, textual QIR, QIR bitcode, and QPY respectively. Untargeted QIR
-defaults to the Adaptive profile; use `--emit=qir-base` to select Base. For a
-QDMI device, QIR uses Adaptive when supported and Base otherwise, with the
+`jeff`, OpenQASM 3, textual QIR, QIR bitcode, and QPY respectively. Untargeted
+QIR defaults to the Adaptive profile; use `--emit=qir-base` to select Base. For
+a QDMI device, QIR uses Adaptive when supported and Base otherwise, with the
 encoding selected by the extension. `.json` selects IQM JSON and requires a
 suitable target. Explicit `--emit` or `--payload-spec` settings take precedence.
 Without a recognized extension, untargeted compilation defaults to QC MLIR and

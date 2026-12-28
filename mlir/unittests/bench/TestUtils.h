@@ -169,7 +169,7 @@ inline void expectJeffRoundTrip(mlir::QCProgram&& program) {
   expectJeffRoundTrip(compileJeffBytes(std::move(program)));
 }
 
-/// Check both sides of the signed 32-bit loop bound in jeff.
+/// Check both sides of the signed 32-bit loop bound in `jeff`.
 template <class Benchmark>
 void expectJeffLoopLimit(const Benchmark& largest, const Benchmark& oversized,
                          size_t maxOps = 100) {

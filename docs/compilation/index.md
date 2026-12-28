@@ -14,9 +14,9 @@ required.
 
 Then work through the {doc}`compiler tutorials <../tutorials/index>` to inspect
 representations, optimize gates, follow measurement feedback, and compile under
-hardware constraints. Continue into QIR execution, QDMI jobs, and jeff exchange
-between compilers. Each tutorial is an executable notebook with experiments to
-change and rerun.
+hardware constraints. Continue into QIR execution, QDMI jobs, and `jeff`
+exchange between compilers. Each tutorial is an executable notebook with
+experiments to change and rerun.
 
 ## Choose a workflow
 
@@ -30,7 +30,7 @@ change and rerun.
 - **Exchange programs:** use {doc}`OpenQASM <../mlir/OpenQASM>` or
   {doc}`Qiskit <../mlir/qiskit>` at the frontend, or compile to
   {doc}`QIR <../qir/index>` and execute LLVM text or bitcode with DDSIM. Use
-  {doc}`jeff <../jeff>` to exchange structured programs between compilers.
+  [`jeff`](../jeff.md) to exchange structured programs between compilers.
 
 Continue with {doc}`QDMI devices and integrations <../qdmi/index>` to discover
 devices, connect an SDK, or configure remote execution. For direct state and

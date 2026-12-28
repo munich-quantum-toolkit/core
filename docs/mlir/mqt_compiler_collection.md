@@ -349,7 +349,7 @@ family and target:
 | Serialize a Qiskit-compatible binary circuit | `OutputFormat.QPY`                                     | `bytes`           |
 | Emit an optimized OpenQASM program           | `OutputFormat.OPENQASM3`                               | `OpenQASMProgram` |
 | Emit IQM JSON for a target                   | `OutputFormat.IQM_JSON`                                | `IQMJSONProgram`  |
-| Convert to the jeff dialect                  | `OutputFormat.JEFF`                                    | `JeffProgram`     |
+| Convert to the `jeff` dialect                | `OutputFormat.JEFF`                                    | `JeffProgram`     |
 | Generate QIR                                 | `OutputFormat.QIR_BASE` or `OutputFormat.QIR_ADAPTIVE` | `QIRProgram`      |
 
 The raw `QC_IMPORT` and `QCO` checkpoints stop before target compilation and
@@ -428,9 +428,9 @@ The compiler checks one endpoint per program.
   caller strips the target layout. A missing input or lost output label at
   re-import can make verification fail.
 - Other paths check optimized or routed QCO while the compiler still knows the
-  source wire identities. This includes compacted native inputs, jeff, QIR, IQM
-  JSON, CLI QPY and device payloads. The check then excludes final lowering and
-  serialization.
+  source wire identities. This includes compacted native inputs, `jeff`, QIR,
+  IQM JSON, CLI QPY and device payloads. The check then excludes final lowering
+  and serialization.
 
 Raw `QC_IMPORT` and `QCO` outputs stop before optimization and cannot request
 verification.
@@ -725,7 +725,7 @@ Use {py:meth}`~mqt.core.mlir.JeffProgram.to_bytes` or
 {py:meth}`~mqt.core.mlir.JeffProgram.write` to serialize it. The bytes or file
 can be loaded and compiled again in a later process.
 
-The {doc}`jeff guide <../jeff>` describes buffer and file interfaces and the
+The [`jeff` guide](../jeff.md) describes buffer and file interfaces and the
 supported conversion. The {doc}`exchange tutorial <../tutorials/jeff_exchange>`
 checks phase and structured control flow across a serialization handoff.
 

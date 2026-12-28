@@ -124,7 +124,7 @@ def test_modular_arithmetic_and_selection(width: int) -> None:
 
 @pytest.mark.parametrize("width", [1, 9, 64])
 def test_logical_right_shift_high_bit(width: int) -> None:
-    """The jeff adapter must not interpret a logical shift as signed."""
+    """The ``jeff`` adapter must not interpret a logical shift as signed."""
     high = 1 << (width - 1)
     program = _program(
         width,

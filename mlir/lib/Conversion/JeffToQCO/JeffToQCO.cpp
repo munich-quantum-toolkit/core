@@ -177,7 +177,7 @@ static LogicalResult deserializeLayout(ModuleOp moduleOp, bool discardLayout) {
   return success();
 }
 
-/// Restore input names from jeff text metadata.
+/// Restore input names from `jeff` text metadata.
 static LogicalResult deserializeInputNames(func::FuncOp function) {
   const auto key = mqt::MQTDialect::InputNameAttrHelper::getNameStr();
   for (auto argument : function.getArguments()) {
@@ -369,10 +369,10 @@ static LogicalResult importQubitOp(IRRewriter& rewriter, Operation* op) {
   return success();
 }
 
-/// Convert a jeff index operand to the MLIR index type.
+/// Convert a `jeff` index operand to the MLIR index type.
 ///
-/// QCO-to-jeff conversion narrows SCF induction variables to i32. When the
-/// converted jeff loop is converted back to QCO, the new SCF induction
+/// Converting QCO to `jeff` narrows SCF induction variables to i32. When the
+/// `jeff` loop is converted back to QCO, the new SCF induction
 /// variable has index type again. Reuse that value directly because its bounds
 /// came from i32 values, so the intermediate narrowing is lossless.
 static Value toIndex(Location loc, Value value,
@@ -521,7 +521,7 @@ static bool rematerializeArrayLiteral(OpOperand& operand) {
   return true;
 }
 
-/// Moves a region from a jeff operation to a QCO/SCF operation
+/// Moves a region from a `jeff` operation to a QCO/SCF operation
 template <typename YieldOpType>
 static void moveRegion(Region& source, Region& dest,
                        ConversionPatternRewriter& rewriter,
@@ -565,7 +565,7 @@ static void moveRegion(Region& source, Region& dest,
 
 using ArrayWorklist = llvm::SmallSetVector<OpOperand*, 8>;
 
-/// Trace a single array through the incoming edges of jeff control flow.
+/// Trace a single array through the incoming edges of `jeff` control flow.
 static bool addArraySources(Value value, ArrayWorklist& pending) {
   auto arg = dyn_cast<BlockArgument>(value);
   auto* owner = arg ? arg.getOwner()->getParentOp() : value.getDefiningOp();
@@ -1228,7 +1228,7 @@ struct ConvertJeffQuregInsertIndexOpToQCO final
   }
 };
 
-/// The jeff split position is an i32, whereas QTensor uses index.
+/// The `jeff` split position is an i32, whereas QTensor uses index.
 struct ConvertJeffSplit final : OpConversionPattern<jeff::QuregSplitOp> {
   using OpConversionPattern::OpConversionPattern;
   LogicalResult
@@ -1454,7 +1454,7 @@ struct ConvertJeffYieldOpToQCO final : OpConversionPattern<jeff::YieldOp> {
   }
 };
 
-/// Type converter for jeff-to-QCO conversion
+/// Convert types from `jeff` to QCO.
 ///
 /// Converts `!jeff.qubit` to `!qco.qubit` and `!jeff.qureg` to
 /// `!tensor<?x!qco.qubit>`.
@@ -1483,7 +1483,7 @@ public:
   }
 };
 
-/// Pass for converting jeff operations to QCO operations
+/// Pass for converting `jeff` operations to QCO operations
 struct JeffToQCO final : impl::JeffToQCOBase<JeffToQCO> {
   using JeffToQCOBase::JeffToQCOBase;
 

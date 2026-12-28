@@ -363,8 +363,8 @@ recompilation while the device continues to meet its requirements.
 
 Continue with {doc}`qir_execution` to inspect the executable program, then
 {doc}`qdmi_execution` to explore the device and job API. The
-{doc}`jeff_exchange` tutorial shows how to hand programs to another compiler
-before choosing an execution format.
+[`jeff` tutorial](jeff_exchange.md) shows how to hand programs to another
+compiler before choosing an execution format.
 
 For further reference:
 

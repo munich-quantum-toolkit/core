@@ -119,7 +119,7 @@ OpenQASM 2. For each QIR profile, the compiler prefers bitcode over text. An
 environment selects an executable device format and can be reused for
 compilation and serialization. `output` selects an inspection or interchange
 representation. `QC_IMPORT` and raw `QCO` stop before target compilation and
-cannot take a target. jeff output does not retain hardware placement.
+cannot take a target. `jeff` output does not retain hardware placement.
 
 OpenQASM includes its standard gate library. Targeted output retains native
 calls; nonstandard names require receiver definitions, and standard names must
@@ -1076,7 +1076,7 @@ routing resonators. Every native CZ follows the target's advertised operand
 order.
 
 MQT Core inserts MOVEs automatically when producing a native circuit, including
-after custom target stages. QCO and jeff compiler checkpoints retain virtual
+after custom target stages. QCO and `jeff` compiler checkpoints retain virtual
 CZs. Terminal readout uses the original device qubits.
 
 Use `compile_program(circuit, target=device)` with `submit_program`,

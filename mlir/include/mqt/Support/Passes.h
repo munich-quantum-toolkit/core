@@ -141,7 +141,7 @@ void populateQCOCleanupPipeline(mlir::OpPassManager& pm,
 void populateQIRCleanupPipeline(mlir::OpPassManager& pm,
                                 mlir::QIRProfile profile);
 
-/// Canonicalize jeff IR and eliminate common subexpressions.
+/// Canonicalize `jeff` IR and eliminate common subexpressions.
 void populateJeffCleanupPipeline(mlir::OpPassManager& pm);
 
 /// Run the QC-oriented cleanup pipeline on a module.

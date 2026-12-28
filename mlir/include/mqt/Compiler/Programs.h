@@ -451,7 +451,7 @@ class JeffProgram final : public Program {
 public:
   explicit JeffProgram(Storage storage) : Program(std::move(storage)) {}
 
-  /// Deserialize an existing jeff message.
+  /// Deserialize an existing `jeff` message.
   ///
   /// Keep the reader's backing storage alive and unchanged until this function
   /// returns. Return an owned error if deserialization fails.

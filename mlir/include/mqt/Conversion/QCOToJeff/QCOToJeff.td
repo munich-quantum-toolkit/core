@@ -30,14 +30,14 @@ def QCOToJeff : Pass<"qco-to-jeff", "mlir::ModuleOp"> {
     makes the combined power zero regardless of its position in the chain.
 
     The pass lowers SCF and QCO index switches to nested Boolean branches
-    for round trips through the jeff importer. Switch expansion is limited
+    for round trips through the `jeff` importer. Switch expansion is limited
     to a total control-flow nesting depth of 256.
 
     The pass decomposes gates with more than 255 controls for binary export.
     It reports an error if an oversized control count remains or the
     decomposition is incompatible with the attached target.
 
-    Fixed-size contiguous classical stack arrays become flat jeff arrays in
+    Fixed-size contiguous classical stack arrays become flat `jeff` arrays in
     row-major order. Views and copies are normalized before conversion;
     residual runtime safety assertions are rejected. Array lengths must fit
     signed i32. Output snapshots must preserve their rank and element width.
@@ -45,7 +45,7 @@ def QCOToJeff : Pass<"qco-to-jeff", "mlir::ModuleOp"> {
     floats round-trip as OpenQASM array results. Helpers that borrow ranked
     arrays are inlined before view normalization to preserve aliases and
     writes. The pass rejects remaining helpers that borrow arrays because
-    jeff has no reference-array ABI.
+    `jeff` has no reference-array ABI.
 
     Fully accessed local registers can become individual wires when every
     index is constant and the register stays in one block. A measurement

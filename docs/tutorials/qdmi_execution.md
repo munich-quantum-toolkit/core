@@ -201,5 +201,5 @@ to coordinate hybrid workflows with Slurm. A compiled artifact must still match
 the selected device's capabilities; a stable ID does not make artifacts portable
 to an unrelated target.
 
-Continue with {doc}`jeff_exchange` to exchange a structured program before
-choosing its final execution format or device.
+Continue with the [`jeff` tutorial](jeff_exchange.md) to exchange a structured
+program before choosing its final execution format or device.
