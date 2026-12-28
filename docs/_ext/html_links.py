@@ -52,7 +52,9 @@ def check_links(root: Path) -> list[str]:
     """Return missing-file and anchor diagnostics for a completed HTML build."""
 
     @lru_cache
-    def resolve_target(path: Path) -> tuple[Path, bool]:
+    def resolve_target(directory: Path, url_path: str) -> tuple[Path, bool]:
+        decoded = unquote(url_path)
+        path = root / normpath(decoded).lstrip("/") if decoded.startswith("/") else directory / decoded
         target = path.resolve()
         if target.is_dir():
             target /= "index.html"
@@ -68,17 +70,12 @@ def check_links(root: Path) -> list[str]:
         return [f"No HTML pages found in {root}"]
     errors = []
     for path, page in pages.items():
+        directory = path.parent
         for href in page.links:
             url = urlsplit(href)
             if url.scheme or url.netloc:
                 continue
-            decoded = unquote(url.path)
-            if decoded.startswith("/"):
-                target, exists = resolve_target(root / normpath(decoded).lstrip("/"))
-            elif url.path:
-                target, exists = resolve_target(path.parent / decoded)
-            else:
-                target, exists = path, True
+            target, exists = resolve_target(directory, url.path) if url.path else (path, True)
             if not exists:
                 errors.append(f"{path.relative_to(root)}: missing file: {href}")
             elif url.fragment and target in pages and unquote(url.fragment) not in pages[target].anchors:
