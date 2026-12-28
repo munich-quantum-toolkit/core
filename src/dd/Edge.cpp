@@ -44,14 +44,31 @@ namespace {
 constexpr auto MAX_DENSE_QUBITS =
     static_cast<size_t>(std::bit_width(CVec{}.max_size()) - 1);
 
-void forEachChild(const auto& node, const std::complex<fp> amp,
-                  const fp threshold, auto visit) {
+// Select the predicate once so unfiltered traversals skip the per-edge checks.
+void traverseRoot(const auto& edge, const fp threshold, auto visit) {
+  const auto amp = static_cast<std::complex<fp>>(edge.w);
+  if (threshold > 0.) {
+    const auto prune = [threshold](const std::complex<fp> value) {
+      // Either component can rule out pruning before we compute the magnitude.
+      return std::abs(value.real()) < threshold &&
+             std::abs(value.imag()) < threshold && std::abs(value) < threshold;
+    };
+    if (!prune(amp)) {
+      visit(amp, prune);
+    }
+  } else {
+    visit(amp, [](const auto) { return false; });
+  }
+}
+
+void forEachChild(const auto& node, const std::complex<fp> amp, auto prune,
+                  auto visit) {
   for (const auto& [k, child] : llvm::enumerate(node.e)) {
     if (child.w.exactlyZero()) {
       continue;
     }
     const auto value = amp * static_cast<std::complex<fp>>(child.w);
-    if (threshold > 0. && std::abs(value) < threshold) {
+    if (prune(value)) {
       continue;
     }
     visit(k, child, value);
@@ -59,33 +76,31 @@ void forEachChild(const auto& node, const std::complex<fp> amp,
 }
 
 void traverseVectorChildren(const vNode& node, const std::complex<fp> amp,
-                            const size_t i, auto f, const fp threshold) {
-  forEachChild(node, amp, threshold,
+                            const size_t i, auto f, auto prune) {
+  forEachChild(node, amp, prune,
                [&](const size_t bit, const vEdge& child, const auto value) {
                  const auto index = i | (bit << node.v);
                  if (child.isTerminal()) {
                    f(index, value);
                  } else {
-                   traverseVectorChildren(*child.p, value, index, f, threshold);
+                   traverseVectorChildren(*child.p, value, index, f, prune);
                  }
                });
 }
 
 void traverseVectorImpl(const vEdge& edge, auto f, const fp threshold) {
-  const auto amp = static_cast<std::complex<fp>>(edge.w);
-  if (threshold > 0. && std::abs(amp) < threshold) {
-    return;
-  }
-  if (edge.isTerminal()) {
-    f(0, amp);
-  } else {
-    traverseVectorChildren(*edge.p, amp, 0, f, threshold);
-  }
+  traverseRoot(edge, threshold, [&](const auto amp, auto prune) {
+    if (edge.isTerminal()) {
+      f(0, amp);
+    } else {
+      traverseVectorChildren(*edge.p, amp, 0, f, prune);
+    }
+  });
 }
 
 void traverseMatrixChildren(const mNode* node, const std::complex<fp> amp,
                             const size_t i, const size_t j, auto f,
-                            const size_t level, const fp threshold) {
+                            const size_t level, auto prune) {
   // A terminal represents a scaled identity on all remaining levels.
   // At the index-width limit, split once before computing the dimension.
   if (mNode::isTerminal(node) && level < std::numeric_limits<size_t>::digits) {
@@ -99,13 +114,13 @@ void traverseMatrixChildren(const mNode* node, const std::complex<fp> amp,
   const auto nextLevel = static_cast<Qubit>(level - 1U);
   if (mNode::isTerminal(node) || node->v < nextLevel) {
     const auto stride = size_t{1} << nextLevel;
-    traverseMatrixChildren(node, amp, i, j, f, nextLevel, threshold);
+    traverseMatrixChildren(node, amp, i, j, f, nextLevel, prune);
     traverseMatrixChildren(node, amp, i | stride, j | stride, f, nextLevel,
-                           threshold);
+                           prune);
     return;
   }
 
-  forEachChild(*node, amp, threshold,
+  forEachChild(*node, amp, prune,
                [&](const size_t k, const mEdge& child, const auto value) {
                  // A product of nonzero weights can still underflow.
                  if (value == 0.) {
@@ -117,18 +132,18 @@ void traverseMatrixChildren(const mNode* node, const std::complex<fp> amp,
                    f(row, col, value);
                  } else {
                    traverseMatrixChildren(child.p, value, row, col, f,
-                                          nextLevel, threshold);
+                                          nextLevel, prune);
                  }
                });
 }
 
 void traverseMatrixImpl(const mEdge& edge, auto f, const size_t level,
                         const fp threshold) {
-  const auto amp = static_cast<std::complex<fp>>(edge.w);
-  if (amp == 0. || (threshold > 0. && std::abs(amp) < threshold)) {
-    return;
-  }
-  traverseMatrixChildren(edge.p, amp, 0, 0, f, level, threshold);
+  traverseRoot(edge, threshold, [&](const auto amp, auto prune) {
+    if (amp != 0.) {
+      traverseMatrixChildren(edge.p, amp, 0, 0, f, level, prune);
+    }
+  });
 }
 
 /// Multiply the weights along one path from the root down to the terminal.

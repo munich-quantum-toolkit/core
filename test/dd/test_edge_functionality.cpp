@@ -215,8 +215,9 @@ TEST(VectorFunctionality, GetVectorTolerance) {
 
 TEST(VectorFunctionality, TraversalPreservesBasisOrderAndThreshold) {
   auto package = value(Package::create(2));
-  const auto state = value(
-      makeStateFromVector({0.5, 0., {0., -0.5}, std::sqrt(0.5)}, *package));
+  const std::complex<fp> last{0.5, 0.5};
+  const auto state =
+      value(makeStateFromVector({0.5, 0., {0., -0.5}, last}, *package));
   std::vector<size_t> indices;
   CVec amplitudes;
   const auto collect = [&](const size_t index, const std::complex<fp>& value) {
@@ -228,9 +229,10 @@ TEST(VectorFunctionality, TraversalPreservesBasisOrderAndThreshold) {
   ASSERT_EQ(amplitudes.size(), 3U);
   EXPECT_NEAR(std::abs(amplitudes[0] - 0.5), 0., 1e-12);
   EXPECT_NEAR(std::abs(amplitudes[1] - std::complex<fp>(0., -0.5)), 0., 1e-12);
-  EXPECT_NEAR(std::abs(amplitudes[2] - std::sqrt(0.5)), 0., 1e-12);
+  EXPECT_NEAR(std::abs(amplitudes[2] - last), 0., 1e-12);
 
   indices.clear();
+  // The last amplitude survives even though both components are below 0.6.
   value(dd::traverseVector(state, collect, 0.6));
   EXPECT_EQ(indices, (std::vector<size_t>{3}));
 }
