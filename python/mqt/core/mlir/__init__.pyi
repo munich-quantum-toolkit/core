@@ -924,7 +924,7 @@ class QuantumProgramInfo:
 
     @property
     def depth(self) -> int | None:
-        """Depth of the straight-line entry-point circuit in layers.
+        """Depth of the entry-point circuit in layers.
 
         Independent operations can share a layer. Gates, measurements, resets, and
         delays each take one layer. A modifier counts once across all its qubits.
@@ -932,8 +932,12 @@ class QuantumProgramInfo:
         classical computations add no layers. Operations wait for their classical
         inputs and measurements wait for their target bits.
 
-        Returns ``None`` for control flow, calls, unresolved qubits or classical bits,
-        and accesses to classical arrays in memory.
+        An ``if`` or ``if/else`` with a gate, reset, measurement, delay or bit write
+        takes one layer across the condition and both branches, including nested
+        conditionals. Computing a condition adds no layers.
+
+        Returns ``None`` for other control flow, calls, unresolved qubits or classical
+        bits, and accesses to classical arrays in memory.
         """
 
     @property

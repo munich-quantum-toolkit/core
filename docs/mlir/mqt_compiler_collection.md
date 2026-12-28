@@ -225,11 +225,11 @@ Modifiers with multiple body gates or unused target operands use `ctrl`, `inv`,
 or `pow`. Calls use the callee name. Explicit global-phase operations count
 under `gphase`.
 
-The {py:attr}`~mqt.core.mlir.QuantumProgramInfo.depth` of a straight-line
-circuit counts layers of operations that can run in parallel. The Bell circuit
-above has four gates in three layers. The Hadamard gate and the controlled X
-occupy the first two layers. Both measurements can run in the third layer
-because they use different qubits and write different bits.
+The {py:attr}`~mqt.core.mlir.QuantumProgramInfo.depth` of a circuit counts
+layers of operations that can run in parallel. The Bell circuit above has four
+gates in three layers. The Hadamard gate and the controlled X occupy the first
+two layers. Both measurements can run in the third layer because they use
+different qubits and write different bits.
 
 Each gate, reset, measurement, or delay takes one layer, regardless of its
 duration. A modifier counts once across all its qubits. A barrier aligns only
@@ -238,11 +238,32 @@ calculations also add no layers, but a rotation must wait for a measurement that
 determines its angle. A direct bit copy synchronizes the source and destination.
 Later writes leave previously read values unchanged.
 
+An `if` or `if/else` that runs a gate, resets or measures a qubit, delays
+execution, or writes a bit takes one layer. It waits for the condition and all
+qubits and bits used in either branch. The layer includes nested conditionals
+and any number of gates. Computing a condition such as `c[0] && c[1]` adds no
+layer.
+
+For example, the following circuit has depth four. The first conditional writes
+`c[1]` in layer three, so the second conditional waits until layer four.
+
+```openqasm3
+OPENQASM 3.0;
+include "stdgates.inc";
+qubit[3] q;
+bit[2] c;
+h q[0];
+c[0] = measure q[0];
+if (c[0]) c[1] = measure q[1];
+if (c[1]) x q[2];
+```
+
 Depth is `None` in Python and `std::nullopt` in C++ when the entry point
-contains control flow or calls, including calls inside modifiers. The same
-applies when inspection cannot identify the qubits or classical bits, for
-example with runtime indices, or when the circuit accesses classical data
-through a `memref`. The other statistics remain available.
+contains other control flow such as loops or switches, or calls, including calls
+inside conditionals and modifiers. The same applies when inspection cannot
+identify the qubits or classical bits, for example with runtime indices, or when
+the circuit accesses classical data through a `memref`. The other statistics
+remain available.
 
 `control_flow_counts` counts entry-point branch and region-control operations by
 their full MLIR names, such as `scf.for`, `scf.while`, `scf.if`, or `qco.if`.
