@@ -617,14 +617,22 @@ TEST_F(CompilerPipelineTest, RestoresCleanAncillasOnSpareSites) {
         llvm::cantFail(PayloadSpecification::forProgramFormat(
             ProgramFormat::QIRAdaptive)));
   };
-  // The fifth input is arbitrary. Only the sixth site is clean.
-  checkNativeCircuit(
-      R"(OPENQASM 3; include "stdgates.inc";
+  // The fifth input needs a site of its own. Only the sixth site is clean.
+  constexpr auto c3sx = R"(OPENQASM 3; include "stdgates.inc";
     qubit[5] q; ctrl(3) @ sx q[0], q[1], q[2], q[3];
-  )",
-      environment(6),
-      {.seed = 1, .mapping = {.trials = 8}, .qubitsInitiallyZero = false}, 16,
-      16);
+  )";
+  const CompilationOptions options{
+      .seed = 1,
+      .mapping = {.trials = 8},
+      .qubitsInitiallyZero = false,
+  };
+  auto tooSmall =
+      runDefaultPipeline(llvm::cantFail(QCProgram::fromOpenQASMString(c3sx)),
+                         ProgramFormat::QCOOptimized, environment(4), options);
+  ASSERT_FALSE(tooSmall);
+  const auto error = llvm::toString(tooSmall.takeError());
+  EXPECT_TRUE(StringRef(error).contains("target site count")) << error;
+  checkNativeCircuit(c3sx, environment(6), options, 16, 16);
 
   auto input = QCProgram::fromOpenQASMString(R"(
     OPENQASM 3; include "stdgates.inc";
