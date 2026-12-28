@@ -98,3 +98,7 @@ get_target_property(ipo mqt-core INTERPROCEDURAL_OPTIMIZATION)
 if(NOT ipo)
   message(FATAL_ERROR "The wheel build requires link-time optimization")
 endif()
+
+# Let LLVM specialize its pass pipelines for the QIR JIT.
+target_compile_options(LLVMPasses PRIVATE -flto=full)
+target_compile_options(mqt-core-qir-jit PRIVATE -flto=full)
