@@ -2027,12 +2027,16 @@ and nested modules.)pb")
 An explicit seed overrides all compiler randomness; None preserves pass defaults and custom pipeline seeds.)pb")
       .def(nb::init<std::optional<uint64_t>, bool, bool, mlir::MappingOptions,
                     std::optional<std::filesystem::path>, bool,
-                    std::optional<double>, bool>(),
+                    std::optional<double>, bool, bool>(),
            nb::kw_only(), "seed"_a = nb::none(), "enable_timing"_a = false,
            "enable_statistics"_a = false, "mapping"_a = mlir::MappingOptions{},
            "trace_file"_a = nb::none(), "verify"_a = false,
            "verification_tolerance"_a = nb::none(),
-           "preserve_unitary"_a = false)
+           "preserve_unitary"_a = false, "qubits_initially_zero"_a = true)
+      .def_rw("qubits_initially_zero",
+              &mlir::CompilationOptions::qubitsInitiallyZero,
+              "Assume program qubits start in |0⟩. Set to False for arbitrary "
+              "input states.")
       .def_rw("preserve_unitary", &mlir::CompilationOptions::preserveUnitary,
               "Keep relative phases before measurement and reset during target "
               "compilation.")
@@ -2375,12 +2379,14 @@ partial changes; use ``copy()`` to preserve the input.)pb")
       .def("decompose_multi_controlled",
            bindAction(&mlir::QCOProgram::decomposeMultiControlled),
            nb::kw_only(), "min_qubits"_a = 3,
+           "options"_a = mlir::CompilationOptions{},
            R"pb(Clean up and decompose gates on at least min_qubits qubits.
 
 The cleanup keeps unused qubits available as ancillas. Supports controlled
 X/Y/Z/P/SWAP and RX/RY/RZ gates and qco.rccx. min_qubits must be at least 3.
 The pass borrows and restores ancilla qubits when this reduces the estimated
-entangling cost. It allocates no additional qubits.)pb")
+entangling cost. It allocates no additional qubits. Set
+``options.qubits_initially_zero=False`` for arbitrary program inputs.)pb")
       .def(
           "compile_for_target",
           [](mlir::QCOProgram& program,

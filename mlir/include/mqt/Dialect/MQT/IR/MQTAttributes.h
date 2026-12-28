@@ -66,7 +66,7 @@ namespace mlir {
 class ModuleOp;
 class Operation;
 namespace mqt {
-/// Whether the enclosing target requires retaining the program qubit interface.
+/// Whether compilation must retain the program qubit interface.
 [[nodiscard]] bool preservesProgramQubits(Operation* operation);
 
 /// Remap the views copied to a resized allocation.

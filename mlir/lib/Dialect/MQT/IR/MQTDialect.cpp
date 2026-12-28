@@ -539,6 +539,13 @@ verifyRegisterNames(Operation* operation, const NamedAttribute attribute) {
 LogicalResult
 MQTDialect::verifyOperationAttribute(Operation* operation,
                                      const NamedAttribute attribute) {
+  if (attribute.getName() == ARBITRARY_QUBIT_INPUTS_ATTR) {
+    if (!isa<ModuleOp>(operation) || !isa<UnitAttr>(attribute.getValue())) {
+      return operation->emitError(
+          "mqt.arbitrary_qubit_inputs requires a unit attribute on a module");
+    }
+    return success();
+  }
   if (attribute.getName() == COMPILATION_SEED_ATTR) {
     auto seed = dyn_cast<IntegerAttr>(attribute.getValue());
     if (!isa<ModuleOp>(operation) || !seed ||

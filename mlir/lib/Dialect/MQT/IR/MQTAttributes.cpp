@@ -39,7 +39,8 @@ bool mlir::mqt::preservesProgramQubits(Operation* operation) {
   const auto environment =
       moduleOp ? moduleOp->getAttrOfType<TargetEnvAttr>(TargetEnvAttr::name)
                : TargetEnvAttr{};
-  return environment && environment.getCompilationTarget().getGateSet();
+  return (environment && environment.getCompilationTarget().getGateSet()) ||
+         hasArbitraryQubitInputs(moduleOp);
 }
 
 void mlir::mqt::remapRegisterViews(Operation* allocation,

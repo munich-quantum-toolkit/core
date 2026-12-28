@@ -806,7 +806,14 @@ class CompilationOptions:
         verify: bool = False,
         verification_tolerance: float | None = None,
         preserve_unitary: bool = False,
+        qubits_initially_zero: bool = True,
     ) -> None: ...
+    @property
+    def qubits_initially_zero(self) -> bool:
+        """Assume program qubits start in |0⟩. Set to False for arbitrary input states."""
+
+    @qubits_initially_zero.setter
+    def qubits_initially_zero(self, arg: bool, /) -> None: ...
     @property
     def preserve_unitary(self) -> bool:
         """Keep relative phases before measurement and reset during target compilation."""
@@ -1227,13 +1234,14 @@ class QCOProgram(Program):
         partial changes; use ``copy()`` to preserve the input.
         """
 
-    def decompose_multi_controlled(self, *, min_qubits: int = 3) -> None:
+    def decompose_multi_controlled(self, *, min_qubits: int = 3, options: CompilationOptions = ...) -> None:
         """Clean up and decompose gates on at least min_qubits qubits.
 
         The cleanup keeps unused qubits available as ancillas. Supports controlled
         X/Y/Z/P/SWAP and RX/RY/RZ gates and qco.rccx. min_qubits must be at least 3.
         The pass borrows and restores ancilla qubits when this reduces the estimated
-        entangling cost. It allocates no additional qubits.
+        entangling cost. It allocates no additional qubits. Set
+        ``options.qubits_initially_zero=False`` for arbitrary program inputs.
         """
 
     def compile_for_target(self, target_environment: TargetEnvironment, *, options: CompilationOptions = ...) -> None:

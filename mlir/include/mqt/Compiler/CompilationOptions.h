@@ -54,6 +54,8 @@ struct CompilationOptions {
   std::optional<double> verificationTolerance;
   /// Keep relative phases before measurement and reset in target compilation.
   bool preserveUnitary = false;
+  /// Assume program qubits start in |0⟩. Disable for arbitrary input states.
+  bool qubitsInitiallyZero = true;
 };
 
 } // namespace mlir

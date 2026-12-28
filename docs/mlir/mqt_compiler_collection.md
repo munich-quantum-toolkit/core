@@ -561,12 +561,33 @@ mqt-core compile input.qasm \
   --pass-pipeline='decompose-multi-controlled{min-qubits=4},mqt-qco-default'
 ```
 
-The in-place `decompose_multi_controlled()` method includes preparation that
-keeps unused qubits available as ancillas. A decomposition that borrows clean
-ancillas can differ on inputs where those qubits start in state $|1\rangle$. If
-you know which inputs start in zero, specify them with `zero_inputs` in the
-[standalone verifier](../dd_package.md#verify-a-compiled-program). The
-compiler's `--verify` checks all inputs.
+By default, the compiler assumes that allocated program qubits start in
+$|0\rangle$. For example, `decompose_multi_controlled()` can borrow an idle
+qubit as a clean ancilla. If you then run the compiled circuit on a state where
+that qubit starts in $|1\rangle$, the result can change.
+
+When compiling a subcircuit for arbitrary inputs, pass
+`CompilationOptions(qubits_initially_zero=False)` to each compilation or pass
+pipeline. This keeps idle program qubits and lets the compiler borrow them only
+if it can restore their state and correlations for every input. An explicit
+reset still establishes a known zero.
+
+```{code-cell} ipython3
+from mqt.core.mlir import CompilationOptions
+
+block = QCProgram.from_openqasm_str(
+    'OPENQASM 3; include "stdgates.inc"; qubit[5] q; ctrl(3) @ sx q[0], q[1], q[2], q[3];'
+).to_qco()
+options = CompilationOptions(qubits_initially_zero=False, verify=True)
+block.decompose_multi_controlled(options=options)
+assert block.inspect().num_qubits == 5
+```
+
+In C++, set `CompilationOptions::qubitsInitiallyZero` to `false`. On the command
+line, pass `--qubits-initially-zero=false`. The compiler's `--verify` checks all
+program inputs regardless of this setting. To check a circuit with selected
+inputs fixed to zero, use `zero_inputs` in the
+[standalone verifier](../dd_package.md#verify-a-compiled-program).
 
 You can also pass a pipeline to `compile_program`.
 

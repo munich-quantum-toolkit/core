@@ -55,7 +55,9 @@ and advertised standard control flow. The default result is a `QuantumCircuit`
 with device qubits; its layout records placement and routing of program input
 qubits. An explicit `output` selects another compiler representation. Omit
 `target` for target-independent optimization, which preserves the input's
-program family and may remove idle qubits. See the
+program family and may remove idle qubits. For a subcircuit that must accept
+[arbitrary input states](mqt_compiler_collection.md#run-passes-explicitly), pass
+`options=CompilationOptions(qubits_initially_zero=False)`. See the
 [Qiskit example](mqt_compiler_collection.md#use-qiskit-circuits-directly).
 
 For explicit compiler pipelines or repeated compilation,

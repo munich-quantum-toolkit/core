@@ -584,6 +584,7 @@ mqt\.core\.mlir\.CompilationOptions\.__init__$:
         verify: bool = False,
         verification_tolerance: float | None = None,
         preserve_unitary: bool = False,
+        qubits_initially_zero: bool = True,
     ) -> None: ...
 
 mqt\.core\.mlir\.CompilationOptions\.trace_file$:

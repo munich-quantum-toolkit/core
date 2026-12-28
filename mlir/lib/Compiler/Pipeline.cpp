@@ -189,7 +189,9 @@ LogicalResult QCOProgram::runPassPipeline(std::string_view pipeline,
   return qco::verifyLinearity(module());
 }
 
-LogicalResult QCOProgram::decomposeMultiControlled(uint64_t minQubits) {
+LogicalResult
+QCOProgram::decomposeMultiControlled(uint64_t minQubits,
+                                     const CompilationOptions& options) {
   return runQCOTransformPasses(
       module(),
       [minQubits](OpPassManager& pm) {
@@ -198,7 +200,7 @@ LogicalResult QCOProgram::decomposeMultiControlled(uint64_t minQubits) {
         pm.addPass(
             qco::createDecomposeMultiControlled({.minQubits = minQubits}));
       },
-      "failed to decompose multi-controlled gates");
+      "failed to decompose multi-controlled gates", options);
 }
 
 LogicalResult QCOProgram::compileForTarget(const TargetEnvironment& environment,

@@ -297,6 +297,7 @@ createRoutingTarget(ModuleOp moduleOp, const CompilerTarget& physical) {
   if (onlyLinks && capacity < physical.numSites() &&
       !fitsPlacement(entry.front(), capacity, /*compact=*/false) &&
       (moduleOp->hasAttr(mqt::kLayoutAttr) ||
+       mqt::hasArbitraryQubitInputs(moduleOp) ||
        !fitsPlacement(entry.front(), capacity, /*compact=*/true))) {
     return std::nullopt;
   }
@@ -1212,7 +1213,7 @@ void CompileForTargetPass::Search::populateOptimizations(
     }
     pm.addPass(qco::createLegalizeControlFlow());
   }
-  // Borrow before placement while allocations still prove clean states.
+  // Borrow before placement while the pass can still choose the wires.
   if ((!features.simple || features.multiControlledX) &&
       !needsSitesForDecomposition(target)) {
     // Reversed controls receive only one routing attempt.

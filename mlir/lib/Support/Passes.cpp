@@ -474,8 +474,19 @@ LogicalResult runWithCompilationOptions(PassManager& pm, ModuleOp moduleOp,
   if (options.enableStatistics) {
     pm.enableStatistics();
   }
+  // Nested pipelines inherit the outer input contract. Restore the caller's
+  // module even when a pass fails.
+  const bool markInputs = !options.qubitsInitiallyZero &&
+                          !moduleOp->hasAttr(mqt::ARBITRARY_QUBIT_INPUTS_ATTR);
+  if (markInputs) {
+    moduleOp->setAttr(mqt::ARBITRARY_QUBIT_INPUTS_ATTR,
+                      UnitAttr::get(moduleOp.getContext()));
+  }
   auto previous = moduleOp->getAttr(COMPILATION_SEED_ATTR);
-  const auto restoreSeed = llvm::scope_exit([&] {
+  const auto restoreOptions = llvm::scope_exit([&] {
+    if (markInputs) {
+      moduleOp->removeAttr(mqt::ARBITRARY_QUBIT_INPUTS_ATTR);
+    }
     if (previous) {
       moduleOp->setAttr(COMPILATION_SEED_ATTR, previous);
     } else {

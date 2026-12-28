@@ -17,6 +17,8 @@
 #include "mlir/IR/Operation.h"
 #include "mlir/Support/LogicalResult.h"
 
+#include "llvm/ADT/StringRef.h"
+
 //===----------------------------------------------------------------------===//
 // Dialect
 //===----------------------------------------------------------------------===//
@@ -24,6 +26,20 @@
 #include "mqt/Dialect/MQT/IR/MQTDialect.h.inc" // IWYU pragma: export
 
 namespace mlir::mqt {
+/// Temporary module marker for compilation with arbitrary program inputs.
+inline constexpr llvm::StringLiteral ARBITRARY_QUBIT_INPUTS_ATTR =
+    "mqt.arbitrary_qubit_inputs";
+
+/// Check the enclosing compilation scope, including nested pipelines.
+[[nodiscard]] inline bool hasArbitraryQubitInputs(Operation* op) {
+  for (; op != nullptr; op = op->getParentOp()) {
+    if (isa<ModuleOp>(op) && op->hasAttr(ARBITRARY_QUBIT_INPUTS_ATTR)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /// Return whether an operation is the program entry point.
 [[nodiscard]] inline bool isEntryPoint(Operation* operation) {
   return operation != nullptr &&

@@ -8,6 +8,7 @@
  * Licensed under the MIT License
  */
 
+#include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
@@ -71,6 +72,9 @@ struct RemoveFreshSlotResets final : OpRewritePattern<AllocOp> {
 
   LogicalResult matchAndRewrite(AllocOp alloc,
                                 PatternRewriter& rewriter) const override {
+    if (mqt::hasArbitraryQubitInputs(alloc)) {
+      return failure();
+    }
     llvm::SmallDenseSet<int64_t> accessed;
     SmallVector<qco::ResetOp> resets;
     auto tensor = alloc.getResult();

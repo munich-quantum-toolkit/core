@@ -8,6 +8,7 @@
  * Licensed under the MIT License
  */
 
+#include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 
 #include "mlir/IR/OperationSupport.h"
@@ -16,7 +17,8 @@ using namespace mlir;
 using namespace mlir::qco;
 
 OpFoldResult ResetOp::fold(FoldAdaptor /*adaptor*/) {
-  if (getQubitIn().getDefiningOp<AllocOp>()) {
+  if (getQubitIn().getDefiningOp<AllocOp>() &&
+      !mqt::hasArbitraryQubitInputs(getOperation())) {
     return getQubitIn();
   }
 

@@ -105,6 +105,17 @@ TEST_F(MQTIRTest, CompilationSeedHasModuleScopeAnd64Bits) {
   })"));
 }
 
+TEST_F(MQTIRTest, ArbitraryQubitInputsHasModuleScope) {
+  auto moduleOp = parse("module attributes {mqt.arbitrary_qubit_inputs} {}");
+  ASSERT_TRUE(moduleOp);
+  EXPECT_TRUE(roundTrip(*moduleOp));
+  EXPECT_FALSE(
+      parse("module attributes {mqt.arbitrary_qubit_inputs = false} {}"));
+  EXPECT_FALSE(parse(R"(module {
+    func.func @main() attributes {mqt.arbitrary_qubit_inputs} { return }
+  })"));
+}
+
 TEST_F(MQTIRTest, SourceQubitCountIsNonnegativeModuleMetadata) {
   EXPECT_TRUE(parse("module attributes {mqt.source_qubit_count = 2 : i64} {}"));
   EXPECT_FALSE(

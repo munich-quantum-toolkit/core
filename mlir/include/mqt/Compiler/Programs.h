@@ -412,7 +412,10 @@ public:
   /// Phase and rotation angles may be constants or runtime values.
   /// @p minQubits must be at least 3. The pass borrows and restores ancilla
   /// qubits when this reduces the estimated entangling cost.
-  [[nodiscard]] LogicalResult decomposeMultiControlled(uint64_t minQubits = 3);
+  /// Set `options.qubitsInitiallyZero` to false for arbitrary program inputs.
+  [[nodiscard]] LogicalResult
+  decomposeMultiControlled(uint64_t minQubits = 3,
+                           const CompilationOptions& options = {});
 
   /// Compile for a target and attach layout metadata when possible.
   ///

@@ -320,6 +320,12 @@ int mqtCoreRunCompiler(int argc, char** argv) {
                      "and reset during target compilation."),
       llvm::cl::cat(category));
 
+  llvm::cl::opt<bool> qubitsInitiallyZero(
+      "qubits-initially-zero",
+      llvm::cl::desc("Assume program qubits start in zero. Set to false for "
+                     "arbitrary input states."),
+      llvm::cl::init(true), llvm::cl::cat(category));
+
   llvm::cl::opt<bool> verifyCompilation(
       "verify",
       llvm::cl::desc(
@@ -402,6 +408,7 @@ int mqtCoreRunCompiler(int argc, char** argv) {
                 ? std::nullopt
                 : std::optional<double>{verificationTolerance.getValue()},
         .preserveUnitary = preserveUnitary,
+        .qubitsInitiallyZero = qubitsInitiallyZero,
     };
 
     const bool isolated = runIsolatedPipeline || runReproducer;

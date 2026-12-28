@@ -599,7 +599,7 @@ TEST_F(CompilerPipelineTest, ReusesHelperScratchAcrossIterations) {
   EXPECT_EQ(counts->begin()->first, "1");
 }
 
-TEST_F(CompilerPipelineTest, RestoresCleanAncillasAcrossIterations) {
+TEST_F(CompilerPipelineTest, RestoresCleanAncillasOnSpareSites) {
   using Capability = CompilerTarget::OperationCapability;
   const auto environment = [](size_t count) {
     SmallVector<CompilerTarget::Coupling> edges;
@@ -617,6 +617,15 @@ TEST_F(CompilerPipelineTest, RestoresCleanAncillasAcrossIterations) {
         llvm::cantFail(PayloadSpecification::forProgramFormat(
             ProgramFormat::QIRAdaptive)));
   };
+  // The fifth input is arbitrary. Only the sixth site is clean.
+  checkNativeCircuit(
+      R"(OPENQASM 3; include "stdgates.inc";
+    qubit[5] q; ctrl(3) @ sx q[0], q[1], q[2], q[3];
+  )",
+      environment(6),
+      {.seed = 1, .mapping = {.trials = 8}, .qubitsInitiallyZero = false}, 16,
+      16);
+
   auto input = QCProgram::fromOpenQASMString(R"(
     OPENQASM 3; include "stdgates.inc";
     qubit[5] q;
