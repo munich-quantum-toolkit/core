@@ -2549,9 +2549,15 @@ TEST(OpenQASM3EmissionTest, StartsEachIterationWithCleanScratch) {
       %bits = cbit.alloc(#cbit.init<undefined>) : !cbit.reg<2>
       scf.for %i = %zero to %two step %one {
         %q = qc.alloc : !qc.qubit
+        %reg = memref.alloc() : memref<2x!qc.qubit>
+        %r = memref.load %reg[%one] : memref<2x!qc.qubit>
         qc.x %q : !qc.qubit
-        %bit = qc.measure %q : !qc.qubit -> i1
+        qc.x %r : !qc.qubit
+        %a = qc.measure %q : !qc.qubit -> i1
+        %b = qc.measure %r : !qc.qubit -> i1
+        %bit = arith.andi %a, %b : i1
         cbit.store %bit, %bits[%i] : !cbit.reg<2>
+        memref.dealloc %reg : memref<2x!qc.qubit>
         qc.dealloc %q : !qc.qubit
       }
       return %bits : !cbit.reg<2>
