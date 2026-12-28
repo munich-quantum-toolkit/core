@@ -39,6 +39,7 @@
 #include "bench/ToffoliHeavy.hpp"
 #include "bench/VQEAnsatz.hpp"
 #include "bench/WState.hpp"
+#include "bench/XAS.hpp"
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/SmallString.h"
@@ -623,6 +624,10 @@ referenceJSON(const SyndromeMeasurementAndCorrection& benchmark) {
 
 [[nodiscard]] Json referenceJSON(const WState& benchmark) {
   return analyticReferenceJSON(benchmark.output(), "w_state");
+}
+
+[[nodiscard]] Json referenceJSON(const XAS& benchmark) {
+  return analyticReferenceJSON(benchmark.output(), "xas");
 }
 
 [[nodiscard]] Json semanticJSON(const llvm::StringRef id,

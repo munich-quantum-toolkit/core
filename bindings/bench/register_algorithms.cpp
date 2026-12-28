@@ -23,6 +23,7 @@
 #include "bench/Teleportation.hpp"
 #include "bench/ToffoliHeavy.hpp"
 #include "bench/WState.hpp"
+#include "bench/XAS.hpp"
 
 #include "register_benchmark.hpp"
 
@@ -384,6 +385,30 @@ nb::class_<bench::WState> registerWState(nb::module_& parent) {
       m, "WState", "A validated W-state preparation benchmark.");
   registerBenchmarkAPI(wState);
   return wState;
+}
+
+nb::class_<bench::XAS> registerXAS(nb::module_& parent) {
+  const auto m = parent.def_submodule(
+      "xas", "X-ray absorption spectroscopy benchmark instances and options.");
+  registerOptions<bench::XASOptions>(
+      m, "Parameters for one X-ray absorption spectroscopy benchmark instance.",
+      {
+          R"pb(Number :math:`N` of sites on the ring.
+
+Must be at least three. The :math:`2(N+1)` program qubits must fit a signed
+64-bit circuit dimension.)pb",
+          R"pb(Unsigned 32-bit index :math:`j` of the evolution time :math:`t=j\pi/6`.)pb",
+      });
+  auto xas = nb::class_<bench::XAS>(
+      m, "XAS",
+      R"pb(A validated X-ray absorption spectroscopy benchmark.
+
+Two independent Hadamard tests measure the normalized dipole correlation
+at one time. The first result bit samples the real part and the second
+samples the imaginary part.
+Zero contributes :math:`+1` and one contributes :math:`-1`.)pb");
+  registerBenchmarkAPI(xas, "options"_a = bench::XASOptions{});
+  return xas;
 }
 
 } // namespace mqt

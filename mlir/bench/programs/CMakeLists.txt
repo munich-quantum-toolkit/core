@@ -43,7 +43,8 @@ add_library(
     Teleportation.cpp
     ToffoliHeavy.cpp
     VQEAnsatz.cpp
-    WState.cpp)
+    WState.cpp
+    XAS.cpp)
 target_link_libraries(
   MQTBenchmarkPrograms
   PUBLIC MQT::CoreBench MLIRQCProgramBuilder MLIRArithDialect MLIRMathDialect MLIRTensorDialect
