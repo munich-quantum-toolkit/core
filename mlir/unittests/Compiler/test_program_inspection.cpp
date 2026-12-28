@@ -25,7 +25,6 @@
 #include "llvm/Support/Error.h"
 #include "llvm/Support/LogicalResult.h"
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -35,15 +34,13 @@
 #include <utility>
 #include <vector>
 
-template <class Program>
-static void expectCounts(const Program& program, const size_t single,
-                         const size_t two,
+static void expectCounts(const mlir::QuantumProgramInfo& info, size_t single,
+                         size_t two,
                          const std::map<std::string, size_t>& expected) {
   size_t total = 0;
   for (const auto& [symbol, count] : expected) {
     total += count;
   }
-  const auto info = program.inspect();
   EXPECT_EQ(info.numGates, total);
   EXPECT_EQ(info.numSingleQubitGates, single);
   EXPECT_EQ(info.numTwoQubitGates, two);
@@ -51,12 +48,28 @@ static void expectCounts(const Program& program, const size_t single,
 }
 
 static void expectDepth(llvm::Expected<mlir::QCProgram> qc,
-                        std::optional<size_t> expected) {
+                        std::optional<size_t> expected,
+                        bool canonicalize = false) {
   MQT_ASSERT_SUCCESS(qc);
   EXPECT_EQ(qc->inspect().depth, expected);
   auto qco = std::move(*qc).intoQCO();
   ASSERT_TRUE(mlir::succeeded(qco));
   EXPECT_EQ(qco->inspect().depth, expected);
+  if (canonicalize) {
+    mlir::PassManager manager(qco->module().getContext());
+    manager.addPass(mlir::createCanonicalizerPass());
+    ASSERT_TRUE(mlir::succeeded(manager.run(qco->module())));
+    EXPECT_EQ(qco->inspect().depth, expected);
+  }
+}
+
+static void checkCircuit(const std::string& body, std::optional<size_t> depth,
+                         bool canonicalize = false) {
+  SCOPED_TRACE(body);
+  expectDepth(
+      mlir::QCProgram::fromOpenQASMString(
+          R"(OPENQASM 3.0; include "stdgates.inc"; qubit[4] q; )" + body),
+      depth, canonicalize);
 }
 
 namespace {
@@ -185,15 +198,18 @@ TEST(ProgramInspection, CountCallsAndNestedModifiersOnce) {
       {"cx", 1},      {"cz", 1},        {"crx", 2},
       {"measure", 1}, {"reset", 1},
   };
-  expectCounts(*qc, 6, 8, expected);
-  EXPECT_FALSE(qc->inspect().depth);
-  EXPECT_EQ(qc->operationCounts().at("qc.barrier"), 2);
-  EXPECT_FALSE(qc->inspect().hasControlFlow);
+  const auto check = [&](const mlir::QuantumProgram& program,
+                         const char* barrier) {
+    const auto info = program.inspect();
+    expectCounts(info, 6, 8, expected);
+    EXPECT_FALSE(info.depth);
+    EXPECT_FALSE(info.hasControlFlow);
+    EXPECT_EQ(program.operationCounts().at(barrier), 2);
+  };
+  check(*qc, "qc.barrier");
   auto qco = std::move(*qc).intoQCO();
   ASSERT_TRUE(mlir::succeeded(qco));
-  expectCounts(*qco, 6, 8, expected);
-  EXPECT_FALSE(qco->inspect().depth);
-  EXPECT_EQ(qco->operationCounts().at("qco.barrier"), 2);
+  check(*qco, "qco.barrier");
 }
 
 TEST(ProgramInspection, CompositeAndUnusedTargetModifiersStayAtomic) {
@@ -204,13 +220,10 @@ TEST(ProgramInspection, CompositeAndUnusedTargetModifiersStayAtomic) {
         %b = qc.alloc : !qc.qubit
         %c = qc.alloc : !qc.qubit
         %power = arith.constant 0.5 : f64
-        qc.ctrl(%a) targets(%t = %b) {
-          qc.h %t : !qc.qubit
-          qc.x %t : !qc.qubit
-          qc.yield
-        } : {!qc.qubit}, {!qc.qubit}
+        %m = qc.measure %c : !qc.qubit -> i1
         qc.inv (%t = %a) {
-          qc.h %t : !qc.qubit
+          %angle = arith.uitofp %m : i1 to f64
+          qc.rx(%angle) %t : !qc.qubit
           qc.x %t : !qc.qubit
           qc.yield
         } : !qc.qubit
@@ -219,6 +232,11 @@ TEST(ProgramInspection, CompositeAndUnusedTargetModifiersStayAtomic) {
           qc.x %t : !qc.qubit
           qc.yield
         } : !qc.qubit
+        qc.ctrl(%a) targets(%t = %b) {
+          qc.h %t : !qc.qubit
+          qc.x %t : !qc.qubit
+          qc.yield
+        } : {!qc.qubit}, {!qc.qubit}
         qc.ctrl(%a) targets(%x = %b, %unused = %c) {
           qc.x %x : !qc.qubit
           qc.yield
@@ -231,17 +249,16 @@ TEST(ProgramInspection, CompositeAndUnusedTargetModifiersStayAtomic) {
     }
   )");
   MQT_ASSERT_SUCCESS(qc);
-  const std::map<std::string, size_t> expected{
-      {"ctrl", 2},
-      {"inv", 1},
-      {"pow", 1},
+  const auto check = [](const mlir::QuantumProgramInfo& info) {
+    expectCounts(info, 3, 1,
+                 {{"ctrl", 2}, {"inv", 1}, {"pow", 1}, {"measure", 1}});
+    // The inverse waits for the captured angle. The power can run in parallel.
+    EXPECT_EQ(info.depth, 4);
   };
-  expectCounts(*qc, 2, 1, expected);
-  EXPECT_EQ(qc->inspect().depth, 3);
+  check(qc->inspect());
   auto qco = std::move(*qc).intoQCO();
   ASSERT_TRUE(mlir::succeeded(qco));
-  expectCounts(*qco, 2, 1, expected);
-  EXPECT_EQ(qco->inspect().depth, 3);
+  check(qco->inspect());
 }
 
 TEST(ProgramInspection, QCOCountsNativeThreeQubitGates) {
@@ -260,7 +277,7 @@ TEST(ProgramInspection, QCOCountsNativeThreeQubitGates) {
     }
   )");
   MQT_ASSERT_SUCCESS(qco);
-  expectCounts(*qco, 0, 0, {{"rccx", 1}});
+  expectCounts(qco->inspect(), 0, 0, {{"rccx", 1}});
 }
 
 TEST(ProgramInspection, InspectSortedDistinctStaticSites) {
@@ -270,10 +287,11 @@ TEST(ProgramInspection, InspectSortedDistinctStaticSites) {
   )");
   MQT_ASSERT_SUCCESS(qc);
   const std::vector<uint64_t> sites{2, 5};
-  EXPECT_EQ(qc->inspect().numQubits, 2);
-  EXPECT_EQ(qc->inspect().staticQubits, sites);
-  EXPECT_EQ(qc->inspect().depth, 2);
-  EXPECT_FALSE(qc->inspect().hasControlFlow);
+  const auto info = qc->inspect();
+  EXPECT_EQ(info.numQubits, 2);
+  EXPECT_EQ(info.staticQubits, sites);
+  EXPECT_EQ(info.depth, 2);
+  EXPECT_FALSE(info.hasControlFlow);
 }
 
 TEST(ProgramInspection, UnknownAndEmptyWidthsDiffer) {
@@ -301,9 +319,10 @@ TEST(ProgramInspection, UnknownAndEmptyWidthsDiffer) {
   MQT_ASSERT_SUCCESS(empty);
   ASSERT_TRUE(library);
   MQT_ASSERT_SUCCESS(dynamic);
-  EXPECT_EQ(empty->inspect().numQubits, 0);
-  EXPECT_EQ(empty->inspect().depth, 0);
-  EXPECT_TRUE(empty->inspect().gateCounts.empty());
+  const auto emptyInfo = empty->inspect();
+  EXPECT_EQ(emptyInfo.numQubits, 0);
+  EXPECT_EQ(emptyInfo.depth, 0);
+  EXPECT_TRUE(emptyInfo.gateCounts.empty());
   const mlir::QuantumProgramInfo libraryInfo(*library);
   EXPECT_FALSE(libraryInfo.numQubits);
   EXPECT_FALSE(libraryInfo.depth);
@@ -336,8 +355,9 @@ TEST(ProgramInspection, AllocationsAddWidthButStoredReferencesDoNot) {
     }
   )");
   MQT_ASSERT_SUCCESS(qc);
-  EXPECT_EQ(qc->inspect().numQubits, 3);
-  EXPECT_EQ(qc->inspect().depth, 2);
+  const auto info = qc->inspect();
+  EXPECT_EQ(info.numQubits, 3);
+  EXPECT_EQ(info.depth, 2);
 }
 
 TEST(ProgramInspection, AllocationWidthOverflowIsUnknown) {
@@ -369,8 +389,9 @@ TEST(ProgramInspection, QuantumInputsHaveUnknownWidthAndBranchesAreDetected) {
     }
   )");
   MQT_ASSERT_SUCCESS(input);
-  EXPECT_FALSE(input->inspect().numQubits);
-  EXPECT_FALSE(input->inspect().depth);
+  const auto inputInfo = input->inspect();
+  EXPECT_FALSE(inputInfo.numQubits);
+  EXPECT_FALSE(inputInfo.depth);
   auto branches = mlir::QCProgram::fromMLIRString(R"(
     module {
       func.func @main() attributes {mqt.entry_point} {
@@ -381,9 +402,10 @@ TEST(ProgramInspection, QuantumInputsHaveUnknownWidthAndBranchesAreDetected) {
     }
   )");
   MQT_ASSERT_SUCCESS(branches);
-  EXPECT_TRUE(branches->inspect().hasControlFlow);
-  EXPECT_FALSE(branches->inspect().depth);
-  EXPECT_EQ(branches->inspect().controlFlowCounts,
+  const auto branchInfo = branches->inspect();
+  EXPECT_TRUE(branchInfo.hasControlFlow);
+  EXPECT_FALSE(branchInfo.depth);
+  EXPECT_EQ(branchInfo.controlFlowCounts,
             (std::map<std::string, size_t>{{"cf.br", 1}}));
 }
 
@@ -411,8 +433,8 @@ TEST(ProgramInspection, InspectionIncludesHelpersButNotNestedModules) {
   EXPECT_EQ(info.numQubits, 1);
   EXPECT_TRUE(info.hasControlFlow);
   EXPECT_EQ(info.depth, 0);
-  expectCounts(*qc, 0, 0, {});
-  EXPECT_TRUE(qc->inspect().controlFlowCounts.empty());
+  expectCounts(info, 0, 0, {});
+  EXPECT_TRUE(info.controlFlowCounts.empty());
   EXPECT_EQ(info.operationCounts, qc->operationCounts());
   EXPECT_EQ(info.operationCounts,
             (std::map<std::string, size_t>{{"builtin.module", 2},
@@ -452,116 +474,63 @@ switch (selector) {
 )";
   auto qc = mlir::QCProgram::fromOpenQASMString(qasm);
   MQT_ASSERT_SUCCESS(qc);
-  const std::map<std::string, size_t> expectedCounts{
-      {"cx", 2}, {"measure", 1}, {"swap", 1}, {"x", 1}, {"z", 1},
+  const auto check = [](const mlir::QuantumProgramInfo& info,
+                        const std::string& dialect) {
+    expectCounts(info, 3, 3,
+                 {{"cx", 2}, {"measure", 1}, {"swap", 1}, {"x", 1}, {"z", 1}});
+    EXPECT_EQ(info.numQubits, 3);
+    EXPECT_TRUE(info.hasControlFlow);
+    EXPECT_FALSE(info.depth);
+    EXPECT_EQ(info.controlFlowCounts,
+              (std::map<std::string, size_t>{{dialect + ".if", 1},
+                                             {"scf.for", 1},
+                                             {"scf.while", 1},
+                                             {dialect + ".index_switch", 1}}));
   };
-  expectCounts(*qc, 3, 3, expectedCounts);
-  const auto qcInfo = qc->inspect();
-  EXPECT_EQ(qcInfo.numQubits, 3);
-  EXPECT_TRUE(qcInfo.hasControlFlow);
-  EXPECT_FALSE(qcInfo.depth);
-  EXPECT_EQ(qcInfo.controlFlowCounts,
-            (std::map<std::string, size_t>{{"scf.if", 1},
-                                           {"scf.for", 1},
-                                           {"scf.while", 1},
-                                           {"scf.index_switch", 1}}));
+  check(qc->inspect(), "scf");
   auto qco = std::move(*qc).intoQCO();
   ASSERT_TRUE(mlir::succeeded(qco));
-  expectCounts(*qco, 3, 3, expectedCounts);
-  const auto qcoInfo = qco->inspect();
-  EXPECT_EQ(qcoInfo.numQubits, 3);
-  EXPECT_TRUE(qcoInfo.hasControlFlow);
-  EXPECT_FALSE(qcoInfo.depth);
-  EXPECT_EQ(qcoInfo.controlFlowCounts,
-            (std::map<std::string, size_t>{{"qco.if", 1},
-                                           {"scf.for", 1},
-                                           {"scf.while", 1},
-                                           {"qco.index_switch", 1}}));
+  check(qco->inspect(), "qco");
 }
 
 TEST(ProgramInspection, CircuitLayers) {
-  const auto check = [](const std::string& body, size_t depth) {
-    SCOPED_TRACE(body);
-    expectDepth(
-        mlir::QCProgram::fromOpenQASMString(
-            R"(OPENQASM 3.0; include "stdgates.inc"; qubit[4] q; )" + body),
-        depth);
-  };
-  check("h q[0]; x q[1]; h q[0]; cx q[0], q[1]; cx q[2], q[3]; "
-        "ccx q[1], q[2], q[3];",
-        4);
-  check("barrier q; gphase(0.3);", 0);
-  check("h q[0]; delay[1dt] q[0]; barrier q[0], q[1]; reset q[1]; "
-        "id q[2]; x q[2];",
-        3);
-  check("bit[2] c; h q[0]; c[0] = measure q[0]; c[1] = measure q[1]; "
-        "c[0] = c[1]; c[1] = measure q[2];",
-        3);
-  check("bit[2] c; bit[2] dst; h q[0]; c[0] = measure q[0]; "
-        "c[1] = measure q[1]; dst = c; dst[1] = measure q[2];",
-        3);
-  // Reading the source again waits for the copy into the busy bit.
-  check("bit[2] c; h q[0]; c[0] = measure q[0]; c[1] = measure q[1]; "
-        "bool saved = c[1]; c[0] = saved; rx(float(c[1])) q[2];",
-        3);
-  check("bit c = measure q[0]; bool saved = c; h q[1]; h q[1]; "
-        "c = measure q[1]; rx(float(saved)) q[2];",
-        3);
-}
-
-TEST(ProgramInspection, ModifierWaitsForCapturedMeasurement) {
-  expectDepth(mlir::QCProgram::fromMLIRString(R"(
-    func.func @main() attributes {mqt.entry_point} {
-      %q = qc.static 0 : !qc.qubit
-      %r = qc.static 1 : !qc.qubit
-      %m = qc.measure %q : !qc.qubit -> i1
-      qc.inv (%a = %r) {
-        %angle = arith.uitofp %m : i1 to f64
-        qc.rx(%angle) %a : !qc.qubit
-        qc.yield
-      } : !qc.qubit
-      return
-    }
-  )"),
-              2);
+  checkCircuit("h q[0]; x q[1]; h q[0]; cx q[0], q[1]; cx q[2], q[3]; "
+               "ccx q[1], q[2], q[3];",
+               4);
+  checkCircuit("barrier q; gphase(0.3);", 0);
+  checkCircuit("h q[0]; delay[1dt] q[0]; barrier q[0], q[1]; reset q[1]; "
+               "id q[2]; x q[2];",
+               3);
+  checkCircuit("bit[2] c; bit[2] dst; h q[0]; c[0] = measure q[0]; "
+               "c[1] = measure q[1]; dst = c; dst[1] = measure q[2];",
+               3);
+  checkCircuit("bit c = measure q[0]; bool saved = c; h q[1]; h q[1]; "
+               "c = measure q[1]; rx(float(saved)) q[2];",
+               3);
 }
 
 TEST(ProgramInspection, ForwardedMeasurements) {
+  const std::string measured =
+      "bit[3] c; h q[0]; c[0] = measure q[0]; c[1] = measure q[1]; ";
+  const auto copy = measured + "bool saved = c[1]; c[0] = saved; ";
   const auto check = [](const std::string& body, size_t depth) {
-    SCOPED_TRACE(body);
-    auto qc = mlir::QCProgram::fromOpenQASMString(
-        R"(OPENQASM 3.0; include "stdgates.inc"; qubit[4] q; )" + body);
-    MQT_ASSERT_SUCCESS(qc);
-    EXPECT_EQ(qc->inspect().depth, depth);
-    auto qco = std::move(*qc).intoQCO();
-    ASSERT_TRUE(mlir::succeeded(qco));
-    EXPECT_EQ(qco->inspect().depth, depth);
-    mlir::PassManager manager(qco->module().getContext());
-    manager.addPass(mlir::createCanonicalizerPass());
-    ASSERT_TRUE(mlir::succeeded(manager.run(qco->module())));
-    EXPECT_EQ(qco->inspect().depth, depth);
+    checkCircuit(body, depth, /*canonicalize=*/true);
   };
-  // Forwarding a bit copy across an independent gate preserves the dependency.
-  check("bit[2] c; h q[0]; c[0] = measure q[0]; c[1] = measure q[1]; "
-        "h q[3]; c[0] = c[1]; c[1] = measure q[2];",
-        3);
-  // An unrelated measurement cannot detach the copy from its source.
+  // Only a fresh read waits for the copy. Canonicalization can erase that read.
+  checkCircuit(copy + "rx(float(c[1])) q[2];", 3);
+  check(copy + "rx(float(saved)) q[2];", 2);
+  check(measured + "c[0] = c[1]; c[1] = measure q[2];", 3);
+  check(measured + "h q[3]; c[0] = c[1]; c[1] = measure q[2];", 3);
+  // The second copy waits for the first copy's destination.
+  check(measured + "c[0] = c[1]; c[2] = c[1]; c[2] = measure q[2];", 3);
   check("bit src; bit dst; src = measure q[0]; h q[1]; dst = measure q[1]; "
         "dst = src; src = measure q[2];",
         3);
-  // Overlapping loads of the same bit share the delay of the first copy.
+  // Overlapping reads share the delay of the first copy.
   check("bit[3] src; bit[2] dst; src[0] = measure q[1]; dst[0] = measure q[1]; "
         "dst[0] = src[1]; dst[1] = src[1]; src[2] = dst[0]; "
         "dst[1] = measure q[0];",
         3);
-  // The second copy waits for the first copy's busy destination.
-  check("bit[3] c; h q[0]; c[0] = measure q[0]; c[1] = measure q[1]; "
-        "c[0] = c[1]; c[2] = c[1]; c[2] = measure q[2];",
-        3);
-  // A copy must not delay a rotation that uses the saved value.
-  check("bit[2] c; h q[0]; c[0] = measure q[0]; c[1] = measure q[1]; "
-        "bool saved = c[1]; c[0] = saved; rx(float(saved)) q[2];",
-        2);
   // A saved measurement cannot reserve a later destination.
   check("bit c; bit dst; c = measure q[0]; bool saved = c; "
         "dst = measure q[1]; rx(float(dst)) q[2]; dst = saved;",
@@ -599,54 +568,43 @@ TEST(ProgramInspection, MeasurementWaitsForItsBitAcrossTensorOperations) {
 }
 
 TEST(ProgramInspection, UnknownDepthForUnresolvedStorage) {
-  expectDepth(mlir::QCProgram::fromOpenQASMString(R"(
-    OPENQASM 3.0; include "stdgates.inc";
-    qubit[2] q; bit c; array[float, 1] a;
-    c = measure q[0];
-    a[0] = float(c);
-    rx(a[0]) q[1];
-  )"),
-              std::nullopt);
-  constexpr std::array cases{
-      R"(%reg = memref.alloc() : memref<2x!qc.qubit>
-         %qubit = memref.load %reg[%index] : memref<2x!qc.qubit>
-         qc.h %qubit : !qc.qubit)",
-      R"(%refs = memref.alloca() : memref<1x!qc.qubit>
-         memref.store %q, %refs[%index] : memref<1x!qc.qubit>)",
-      R"(%refs = memref.alloca() : memref<1x!qc.qubit>
-         memref.store %q, %refs[%i] : memref<1x!qc.qubit>
-         %r = qc.alloc : !qc.qubit
-         memref.store %r, %refs[%i] : memref<1x!qc.qubit>)",
-      R"(%reg = memref.alloc() : memref<1x!qc.qubit>
-         memref.store %q, %reg[%i] : memref<1x!qc.qubit>)",
-      R"(%a = memref.alloca() : memref<1x!qc.qubit>
-         %b = memref.alloca() : memref<1x!qc.qubit>
-         memref.store %q, %a[%i] : memref<1x!qc.qubit>
-         memref.copy %a, %b : memref<1x!qc.qubit> to memref<1x!qc.qubit>
-         %r = memref.load %b[%i] : memref<1x!qc.qubit>
-         qc.x %r : !qc.qubit)",
-      R"(%c = cbit.alloc(#cbit.init<zero>) : !cbit.reg<1>
-         %t = arith.constant true
-         %alias = arith.select %t, %c, %c : !cbit.reg<1>
-         %m = qc.measure %q : !qc.qubit -> i1
-         cbit.store %m, %alias[%i] : !cbit.reg<1>)",
-      R"(%bits = memref.alloca() : memref<i1>
-         %m = qc.measure %q : !qc.qubit -> i1
-         memref.store %m, %bits[] : memref<i1>)",
-      R"(%c = cbit.alloc(#cbit.init<zero>) : !cbit.reg<2>
-         %m = qc.measure %q : !qc.qubit -> i1
-         cbit.store %m, %c[%index] : !cbit.reg<2>)",
-  };
-  for (const auto* body : cases) {
+  checkCircuit("bit c; array[float, 1] a; c = measure q[0]; a[0] = float(c); "
+               "rx(a[0]) q[1];",
+               std::nullopt);
+  const auto check = [](const char* body,
+                        std::optional<size_t> expected = std::nullopt) {
     SCOPED_TRACE(body);
     auto qc = mlir::QCProgram::fromMLIRString(std::string(R"(
       func.func @main(%index: index) attributes {mqt.entry_point} {
         %i = arith.constant 0 : index
         %q = qc.alloc : !qc.qubit
+        %reg = memref.alloc() : memref<2x!qc.qubit>
+        %refs = memref.alloca() : memref<1x!qc.qubit>
+        %c = cbit.alloc(#cbit.init<zero>) : !cbit.reg<2>
+        %m = qc.measure %q : !qc.qubit -> i1
     )") + body + " return }");
     MQT_ASSERT_SUCCESS(qc);
-    EXPECT_FALSE(qc->inspect().depth);
-  }
+    EXPECT_EQ(qc->inspect().depth, expected);
+  };
+  check("", 1); // The shared setup alone has known depth.
+  check(R"(%r = memref.load %reg[%index] : memref<2x!qc.qubit>
+           qc.h %r : !qc.qubit)");
+  check("memref.store %q, %refs[%index] : memref<1x!qc.qubit>");
+  check(R"(memref.store %q, %refs[%i] : memref<1x!qc.qubit>
+           %r = qc.alloc : !qc.qubit
+           memref.store %r, %refs[%i] : memref<1x!qc.qubit>)");
+  check("memref.store %q, %reg[%i] : memref<2x!qc.qubit>");
+  check(R"(%b = memref.alloca() : memref<1x!qc.qubit>
+           memref.store %q, %refs[%i] : memref<1x!qc.qubit>
+           memref.copy %refs, %b : memref<1x!qc.qubit> to memref<1x!qc.qubit>
+           %r = memref.load %b[%i] : memref<1x!qc.qubit>
+           qc.x %r : !qc.qubit)");
+  check(R"(%t = arith.constant true
+           %alias = arith.select %t, %c, %c : !cbit.reg<2>
+           cbit.store %m, %alias[%i] : !cbit.reg<2>)");
+  check(R"(%bits = memref.alloca() : memref<i1>
+           memref.store %m, %bits[] : memref<i1>)");
+  check("cbit.store %m, %c[%index] : !cbit.reg<2>");
 }
 
 TEST(ProgramInspection, UnknownDepthForCalls) {
@@ -658,12 +616,7 @@ TEST(ProgramInspection, UnknownDepthForCalls) {
     }
   )"),
               std::nullopt);
-  expectDepth(mlir::QCProgram::fromOpenQASMString(R"(
-    OPENQASM 3.0; include "stdgates.inc";
-    gate foo a { h a; }
-    qubit q; inv @ foo q;
-  )"),
-              std::nullopt);
+  checkCircuit("gate foo a { h a; } inv @ foo q[0];", std::nullopt);
 }
 
 } // namespace
