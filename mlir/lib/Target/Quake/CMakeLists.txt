@@ -14,7 +14,6 @@ add_mlir_library(
   PUBLIC
   MLIRIR
   PRIVATE
-  LLVMSupport
   MLIRArithDialect
   MLIRFuncDialect
   MLIRMQTUtils

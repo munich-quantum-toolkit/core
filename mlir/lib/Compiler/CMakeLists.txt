@@ -83,7 +83,6 @@ add_mlir_library(
   PRIVATE
   MQTCompilerTarget
   PUBLIC
-  LLVMSupport
   MLIRArithDialect
   MLIRBuiltinToLLVMIRTranslation
   MLIRCBitDialect
@@ -142,6 +141,8 @@ add_mlir_library(
   TargetCompilation.cpp
   ADDITIONAL_HEADER_DIRS
   ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Compiler
+  LINK_COMPONENTS
+  BitWriter
   LINK_LIBS
   PUBLIC
   MLIRPass
@@ -152,7 +153,6 @@ add_mlir_library(
   MLIRQCOToQC
   MLIRQCOToJeff
   MLIRQCToQIR
-  LLVMBitWriter
   MLIRTargetLLVMIRExport
   MLIRQCOTransforms
   MLIRQCOpenQASMTranslation

@@ -16,7 +16,6 @@ add_mlir_library(
   OpenQASMSemantics.cpp
   OpenQASMSyntax.cpp
   LINK_LIBS
-  LLVMSupport
   MLIRPresburger
   MLIRQCTranslationSupport)
 
