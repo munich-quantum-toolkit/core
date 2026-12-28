@@ -105,7 +105,7 @@ Multi-Level Intermediate Representation
 modular multiplier
   A circuit that computes multiplication modulo an integer. Reversible
   implementations can update an input register or write the result to a
-  separate register. [Beauregard](https://arxiv.org/abs/quant-ph/0205095)
+  separate register. {cite:t}`beauregardCircuitShorAlgorithm2003`
   describes modular multiplication for quantum order finding. See the
   [benchmark guide](benchmarks.md#modular-multiplier) for MQT Core's chosen circuit.
 
@@ -333,14 +333,14 @@ magic state
   A non-stabilizer resource state used with Clifford operations and
   measurements to implement non-Clifford operations. For example,
   $T|+\rangle$ enables a T gate through state injection.
-  [Bravyi and Kitaev](https://arxiv.org/abs/quant-ph/0403025) describe how magic
+  {cite:t}`bravyiUniversalQuantumComputation2005` describe how magic
   states enable universal computation with Clifford operations.
 
 magic-state distillation
   A protocol that uses Clifford operations and measurements to convert several
   noisy resource states into fewer, higher-quality magic states, accepting
   outputs according to measurement outcomes. See
-  [Bravyi and Kitaev](https://arxiv.org/abs/quant-ph/0403025) for the general
+  {cite:t}`bravyiUniversalQuantumComputation2005` for the general
   construction and the [benchmark guide](benchmarks.md#magic-state-distillation)
   for MQT Core's chosen protocol and ideal-input checks.
 
@@ -349,7 +349,7 @@ iterative QPE
 iQPE
   Estimation of an eigenphase through successive rounds of controlled unitary
   evolution and measurement, using a reused query qubit. In the
-  [feedback-based algorithm](https://arxiv.org/abs/quant-ph/0610214),
+  feedback-based algorithm {cite:p}`dobsicekArbitraryAccuracyIterative2007`,
   earlier measurement outcomes determine later phase corrections. It combines
   phase estimation with a semiclassical inverse QFT; a semiclassical QFT alone
   does not require qubit reuse. See the
@@ -380,7 +380,7 @@ fan-out
   target qubit. When the targets start in $|0\rangle$, it copies a
   computational-basis bit; a superposed control generally becomes entangled
   with the targets rather than being cloned. The
-  [unbounded fan-out model](https://arxiv.org/abs/quant-ph/0208043) treats this
+  unbounded fan-out model {cite:p}`hoyerQuantumFanoutPowerful2005` treats this
   as one primitive regardless of the number of targets. Its decomposition
   into two-qubit gates has a different depth cost.
 
@@ -388,7 +388,7 @@ semiclassical quantum Fourier transform
 semiclassical QFT
   A QFT followed by measurement, implemented with single-qubit gates and
   measurements whose outcomes control later gates, replacing the QFT's
-  controlled two-qubit gates. [Griffiths and Niu](https://arxiv.org/abs/quant-ph/9511007)
+  controlled two-qubit gates. {cite:t}`griffithsSemiclassicalFourierTransform1996`
   describe this construction. Qubit recycling is an additional choice that
   depends on how the input is prepared; it is not part of the general
   definition. See [MQT Core's QFT benchmark](benchmarks.md#quantum-fourier-transform)

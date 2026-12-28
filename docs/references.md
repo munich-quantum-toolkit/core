@@ -17,7 +17,6 @@ the following BibTeX entry:
   number       = 108,
   pages        = 7478,
   doi          = {10.21105/joss.07478},
-  url          = {https://doi.org/10.21105/joss.07478}
 }
 ```
 

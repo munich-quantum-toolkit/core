@@ -16,13 +16,7 @@ from importlib import metadata
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import pybtex.plugin
-from pybtex.style.formatting.unsrt import Style as UnsrtStyle
-from pybtex.style.template import field, href
-
 if TYPE_CHECKING:
-    from pybtex.database import Entry
-    from pybtex.richtext import HRef
     from sphinx.application import Sphinx
 
 sys.path.insert(0, str(Path(__file__).parent / "_ext"))
@@ -119,24 +113,8 @@ nb_execution_raise_on_error = True
 # Preserve textual notebook results in the LLM Markdown output.
 nb_mime_priority_overrides = [("llms-markdown", "text/plain", 0)]
 
-
-class CDAStyle(UnsrtStyle):
-    """Custom style for including PDF links."""
-
-    def format_url(self, _e: Entry) -> HRef:  # ruff:ignore[unused-self]
-        """Format URL field as a link to the PDF.
-
-        Returns:
-            The formatted URL field.
-        """
-        url = field("url", raw=True)
-        return href()[url, "[PDF]"]
-
-
-pybtex.plugin.register_plugin("pybtex.style.formatting", "cda_style", CDAStyle)
-
 bibtex_bibfiles = ["lit_header.bib", "refs.bib"]
-bibtex_default_style = "cda_style"
+bibtex_default_style = "unsrt"
 
 copybutton_prompt_text = r"(?:\(\.?venv\) )?(?:\[.*\] )?\$ "
 copybutton_prompt_is_regexp = True
@@ -191,8 +169,16 @@ nitpick_ignore_regex = [
     ("py:attr", r"capabilities"),
 ]
 
-# ACM and SIAM reject automated requests after resolving their valid DOI links.
-linkcheck_ignore = [r"https://doi\.org/10\.(?:1137|1145)/.*"]
+# Check the DOI, but stop at the redirect while these publishers block automated requests.
+linkcheck_ignore = [
+    r"https://dl\.acm\.org/doi/",
+    r"http://portal\.acm\.org/citation\.cfm",
+    r"https://pubs\.aip\.org/jmp/article/",
+    r"https://www\.ams\.org/conm/",
+    r"https://link\.aps\.org/doi/",
+    r"https://epubs\.siam\.org/doi/",
+    r"https://www\.tandfonline\.com/doi/",
+]
 
 # GitHub renders this valid source-document anchor outside the fetched HTML.
 linkcheck_anchors_ignore_for_url = [
