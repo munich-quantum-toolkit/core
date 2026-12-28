@@ -507,16 +507,16 @@ plaquette. A flag ancilla detects errors that could spread from the measurement
 ancilla to several data qubits. Any nonzero syndrome or flag rejects the
 preparation. Each shot makes one attempt.
 
-The verification rounds combine
-[Gottesman's approach to postselection](https://www.cs.umd.edu/~dgottesm/QECCbook-2026.pdf)
-with flagged checks from {cite:t}`pehamAutomatedSynthesisFaultTolerant2025`.
-With $s\le t$ local Pauli faults, either the initial preparation or at least one
-verification round is fault-free. The rounds need only measure the code
-stabilizers. Each fault can introduce an $X$ component on at most two edges up
-to a stabilizer, and $2s<d$ rules out an undetected logical $X$. Logical $Z$
-leaves $|0_L\rangle$ unchanged. The flags limit the residual error on accepted
-states to at most $s$ data qubits up to stabilizers. This assumes reliable
-classical control and the generated gate order.
+The verification rounds combine the postselection method in Section 13.1.1 of
+{cite:t}`gottesmanSurvivingQuantumComputer2026` with flagged checks from
+{cite:t}`pehamAutomatedSynthesisFaultTolerant2025`. With $s\le t$ local Pauli
+faults, either the initial preparation or at least one verification round is
+fault-free. The rounds need only measure the code stabilizers. Each fault can
+introduce an $X$ component on at most two edges up to a stabilizer, and $2s<d$
+rules out an undetected logical $X$. Logical $Z$ leaves $|0_L\rangle$ unchanged.
+The flags limit the residual error on accepted states to at most $s$ data qubits
+up to stabilizers. This assumes reliable classical control and the generated
+gate order.
 
 **Check the compiled circuit before relying on fault tolerance.** Barriers keep
 the optimizer from cancelling the flag gates. Routing can still introduce a SWAP

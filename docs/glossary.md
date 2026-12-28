@@ -309,8 +309,8 @@ reference semantics
 
 value semantics
   A model in which values describe data rather than references to mutable
-  objects. In a quantum SSA representation, updated qubits are represented by
-  operation results; [QSSA](https://arxiv.org/abs/2109.02409) is an example.
+  objects. Quantum SSA representations such as QSSA
+  {cite:p}`peduriQSSAQuantumComputing2022` represent updated qubits as operation results.
   Restrictions on copying or discarding quantum values require additional
   rules, such as QCO's linear use rules.
 
@@ -318,8 +318,8 @@ linear semantics
 linear ownership
   Rules that require a resource to be used exactly once, rather than copied or
   silently discarded. Linear and affine type systems are used to control
-  quantum resources; [Selinger and Valiron](https://arxiv.org/abs/cs/0404056)
-  give an affine formulation, which permits discarding but not duplication.
+  quantum resources. {cite:t}`selingerLambdaCalculusQuantum2005` give an affine
+  formulation, which permits discarding but not duplication.
   MQT Core's [quantum resource rules](mlir/index.md#quantum-resource-rules)
   specify its exact-use and wire correspondence requirements separately.
 ```

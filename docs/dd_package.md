@@ -621,10 +621,11 @@ structure:
 
 The two diagonal quadrants in {eq}`rxxmat` share the identity subdiagram. The
 two off-diagonal quadrants share the $X$ subdiagram. MQT Core also omits
-identity levels, so a DD stored in the package can have fewer nodes than this
-illustration. A matrix with only a terminal represents a scalar multiple of the
-identity. {py:meth}`~mqt.core.dd.MatrixDD.is_identity` ignores global phase by
-default, so it accepts $iI$ and rejects $2I$.
+identity levels {cite:p}`sanderStrippingQuantumDecision2024`, so a DD stored in
+the package can have fewer nodes than this illustration. A matrix with only a
+terminal represents a scalar multiple of the identity.
+{py:meth}`~mqt.core.dd.MatrixDD.is_identity` ignores global phase by default, so
+it accepts $iI$ and rejects $2I$.
 ````
 
 Again, some interesting properties to point out:

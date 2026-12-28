@@ -227,10 +227,11 @@ to use the interface, including ownership, side effects, and failure behavior
 that the signature does not convey. Keep specialist implementation details in
 the owning reference and link to them when needed.
 
-Cite papers in the documentation with `{cite:p}` or `{cite:t}` and reuse one
-entry per paper in `docs/refs.bib`. For papers on arXiv, put the identifier in
-`eprint` and set `eprinttype` to `arxiv`. Include the publication details and
-`doi` when available. Do not use the `url` field for papers.
+Cite papers with `{cite:p}` or `{cite:t}` and reuse one entry per paper in
+`docs/refs.bib`. Use the venue macros in `docs/lit_header.bib` for journals and
+conferences. Include the publication details and the publisher's `doi` when
+available. For papers on arXiv, put the identifier in `eprint` and set
+`eprinttype` to `arxiv`. Do not use the `url` field for papers.
 
 Integrate additions into the surrounding explanation rather than appending a
 record of each feature or fix. Remove duplicated caveats and contrasts with

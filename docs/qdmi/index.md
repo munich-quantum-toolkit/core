@@ -132,15 +132,12 @@ The
 are the reference for implementing the interface. These case studies explain how
 that interface maps to real services and hardware:
 
-- **Amazon Braket:**
-  [Standardizing Access to Heterogeneous Quantum Backends](https://arxiv.org/abs/2603.05138)
-  treats the cloud service as one QDMI device, with backend selection and a job
-  lifecycle covering authentication, submission, and result retrieval. It also
-  discusses constraints imposed by the underlying service.
-- **IQM systems:**
-  [Practical HPCQC Integration with QDMI](https://arxiv.org/abs/2604.19869)
-  describes capability and calibration queries, job handling, and Slurm
-  integration for cloud and on-premise deployment.
+- **Amazon Braket.** {cite:t}`hopfStandardizingAccessHeterogeneous2026` treat
+  the cloud service as one QDMI device. They describe backend selection,
+  authentication, job submission, result retrieval, and service constraints.
+- **IQM systems.** {cite:t}`burgholzerPracticalHPCQCIntegration2026` describe
+  capability and calibration queries, job handling, and Slurm integration for
+  cloud and on-premise deployment.
 
 To register your own device library with MQT Core, see {doc}`configuration`.
 
