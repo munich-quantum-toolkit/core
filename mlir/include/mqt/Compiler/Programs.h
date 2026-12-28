@@ -87,6 +87,17 @@ struct QuantumProgramInfo {
   size_t numSingleQubitGates = 0;
   /// Gates acting on exactly two qubits.
   size_t numTwoQubitGates = 0;
+  /// Depth of the straight-line entry-point circuit in layers.
+  ///
+  /// Independent operations can share a layer. Gates, measurements, resets,
+  /// and delays each take one layer. Each modifier counts once across all
+  /// its qubits. Barriers synchronize their qubits without adding a layer.
+  /// Global phase and classical computations add no layers. Operations wait
+  /// for their classical inputs and measurements wait for their target bits.
+  ///
+  /// Unknown for control flow, calls, unresolved qubits or classical bits,
+  /// and accesses to classical arrays in memory.
+  std::optional<size_t> depth;
   /// Entry-point gate histogram by name.
   ///
   /// Controls on a single primitive gate add a `c` per control: `cx`, `ccx`.
@@ -182,7 +193,7 @@ class QuantumProgram : public Program {
 public:
   /// Inspect quantum resources and static IR statistics.
   ///
-  /// Returns resource information and gate, control-flow, and operation counts.
+  /// Returns circuit depth, resource information, and operation counts.
   [[nodiscard]] QuantumProgramInfo inspect() const;
 
   /// Return bindable input names in argument order. If no input is named,

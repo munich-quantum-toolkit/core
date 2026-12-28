@@ -2387,6 +2387,7 @@ def test_program_inspection(*, qco: bool) -> None:
     assert info.num_qubits == 2
     assert info.static_qubits == []
     assert not info.has_control_flow
+    assert info.depth == 3
     if isinstance(program, QCOProgram):
         program.to_qc()
     else:
@@ -2399,7 +2400,7 @@ def test_program_inspection(*, qco: bool) -> None:
 @requires_qiskit_translation
 @pytest.mark.parametrize("frontend", ["qiskit", "openqasm"])
 def test_program_inspection_matches_qiskit(frontend: str) -> None:
-    """Count circuit operations and declared qubits through both frontends."""
+    """Compare gate counts, width, and depth through both frontends."""
     circuit = QuantumCircuit(QuantumRegister(3, "a"), QuantumRegister(2, "b"), ClassicalRegister(1, "c"))
     circuit.h(0)
     circuit.x(3)
@@ -2432,6 +2433,16 @@ def test_program_inspection_matches_qiskit(frontend: str) -> None:
         assert info.num_qubits == circuit.num_qubits  # Includes the idle qubit.
         assert not info.has_control_flow
         assert info.static_qubits == []
+        assert info.depth == circuit.depth()
+
+
+def test_program_inspection_conditional() -> None:
+    """A conditional leaves the gate count available and the depth unknown."""
+    qc = QCProgram.from_openqasm_str(
+        'OPENQASM 3; include "stdgates.inc"; qubit[2] q; bit c = measure q[0]; if (c) x q[1];'
+    )
+    assert qc.inspect().depth is None
+    assert qc.inspect().num_gates == 2
 
 
 def test_program_inspection_static_and_unknown_widths() -> None:
