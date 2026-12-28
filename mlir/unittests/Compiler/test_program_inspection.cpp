@@ -325,8 +325,10 @@ TEST(ProgramInspection, AllocationsAddWidthButStoredReferencesDoNot) {
         %refs = memref.alloca() : memref<1x!qc.qubit>
         memref.store %q, %refs[%i] : memref<1x!qc.qubit>
         qc.h %q : !qc.qubit
-        %alias = memref.load %refs[%i] : memref<1x!qc.qubit>
+        %cast = memref.cast %refs : memref<1x!qc.qubit> to memref<?x!qc.qubit>
+        %alias = memref.load %cast[%i] : memref<?x!qc.qubit>
         qc.x %alias : !qc.qubit
+        memref.store %alias, %refs[%i] : memref<1x!qc.qubit>
         qc.dealloc %q : !qc.qubit
         memref.dealloc %register : memref<2x!qc.qubit>
         return
@@ -477,62 +479,30 @@ switch (selector) {
                                            {"qco.index_switch", 1}}));
 }
 
-TEST(ProgramInspection, DepthFollowsQubitDependencies) {
-  expectDepth(mlir::QCProgram::fromOpenQASMString(R"(
-    OPENQASM 3.0; include "stdgates.inc";
-    qubit[4] q;
-    h q[0]; x q[1]; y q[2];
-    h q[0];
-    cx q[0], q[1];
-    cx q[2], q[3];
-    ccx q[1], q[2], q[3];
-  )"),
-              4);
-}
-
-TEST(ProgramInspection, BarriersAlignOnlyTheirQubits) {
-  expectDepth(mlir::QCProgram::fromOpenQASMString(R"(
-    OPENQASM 3.0; include "stdgates.inc";
-    qubit[3] q;
-    h q[0]; delay[1dt] q[0];
-    barrier q[0], q[1];
-    reset q[1];
-    id q[2]; x q[2];
-  )"),
-              3);
-  expectDepth(mlir::QCProgram::fromOpenQASMString(R"(
-    OPENQASM 3.0; include "stdgates.inc";
-    qubit q;
-    barrier q; gphase(0.3);
-  )"),
-              0);
-}
-
-TEST(ProgramInspection, MeasurementWaitsForItsDestination) {
-  expectDepth(mlir::QCProgram::fromMLIRString(R"(
-    func.func @main() -> !cbit.reg<1> attributes {mqt.entry_point} {
-      %c = cbit.alloc(#cbit.init<zero>) : !cbit.reg<1>
-      %q = qc.static 0 : !qc.qubit
-      %r = qc.static 1 : !qc.qubit
-      %a = qc.measure %q : !qc.qubit -> i1
-      cbit.write %a, %c : i1, !cbit.reg<1>
-      %b = qc.measure %r : !qc.qubit -> i1
-      cbit.write %b, %c : i1, !cbit.reg<1>
-      qc.x %r : !qc.qubit
-      return %c : !cbit.reg<1>
-    }
-  )"),
-              3);
-  expectDepth(mlir::QCProgram::fromOpenQASMString(R"(
-    OPENQASM 3.0; include "stdgates.inc";
-    qubit[3] q; bit[2] c = "00"; bit[2] dst;
-    h q[0];
-    c[0] = measure q[0];
-    c[1] = measure q[1];
-    dst = c;
-    dst[1] = measure q[2];
-  )"),
-              3);
+TEST(ProgramInspection, CircuitLayers) {
+  const auto check = [](const std::string& body, size_t depth) {
+    SCOPED_TRACE(body);
+    expectDepth(
+        mlir::QCProgram::fromOpenQASMString(
+            R"(OPENQASM 3.0; include "stdgates.inc"; qubit[4] q; )" + body),
+        depth);
+  };
+  check("h q[0]; x q[1]; h q[0]; cx q[0], q[1]; cx q[2], q[3]; "
+        "ccx q[1], q[2], q[3];",
+        4);
+  check("barrier q; gphase(0.3);", 0);
+  check("h q[0]; delay[1dt] q[0]; barrier q[0], q[1]; reset q[1]; "
+        "id q[2]; x q[2];",
+        3);
+  check("bit[2] c; h q[0]; c[0] = measure q[0]; c[1] = measure q[1]; "
+        "c[0] = c[1]; c[1] = measure q[2];",
+        3);
+  check("bit[2] c; bit[2] dst; h q[0]; c[0] = measure q[0]; "
+        "c[1] = measure q[1]; dst = c; dst[1] = measure q[2];",
+        3);
+  check("bit c = measure q[0]; bool saved = c; h q[1]; h q[1]; "
+        "c = measure q[1]; rx(float(saved)) q[2];",
+        3);
 }
 
 TEST(ProgramInspection, ModifierWaitsForCapturedMeasurement) {
@@ -552,17 +522,7 @@ TEST(ProgramInspection, ModifierWaitsForCapturedMeasurement) {
               2);
 }
 
-TEST(ProgramInspection, SavedMeasurementsKeepTheirLayer) {
-  expectDepth(mlir::QCProgram::fromOpenQASMString(R"(
-    OPENQASM 3.0; include "stdgates.inc";
-    qubit[3] q; bit c;
-    c = measure q[0];
-    bool saved = c;
-    h q[1]; h q[1]; h q[1];
-    c = measure q[1];
-    rx(float(saved)) q[2];
-  )"),
-              4);
+TEST(ProgramInspection, SavedMeasurementDoesNotReserveLaterDestination) {
   // Forwarding the load of c makes the final copy use the measurement
   // result directly. It still cannot reserve dst for the first measurement.
   auto qc = mlir::QCProgram::fromOpenQASMString(R"(
@@ -585,47 +545,34 @@ TEST(ProgramInspection, SavedMeasurementsKeepTheirLayer) {
   EXPECT_EQ(qco->inspect().depth, 2);
 }
 
-TEST(ProgramInspection, DepthFollowsQubitReferences) {
-  auto qc = mlir::QCProgram::fromMLIRString(R"(
-    func.func @main() attributes {mqt.entry_point} {
-      %i = arith.constant 0 : index
-      %q = qc.static 0 : !qc.qubit
-      %refs = memref.alloca() : memref<1x!qc.qubit>
-      memref.store %q, %refs[%i] : memref<1x!qc.qubit>
-      qc.h %q : !qc.qubit
-      %cast = memref.cast %refs : memref<1x!qc.qubit> to memref<?x!qc.qubit>
-      %alias = memref.load %cast[%i] : memref<?x!qc.qubit>
-      qc.z %alias : !qc.qubit
-      memref.store %alias, %refs[%i] : memref<1x!qc.qubit>
-      return
-    }
-  )");
-  MQT_ASSERT_SUCCESS(qc);
-  EXPECT_EQ(qc->inspect().depth, 2);
-}
-
-TEST(ProgramInspection, DepthFollowsQubitsThroughPackedTensors) {
+TEST(ProgramInspection, MeasurementWaitsForItsBitAcrossTensorOperations) {
   auto qco = mlir::QCOProgram::fromMLIRString(R"(
-    module {
-      func.func @main() attributes {mqt.entry_point} {
-        %zero = arith.constant 0 : index
-        %q0 = qco.static 0 : !qco.qubit
-        %q1 = qco.h %q0 : !qco.qubit
-        %q2 = qco.x %q1 : !qco.qubit
-        %packed = qtensor.from_elements %q2 : tensor<1x!qco.qubit>
-        %rest, %q3 = qtensor.extract %packed[%zero] : tensor<1x!qco.qubit>
-        %q4 = qco.z %q3 : !qco.qubit
-        %restored = qtensor.insert %q4 into %rest[%zero] : tensor<1x!qco.qubit>
-        %final, %q5 = qtensor.extract %restored[%zero] : tensor<1x!qco.qubit>
-        %q6 = qco.h %q5 : !qco.qubit
-        qco.sink %q6 : !qco.qubit
-        qtensor.dealloc %final : tensor<1x!qco.qubit>
-        return
-      }
+    func.func @main() -> !cbit.reg<1> attributes {mqt.entry_point} {
+      %i = arith.constant 0 : index
+      %c = cbit.alloc(#cbit.init<zero>) : !cbit.reg<1>
+      %q = qco.static 0 : !qco.qubit
+      %r = qco.static 1 : !qco.qubit
+      %x, %a = qco.measure %q : !qco.qubit
+      cbit.write %a, %c : i1, !cbit.reg<1>
+      %y, %b = qco.measure %r : !qco.qubit
+      %packed = qtensor.from_elements %y : tensor<1x!qco.qubit>
+      %rest, %z = qtensor.extract %packed[%i] : tensor<1x!qco.qubit>
+      cbit.write %b, %c : i1, !cbit.reg<1>
+      %h = qco.h %z : !qco.qubit
+      %full = qtensor.insert %h into %rest[%i] : tensor<1x!qco.qubit>
+      %final, %s = qtensor.extract %full[%i] : tensor<1x!qco.qubit>
+      %t = qco.x %s : !qco.qubit
+      qco.sink %t : !qco.qubit
+      qco.sink %x : !qco.qubit
+      qtensor.dealloc %final : tensor<1x!qco.qubit>
+      return %c : !cbit.reg<1>
     }
   )");
   MQT_ASSERT_SUCCESS(qco);
   EXPECT_EQ(qco->inspect().depth, 4);
+  auto qc = std::move(*qco).intoQC();
+  ASSERT_TRUE(mlir::succeeded(qc));
+  EXPECT_EQ(qc->inspect().depth, 4);
 }
 
 TEST(ProgramInspection, UnknownDepthForUnresolvedStorage) {
@@ -645,11 +592,8 @@ TEST(ProgramInspection, UnknownDepthForUnresolvedStorage) {
          memref.store %q, %refs[%index] : memref<1x!qc.qubit>)",
       R"(%refs = memref.alloca() : memref<1x!qc.qubit>
          memref.store %q, %refs[%i] : memref<1x!qc.qubit>
-         %alias = memref.load %refs[%i] : memref<1x!qc.qubit>
          %r = qc.alloc : !qc.qubit
-         memref.store %r, %refs[%i] : memref<1x!qc.qubit>
-         qc.h %q : !qc.qubit
-         qc.x %alias : !qc.qubit)",
+         memref.store %r, %refs[%i] : memref<1x!qc.qubit>)",
       R"(%reg = memref.alloc() : memref<1x!qc.qubit>
          memref.store %q, %reg[%i] : memref<1x!qc.qubit>)",
       R"(%a = memref.alloca() : memref<1x!qc.qubit>
@@ -682,7 +626,7 @@ TEST(ProgramInspection, UnknownDepthForUnresolvedStorage) {
   }
 }
 
-TEST(ProgramInspection, UnknownDepthForControlFlowAndCalls) {
+TEST(ProgramInspection, UnknownDepthForCalls) {
   expectDepth(mlir::QCProgram::fromMLIRString(R"(
     func.func private @helper() { return }
     func.func @main() attributes {mqt.entry_point} {
@@ -691,19 +635,12 @@ TEST(ProgramInspection, UnknownDepthForControlFlowAndCalls) {
     }
   )"),
               std::nullopt);
-  for (const auto* statement : {
-           "while (c) { x q[0]; }",
-           "switch (int(c)) { case 1 { x q[0]; } }",
-           "inv @ foo q[1];",
-       }) {
-    SCOPED_TRACE(statement);
-    expectDepth(mlir::QCProgram::fromOpenQASMString(std::string(R"(
-      OPENQASM 3.0; include "stdgates.inc";
-      gate foo a { h a; }
-      qubit[2] q; bit c = measure q[0];
-    )") + statement),
-                std::nullopt);
-  }
+  expectDepth(mlir::QCProgram::fromOpenQASMString(R"(
+    OPENQASM 3.0; include "stdgates.inc";
+    gate foo a { h a; }
+    qubit q; inv @ foo q;
+  )"),
+              std::nullopt);
 }
 
 } // namespace

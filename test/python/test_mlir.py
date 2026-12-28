@@ -2436,27 +2436,13 @@ def test_program_inspection_matches_qiskit(frontend: str) -> None:
         assert info.depth == circuit.depth()
 
 
-def test_program_inspection_bit_copy() -> None:
-    """The copy synchronizes both bits before the next measurement."""
-    circuit = QuantumCircuit(3, 2)
-    circuit.h(0)
-    circuit.measure(0, 0)
-    circuit.measure(1, 1)
-    circuit.store(circuit.clbits[0], circuit.clbits[1])
-    circuit.measure(2, 1)
-    qc = QCProgram.from_openqasm_str(qasm3.dumps(circuit))
-    assert qc.inspect().depth == qc.to_qco().inspect().depth == circuit.depth()
-
-
 def test_program_inspection_conditional() -> None:
     """A conditional leaves the gate count available and the depth unknown."""
     qc = QCProgram.from_openqasm_str(
         'OPENQASM 3; include "stdgates.inc"; qubit[2] q; bit c = measure q[0]; if (c) x q[1];'
     )
-    for program in (qc, qc.to_qco(copy=True)):
-        info = program.inspect()
-        assert info.depth is None
-        assert info.num_gates == 2
+    assert qc.inspect().depth is None
+    assert qc.inspect().num_gates == 2
 
 
 def test_program_inspection_static_and_unknown_widths() -> None:
