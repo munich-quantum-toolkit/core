@@ -96,12 +96,35 @@ static SmallVector<Value> indexPostOrder(Value index,
   return order;
 }
 
-static RegisterIndex linearIndex(Value index, SmallVectorImpl<Value>& symbols) {
-  if (auto literal = dyn_cast_if_present<IntegerAttr>(getLiteral(index))) {
-    return {{}, literal.getValue().getZExtValue()};
+std::pair<Value, int64_t> splitRegisterIndex(Value index) {
+  const auto literal = [](Value value) {
+    return dyn_cast_if_present<IntegerAttr>(getLiteral(value));
+  };
+  if (auto offset = literal(index)) {
+    return {{}, offset.getInt()};
   }
-  if (isa<BlockArgument>(index)) {
-    return {{{index, 1}}, 0};
+  if (auto add = index.getDefiningOp<arith::AddIOp>()) {
+    if (auto offset = literal(add.getRhs())) {
+      return {add.getLhs(), offset.getInt()};
+    }
+    if (auto offset = literal(add.getLhs())) {
+      return {add.getRhs(), offset.getInt()};
+    }
+  } else if (auto sub = index.getDefiningOp<arith::SubIOp>()) {
+    if (auto offset = literal(sub.getRhs())) {
+      return {sub.getLhs(), (-offset.getValue()).getSExtValue()};
+    }
+  }
+  return {index, 0};
+}
+
+static RegisterIndex linearIndex(Value index, SmallVectorImpl<Value>& symbols) {
+  auto [base, shift] = splitRegisterIndex(index);
+  if (!base) {
+    return {{}, static_cast<uint64_t>(shift)};
+  }
+  if (isa<BlockArgument>(base)) {
+    return {{{base, 1}}, static_cast<uint64_t>(shift)};
   }
 
   DenseMap<Value, Attribute> cache;
@@ -110,10 +133,10 @@ static RegisterIndex linearIndex(Value index, SmallVectorImpl<Value>& symbols) {
   };
   // Unsigned coefficients and offsets wrap with index arithmetic.
   DenseMap<Value, uint64_t> weights;
-  const auto order = indexPostOrder(index, weights);
-  RegisterIndex result{};
+  const auto order = indexPostOrder(base, weights);
+  RegisterIndex result{{}, static_cast<uint64_t>(shift)};
   auto& [terms, offset] = result;
-  weights[index] = 1;
+  weights[base] = 1;
   for (auto value : llvm::reverse(order)) {
     auto* op = value.getDefiningOp();
     auto& coefficient = weights[value];
