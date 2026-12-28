@@ -60,12 +60,12 @@ layouts. It preserves all gates and their order on each wire. Entry
 `(n, a, b)` in `swaps`, exchange the contents of sites `a` and `b` after `n`
 source gates. Other routes can attain the same minimum.
 
-- With `swaps=0` (the default), a dependency chain spans all layers, as in
-  [QUEKO](https://arxiv.org/abs/2002.09783). The reference also attains the
+- With `swaps=0` (the default), a dependency chain spans all layers, as in QUEKO
+  {cite:p}`tanOptimalityStudyExisting2021`. The reference also attains the
   minimum depth when every gate takes one time step.
 - For a positive cost, the placement graph must have at least three sites and no
-  triangles. Following the idea of ordered sections in
-  [QUBIKOS](https://arxiv.org/abs/2502.08839), each six-layer section contains
+  triangles. Following the idea of ordered sections in QUBIKOS
+  {cite:p}`pingAssessingQuantumLayout2025`, each six-layer section contains
   interactions AB, BC, AC in that order. No fixed layout fits all three on the
   graph. Placing A, B, C along a path and exchanging A and B before AC suffices.
   Consecutive sections share a wire between the last and first interactions, so
@@ -210,9 +210,9 @@ for label, case in [
 
 Cut one physical edge. It is the only link between the two sides. Normalize the
 vectorized unitary to length one. Zero crossing CX gates give Schmidt rank one.
-With one crossing CX the
-[two Schmidt coefficients](https://arxiv.org/abs/quant-ph/0208077) are both
-$1/\sqrt{2}$. Gates confined to either side preserve them.
+With one crossing CX the two Schmidt coefficients are both $1/\sqrt{2}$
+{cite:p}`nielsenQuantumDynamicsPhysical2003`. Gates confined to either side
+preserve them.
 
 Remove local input and output gates. Both remaining unitaries $U$ below are
 nonproduct across every nontrivial logical cut and have overlap
@@ -235,11 +235,12 @@ $\exp(-i\theta(A+B)/2)$ has normalized trace $\cos^2(\theta/2)$ for
 $1/2\leq\theta<1$. If the endpoints are separated, $I,A,B,AB$ have orthogonal
 Pauli restrictions on each side. Otherwise the side without endpoints has $I$
 and a nonempty Z string paired with independent operators on the other side. The
-ranks are four and two, respectively. To attain the bound, accumulate
-[parity](https://arxiv.org/abs/2005.14475) up each remaining branch with CX
-gates. Use a CZ on its last edge to attach the Z string to both rotations.
-Implement the endpoint $XX+YY$ evolution with two CX gates and local rotations,
-then undo the branches. Each CZ costs one CX and two Hadamards.
+ranks are four and two, respectively. To attain the bound, accumulate parity up
+each remaining branch with CX gates
+{cite:p}`yordanovEfficientQuantumCircuits2020`. Use a CZ on its last edge to
+attach the Z string to both rotations. Implement the endpoint $XX+YY$ evolution
+with two CX gates and local rotations, then undo the branches. Each CZ costs one
+CX and two Hadamards.
 
 **MaxCut.** Remove the Hadamards and mixers. The edge parities of a uniform bit
 string on a tree are independent, so the normalized trace is

@@ -335,11 +335,11 @@ to the manifest's big-endian `result` order before evaluation.
 
 ### Block encoding
 
-The `block-encoding` family uses the
-[linear combination of unitaries (LCU) algorithm](https://arxiv.org/abs/1610.06546)
-to construct a [block encoding](https://arxiv.org/abs/1806.01838) of
-$A=(3I+P)/4$ with $P=X^{\otimes n}$. The operator $A$ preserves the $+1$
-eigenspace of $P$ and halves amplitudes in the $-1$ eigenspace.
+The `block-encoding` family uses the linear combination of unitaries (LCU)
+algorithm {cite:p}`lowHamiltonianSimulationQubitization2019` to construct a
+block encoding {cite:p}`gilyenQuantumSingularValue2019` of $A=(3I+P)/4$ with
+$P=X^{\otimes n}$. The operator $A$ preserves the $+1$ eigenspace of $P$ and
+halves amplitudes in the $-1$ eigenspace.
 
 Set `data_qubits` to a positive $n$ (default 1). The width must fit a signed
 64-bit circuit dimension and, for `jeff` export, a signed 32-bit loop bound.
@@ -388,8 +388,8 @@ print(f"Fraction of shots returning the mask: {balanced.evaluate(counts).success
 ### Fan-out
 
 The `fan-out` family implements the Hamming-weight rotation in Figure 5 of
-[Høyer and Špalek](https://arxiv.org/html/quant-ph/0208043), with a fixed phase
-of $\pi/2$. It prepares uniform control qubits and a target in $|+\rangle$.
+{cite:t}`hoyerQuantumFanoutPowerful2005`, with a fixed phase of $\pi/2$. It
+prepares uniform control qubits and a target in $|+\rangle$.
 {term}`Quantum fan-out <quantum fan-out>` distributes the controlled phase gates
 over the target and clean ancillas. Uncomputing the fan-out restores all
 ancillas to zero. A final Hadamard on the target makes the phase observable.
@@ -449,12 +449,12 @@ print(sample(state.generate(), shots=1024, seed=17))
 ### Grover search with weak measurement
 
 The `grover-weak-measurement` family implements the weakly measured Grover
-search from [Andrés-Martínez and Heunen](https://arxiv.org/html/2009.08832v4).
-It prepares the uniform state and applies one Grover iteration before each
-$\kappa$-measurement. The search register controls a probe rotation
-$R_y(2\arcsin(\sqrt{\kappa}))$ on the marked basis state. The probe starts in
-$|0\rangle$. A measurement of $0$ leaves it ready for the next iteration. A
-measurement of $1$ ends the loop with the search register in the marked state.
+search from {cite:t}`andresmartinezWeaklyMeasuredWhile2022`. It prepares the
+uniform state and applies one Grover iteration before each $\kappa$-measurement.
+The search register controls a probe rotation $R_y(2\arcsin(\sqrt{\kappa}))$ on
+the marked basis state. The probe starts in $|0\rangle$. A measurement of $0$
+leaves it ready for the next iteration. A measurement of $1$ ends the loop with
+the search register in the marked state.
 
 For $n$ search qubits, the default measurement strength is
 
@@ -487,10 +487,9 @@ assert mlir.sample(benchmark.generate(), shots=128, seed=17) == {"101": 128}
 The `logical-state-preparation` family prepares $|0_L\rangle$ in the unrotated
 planar surface code. The distance $d$ defaults to three. The $d^2+(d-1)^2$ data
 qubits start in $|0\rangle$, so the $Z$ plaquettes and logical $Z$ already have
-eigenvalue $+1$. Following
-[Dennis et al.](https://arxiv.org/abs/quant-ph/0110143), the circuit measures
-the $X$ sites and applies chains of $Z$ corrections. Each chain pairs two
-defects or connects one to the bottom rough boundary.
+eigenvalue $+1$. Following {cite:t}`dennisTopologicalQuantumMemory2002`, the
+circuit measures the $X$ sites and applies chains of $Z$ corrections. Each chain
+pairs two defects or connects one to the bottom rough boundary.
 
 **Ideal preparation** uses $d(d-1)$ ancillas and accepts distances of at least
 two. Each $X$ check visits the neighbors in the order used by
@@ -508,17 +507,16 @@ plaquette. A flag ancilla detects errors that could spread from the measurement
 ancilla to several data qubits. Any nonzero syndrome or flag rejects the
 preparation. Each shot makes one attempt.
 
-The verification rounds combine
-[Gottesman's approach to postselection](https://www.cs.umd.edu/~dgottesm/QECCbook-2026.pdf)
-with
-[flagged checks from Peham et al.](https://arxiv.org/abs/2408.11894).
-With $s\le t$ local Pauli faults, either the initial preparation or at least one
-verification round is fault-free. The rounds need only measure the code
-stabilizers. Each fault can introduce an $X$ component on at most two edges up
-to a stabilizer, and $2s<d$ rules out an undetected logical $X$. Logical $Z$
-leaves $|0_L\rangle$ unchanged. The flags limit the residual error on accepted
-states to at most $s$ data qubits up to stabilizers. This assumes reliable
-classical control and the generated gate order.
+The verification rounds combine the postselection method in Section 13.1.1 of
+{cite:t}`gottesmanSurvivingQuantumComputer2026` with flagged checks from
+{cite:t}`pehamAutomatedSynthesisFaultTolerant2025`. With $s\le t$ local Pauli
+faults, either the initial preparation or at least one verification round is
+fault-free. The rounds need only measure the code stabilizers. Each fault can
+introduce an $X$ component on at most two edges up to a stabilizer, and $2s<d$
+rules out an undetected logical $X$. Logical $Z$ leaves $|0_L\rangle$ unchanged.
+The flags limit the residual error on accepted states to at most $s$ data qubits
+up to stabilizers. This assumes reliable classical control and the generated
+gate order.
 
 **Check the compiled circuit before relying on fault tolerance.** Barriers keep
 the optimizer from cancelling the flag gates. Routing can still introduce a SWAP
@@ -551,12 +549,12 @@ The data register size must fit a signed 64-bit circuit dimension and, for
 ### Magic-state distillation
 
 The `magic-state-distillation` family implements concatenated 15-to-1
-distillation with the five-qubit circuit in
-[Litinski, Figure 3](https://arxiv.org/html/1905.06903v3#S0.F3).
-Each block starts in $|+\rangle^{\otimes 5}$ and applies the figure's 15 Pauli
-rotations $P_{\pi/8}=e^{-i\pi P/8}$ in order. It measures the last four qubits
-in the X basis and accepts only when all four outcomes are $+1$. The first qubit
-retains $T^\dagger|+\rangle$ in the ideal case, which is Clifford-equivalent to
+distillation with the five-qubit circuit in Figure 3 of
+{cite:t}`litinskiMagicStateDistillation2019`. Each block starts in
+$|+\rangle^{\otimes 5}$ and applies the figure's 15 Pauli rotations
+$P_{\pi/8}=e^{-i\pi P/8}$ in order. It measures the last four qubits in the X
+basis and accepts only when all four outcomes are $+1$. The first qubit retains
+$T^\dagger|+\rangle$ in the ideal case, which is Clifford-equivalent to
 $T|+\rangle$.
 
 Set `levels` to a positive integer (default 1). The first level uses ideal
@@ -594,11 +592,11 @@ For device execution, see {doc}`qdmi/ddsim_device`.
 The `mbqc` family rotates one logical qubit by measuring a linear cluster of $n$
 qubits. Set `qubits` to at least five. The first four measurements implement the
 rotation described by
-[Raussendorf, Browne, and Briegel](https://arxiv.org/abs/quant-ph/0301052).
-Each additional cluster qubit adds one adaptive measurement that implements
-$H R_Z(\pi/4)$, following the
-[quantum wire construction](https://arxiv.org/abs/1605.08053).
-The target rotation is
+{cite:ts}`raussendorfMeasurementBasedQuantumComputation2003`. Each additional
+cluster qubit adds one adaptive measurement that implements $H R_Z(\pi/4)$,
+following the quantum wire construction
+{cite:p}`alexanderRandomizedBenchmarkingMeasurementBased2016`. The target
+rotation is
 
 ```{math}
 U_n = \bigl(H R_Z(\pi/4)\bigr)^{n-5} R_X(\zeta) R_Z(\eta) R_X(\xi),
@@ -647,9 +645,9 @@ print(counts)
 ### Modular multiplier
 
 The `modular-multiplier` family uses the controlled modular arithmetic circuit
-from Figures 5 and 6 of
-[Beauregard's circuit for Shor's algorithm](https://arxiv.org/abs/quant-ph/0205095).
-It computes `control || multiplicand || product`, where
+for Shor's algorithm shown in Figures 5 and 6 of
+{cite:t}`beauregardCircuitShorAlgorithm2003`. It computes
+`control || multiplicand || product`, where
 
 ```{math}
 \mathtt{product} = \mathtt{control} \cdot \mathtt{multiplier} \cdot
@@ -701,9 +699,9 @@ each group. In a JSON instance specification, set exactly one of `precision` for
 canonical QAE, `round_index` for maximum-likelihood QAE, or `iterations` for an
 iterative circuit.
 
-[Canonical QAE](https://arxiv.org/abs/quant-ph/0005055) uses one extra qubit per
-phase bit. Its evaluation combines counts for opposite phases and returns the
-probability estimate alongside the distribution scores.
+Canonical QAE {cite:p}`brassardQuantumAmplitudeAmplification2002` uses one extra
+qubit per phase bit. Its evaluation combines counts for opposite phases and
+returns the probability estimate alongside the distribution scores.
 
 ```{code-cell} ipython3
 from mqt.core.bench import qae
@@ -715,13 +713,13 @@ counts = sample(benchmark.generate(), shots=512, seed=17)
 print(benchmark.evaluate(counts).estimate)
 ```
 
-[Maximum-likelihood QAE](https://arxiv.org/abs/1904.10246) uses independent
-rounds. Round zero measures the prepared state directly. Round one applies a
-single Grover iteration, and each subsequent round doubles that power. You can
-submit these circuits in parallel. To fit the probability, pair each round with
-its counts and include every round from zero through the chosen depth. The pairs
-can appear in any order. The deepest circuit and the classical search both grow
-exponentially with the number of rounds.
+Maximum-likelihood QAE {cite:p}`suzukiAmplitudeEstimationWithout2020` uses
+independent rounds. Round zero measures the prepared state directly. Round one
+applies a single Grover iteration, and each subsequent round doubles that power.
+You can submit these circuits in parallel. To fit the probability, pair each
+round with its counts and include every round from zero through the chosen
+depth. The pairs can appear in any order. The deepest circuit and the classical
+search both grow exponentially with the number of rounds.
 
 ```{code-cell} ipython3
 rounds = [qae.QAE(qae.Options(problem=problem, method=qae.MaximumLikelihood(i))) for i in range(3)]
@@ -729,9 +727,9 @@ batches = [(r, sample(r.generate(), shots=512, seed=17 + i)) for i, r in enumera
 print(qae.QAE.estimate_maximum_likelihood(batches))
 ```
 
-[Iterative QAE](https://arxiv.org/abs/1912.05559) starts with zero Grover
-iterations and chooses each subsequent power from the measurements. Give it a
-fresh, independent batch of the same size at every round. On success, the
+Iterative QAE {cite:p}`grinkoIterativeQuantumAmplitude2021` starts with zero
+Grover iterations and chooses each subsequent power from the measurements. Give
+it a fresh, independent batch of the same size at every round. On success, the
 confidence interval is at most `2 * epsilon` wide. Estimation ends with an error
 if the observed intervals are disjoint or `max_batches` is exhausted. Each round
 is a regular benchmark with its own manifest, so you can save or submit it like
@@ -751,9 +749,9 @@ print(estimation.interval)
 
 The `qaoa` family implements the
 {term}`quantum approximate optimization algorithm <QAOA>` for MaxCut on an
-unweighted cycle, as in
-[Farhi, Goldstone, and Gutmann, Section IV](https://arxiv.org/html/1411.4028#S4).
-Starting from $|+\rangle^{\otimes n}$, each layer applies the cost unitary
+unweighted cycle, as in Section IV of
+{cite:ts}`farhiQuantumApproximateOptimization2014`. Starting from
+$|+\rangle^{\otimes n}$, each layer applies the cost unitary
 $e^{-i\gamma_\ell C}$ then the mixer $e^{-i\beta_\ell B}$, with
 
 ```{math}
@@ -839,8 +837,7 @@ the implementation.
 The `qpe` family estimates a supplied phase using a phase gate and a known
 eigenstate. Standard QPE uses a query register and inverse QFT; iterative QPE
 measures, resets, and reuses one query qubit with measurement feedback,
-following the
-[iterative phase-estimation construction](https://arxiv.org/abs/quant-ph/0610214).
+following the construction of {cite:t}`dobsicekArbitraryAccuracyIterative2007`.
 The controlled unitary powers extract information about the eigenphase, while
 the feedback implements a semiclassical inverse QFT. At eight-bit precision MQT
 Core's two methods use nine and two qubits, respectively. `sample` returns the
@@ -881,7 +878,7 @@ decompositions can reduce the expected number of costly non-Clifford gates in
 fault-tolerant quantum computing.
 
 The `repeat-until-success` family generalizes the two-$T$-gate circuit in Figure
-8 of [Paetznick and Svore](https://arxiv.org/abs/1311.1074v2). It applies
+8 of {cite:t}`paetznickRepeatUntilSuccess2014`. It applies
 
 ```{math}
 U = \frac{I+i\sqrt{2}X^{\otimes n}}{\sqrt{3}}
@@ -999,14 +996,14 @@ print(f"Success probability = {score.success_probability:.0%}")
 ### Shor order finding
 
 The `shor` family implements the semiclassical circuit in Sections 2.3–2.4 of
-[Beauregard's algorithm](https://arxiv.org/abs/quant-ph/0205095). An odd
-`number` from $3$ through $2^{31}-1$ and a coprime `base` with
-$1 < \mathtt{base} < \mathtt{number}$ (default 2) define an instance. Prime
-moduli are valid. For an $n$-bit modulus, the circuit uses $2n+3$ qubits and
-returns $2n$ phase bits. One query qubit is measured, reset, and reused across
-those bits; the remaining qubits hold the modular-arithmetic registers and
-ancillas. A round whose modular multiplier is one still measures and resets the
-query qubit. It can skip the modular arithmetic for that round.
+{cite:t}`beauregardCircuitShorAlgorithm2003`. An odd `number` from $3$ through
+$2^{31}-1$ and a coprime `base` with $1 < \mathtt{base} < \mathtt{number}$
+(default 2) define an instance. Prime moduli are valid. For an $n$-bit modulus,
+the circuit uses $2n+3$ qubits and returns $2n$ phase bits. One query qubit is
+measured, reset, and reused across those bits; the remaining qubits hold the
+modular-arithmetic registers and ancillas. A round whose modular multiplier is
+one still measures and resets the query qubit. It can skip the modular
+arithmetic for that round.
 
 ```{code-cell} ipython3
 from mqt.core.bench import shor
@@ -1051,22 +1048,22 @@ for k in range(8):
 ### Syndrome measurement and correction
 
 The `syndrome-measurement-and-correction` family encodes half of a Bell pair in
-a [bit-flip repetition code](https://arxiv.org/abs/1907.11157). Set
+a bit-flip repetition code {cite:p}`roffeQuantumErrorCorrection2019`. Set
 `data_qubits` to an odd number $n=2t+1$ of at least three. Starting at qubit
 zero, the circuit flips each data qubit with probability $1/2$ until it has
 flipped $t$ qubits or visited all $n$.
 
-One round of ideal $ZZ$ measurements on
-[adjacent pairs](https://arxiv.org/abs/2308.08909) gives the syndrome. Starting
-with zero, the cumulative parities of the syndrome bits form either the error
-pattern or its complement. The decoder counts ones as it computes each parity.
-If more than $t$ parities are one, it uses the complement. It applies $X$ to
-each qubit in the resulting error pattern.
+One round of ideal $ZZ$ measurements on adjacent pairs gives the syndrome
+{cite:p}`liepeltEnhancedRepetitionCodes2024`. Starting with zero, the cumulative
+parities of the syndrome bits form either the error pattern or its complement.
+The decoder counts ones as it computes each parity. If more than $t$ parities
+are one, it uses the complement. It applies $X$ to each qubit in the resulting
+error pattern.
 
 The circuit undoes the encoding and Bell preparation. The one-bit `result` is
 `0` if the reference and all data qubits measure zero, as they do in ideal
-execution. The [Bell pair check](https://arxiv.org/abs/quant-ph/9604034) detects
-logical phase flips, but the code corrects only bit flips.
+execution. The Bell pair check {cite:p}`knillTheoryQuantumErrorCorrecting1997`
+detects logical phase flips, but the code corrects only bit flips.
 
 The circuit uses $n$ data qubits, $n$ qubits for error injection, $n-1$ syndrome
 ancillas, and one reference qubit. The total of $3n$ qubits must fit an unsigned
@@ -1088,8 +1085,8 @@ print(counts)
 
 The `vqe-ansatz` family prepares trial states for the
 {term}`variational quantum eigensolver <VQE>` introduced by
-[Peruzzo et al.](https://arxiv.org/html/1304.3061). You choose the Hamiltonian
-and optimizer.
+{cite:t}`peruzzoVariationalEigenvalueSolver2014`. You choose the Hamiltonian and
+optimizer.
 
 Set `qubits` to the number of qubits $n$ and `depth` to the number of CNOT
 layers $d$. Both must be positive. The default depth is one. Starting from
