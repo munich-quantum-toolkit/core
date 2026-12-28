@@ -11,9 +11,10 @@ add_mlir_library(
   EXCLUDE_FROM_LIBMLIR
   BaseProfile.cpp
   QIRUtils.cpp
+  LINK_COMPONENTS
+  Core
   LINK_LIBS
   PUBLIC
-  LLVMCore
   MLIRLLVMDialect
   MLIRMQTDialect
   MLIRIR)

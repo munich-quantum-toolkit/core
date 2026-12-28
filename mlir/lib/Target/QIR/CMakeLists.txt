@@ -18,7 +18,6 @@ add_mlir_library(
   PUBLIC
   MLIRIR
   PRIVATE
-  LLVMSupport
   MLIRArithDialect
   MLIRControlFlowDialect
   MLIRMathDialect
