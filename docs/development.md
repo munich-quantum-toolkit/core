@@ -773,8 +773,8 @@ context that already has an MLIR action handler rejects tracing.
 
 Use `--mlir-print-stacktrace-on-diagnostic` to attach a trace when the LLVM
 build supports stack traces. Source locations, excerpts, and attached operation
-notes remain available throughout compilation, including for stdin. Initial jeff
-conversion also uses the requested pass-manager instrumentation.
+notes remain available throughout compilation, including for stdin. Initial
+`jeff` conversion also uses the requested pass-manager instrumentation.
 
 For a runnable failure example, save this valid but unsupported QC input as
 `unsupported.mlir`:

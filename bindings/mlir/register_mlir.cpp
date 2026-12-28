@@ -3030,7 +3030,7 @@ Qiskit target or environment using the Qiskit format selects QuantumCircuit. A Q
 backend, device or other device target environment selects :class:`CompiledProgram`
 for :func:`submit_program`. Otherwise, each input retains its format family:
 OpenQASM source returns :class:`OpenQASMProgram`,
-QC MLIR returns :class:`QCProgram`, jeff files return :class:`JeffProgram`, and
+QC MLIR returns :class:`QCProgram`, ``jeff`` files return :class:`JeffProgram`, and
 QCO inputs return optimized QCO. QIR text, bitcode and :class:`QIRProgram`
 inputs follow the import rules of :meth:`QCProgram.from_qir` and return QIR.
 
@@ -3075,7 +3075,7 @@ For a device, format selection prefers QPY when supported Qiskit is installed,
 then OpenQASM 3, Adaptive QIR (binary, then text), IQM JSON, Base QIR (binary,
 then text), and OpenQASM 2. Use a :class:`TargetEnvironment` to select an exact
 execution format. An explicit ``output`` can instead request a representation
-for inspection or exchange; it need not be executable on the device. Jeff output
+for inspection or exchange; it need not be executable on the device. ``jeff`` output
 does not retain hardware placement.)pb");
 
   m.def(

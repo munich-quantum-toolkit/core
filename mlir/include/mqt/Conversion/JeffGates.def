@@ -8,7 +8,7 @@
  * Licensed under the MIT License
  */
 
-/// Gate encodings shared by the two jeff conversions. Fixed arities and custom
+/// Gate encodings shared by both `jeff` conversions. Fixed arities and custom
 /// gate names come from the QCO operations. Adjoint aliases and U2 are
 /// normalized on export, so only their canonical forms appear here.
 JEFF_GATE(Id, I)

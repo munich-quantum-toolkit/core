@@ -90,7 +90,7 @@ intermediate representation
 QPY
   Qiskit's versioned binary format for storing one or more quantum circuits.
 
-jeff
+`jeff`
   A structured, extensible [interchange format for quantum
   programs](https://github.com/unitaryfoundation/jeff). `jeff` is a name, not
   an abbreviation.

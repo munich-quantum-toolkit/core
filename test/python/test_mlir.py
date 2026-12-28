@@ -1592,7 +1592,7 @@ def test_symbolic_x_euler_chain_exports_for_target() -> None:
 @pytest.mark.parametrize("shape", ["native_xyx", "non_native_xyx", "long_zsxx", "h_rz", "native_u", "long_u"])
 @pytest.mark.parametrize("method", ["compile_for_target", "synthesize_for_target"])
 def test_target_fusion_preserves_native_gates_and_symbolic_exports(shape: str, method: str) -> None:
-    """Optional fusion preserves native gates and bindable Qiskit/jeff output."""
+    """Optional fusion preserves native gates and parameter binding in Qiskit and ``jeff`` output."""
     angles = qiskit.circuit.ParameterVector("theta", 3)
     source = QuantumCircuit(1)
     native = {"x": 0, "sx": 0, "rz": 1, "gphase": 1}

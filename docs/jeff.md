@@ -6,35 +6,35 @@ mystnb:
   number_source_lines: true
 ---
 
-# Exchange programs with jeff
+# Exchange programs with `jeff`
 
-[jeff](https://github.com/unitaryfoundation/jeff) is an interchange format for
+[`jeff`](https://github.com/unitaryfoundation/jeff) is an interchange format for
 quantum compilers. It represents quantum operations together with classical
 computation and structured control flow, so a receiving compiler can continue
 working on the program before choosing an execution format or device.
 
-MQT Core imports and exports jeff through
+MQT Core imports and exports `jeff` through
 [jeff-mlir](https://github.com/unitaryfoundation/jeff-mlir), the shared MLIR
 dialect and serialization implementation. The Python wheels include this
-integration; using the APIs below requires no separate jeff installation.
+integration; using the APIs below requires no separate `jeff` installation.
 
 To exchange a program and check that its behavior survives the round trip, use
-the {doc}`jeff tutorial <tutorials/jeff_exchange>`. This page describes the
+the [`jeff` tutorial](tutorials/jeff_exchange.md). This page describes the
 interfaces and the program features they support.
 
-## Where jeff fits
+## Where `jeff` fits
 
 | Representation             | Role in an MQT Core workflow                                               |
 | -------------------------- | -------------------------------------------------------------------------- |
 | OpenQASM or Qiskit circuit | Provide a program through a source language or SDK.                        |
 | QC and QCO                 | Translate and optimize within the MQT Compiler Collection.                 |
-| jeff                       | Exchange a structured program with another compatible compiler or process. |
+| `jeff`                     | Exchange a structured program with another compatible compiler or process. |
 | QIR                        | Express a program for a compatible execution runtime.                      |
 | QDMI program               | Submit the format accepted by a selected device.                           |
 
-The serialized jeff format uses
+The serialized `jeff` format uses
 [Cap'n Proto](https://github.com/unitaryfoundation/jeff/blob/main/impl/capnp/jeff.capnp).
-MQT Core accepts jeff 0.3.x files and rejects other major or minor versions.
+MQT Core accepts `jeff` 0.3.x files and rejects other major or minor versions.
 `JeffProgram` holds the corresponding MLIR program in memory. Use `ir` to print
 the MLIR representation and `to_bytes()` or `write()` to produce the binary
 exchange format.
@@ -131,8 +131,8 @@ program can then enter the compiler pipeline.
 
 ## Continue to a device or another output format
 
-A received jeff program is a compiler input. Select a device to obtain a program
-in a supported format, then submit it:
+A received `jeff` program is a compiler input. Select a device to obtain a
+program in a supported format, then submit it:
 
 ```{code-cell} ipython3
 from mqt.core.mlir import submit_program
@@ -151,7 +151,7 @@ explicit output representation is required. The
 {doc}`target-compilation guide <mlir/target_compilation>` covers device
 constraints; the {doc}`QIR guide <qir/index>` covers LLVM text and bitcode.
 
-The command-line driver also reads and writes jeff:
+The command-line driver also reads and writes `jeff`:
 
 ```console
 mqt-core compile input.qasm --emit=jeff -o exchange.jeff
@@ -159,7 +159,7 @@ mqt-core compile exchange.jeff --emit=openqasm3 -o output.qasm
 mqt-core compile exchange.jeff --emit=qir-adaptive -o output.bc
 ```
 
-Omit `-o` or pass `-o -` to send binary jeff to standard output. In Python and
+Omit `-o` or pass `-o -` to send binary `jeff` to standard output. In Python and
 C++, pass `"-"` to `JeffProgram.write` for the same behavior. Use `"./-"` to
 write a file named `-`.
 
@@ -171,7 +171,7 @@ possible extension. The conversion currently supports:
 
 - Quantum gates, modifiers in the supported normal form, measurements, and
   classical computation and structured control flow used in the tutorial.
-- Integer expressions through 64 bits. jeff uses 1, 8, 16, 32 or 64 bits. At
+- Integer expressions through 64 bits. `jeff` uses 1, 8, 16, 32 or 64 bits. At
   other widths the entry point uses the low bits of each input and sign-extends
   each result. Integer absolute value and power require a native width.
 - Scalar branch results and loop state, including different loop input and
@@ -244,6 +244,6 @@ The following limits affect interchange:
 
 See the {doc}`conversion reference <mlir/Conversions>` for the pass requirements
 and
-[upstream jeff documentation](https://github.com/unitaryfoundation/jeff/tree/main/docs)
+[upstream `jeff` documentation](https://github.com/unitaryfoundation/jeff/tree/main/docs)
 for the format. SSA names and textual IR can change during conversion; compare
 program semantics when validating a handoff.

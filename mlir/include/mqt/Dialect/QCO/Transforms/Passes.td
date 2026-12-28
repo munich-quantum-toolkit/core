@@ -213,7 +213,7 @@ def MergeSingleQubitRotationGates
     Before symbolic angle arithmetic, each evaluated gate operand is normalized
     modulo $4\pi$, preserving its full unitary under control. Constants fold
     immediately; symbolic operands use $4\arctan(\tan(\theta/4))$, which remains
-    bindable after Qiskit and jeff export. This bounds each gate operand to
+    bindable after Qiskit and `jeff` export. This bounds each gate operand to
     $[-2\pi, 2\pi]$ without restricting shared scalar inputs or expressions.
 
     A `gphase` correction preserves exact matrix equality, including inside

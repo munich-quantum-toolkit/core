@@ -461,10 +461,10 @@ Whole-register reads and writes lower to `cbit.read` and `cbit.write`. Standard
 integer operations represent computation, including all comparisons: `cbit.read`
 produces the snapshot, `arith.constant` the comparison constant, and
 `arith.cmpi` determines signedness. CBit operations carry storage memory
-effects. jeff legalization preserves native widths and promotes other widths up
-to 64 to 8, 16, 32, or 64 bits, masking results to retain exact-width semantics.
-Wider register-versus-constant comparisons remain supported; wider general
-integer expressions are rejected. jeff supports signed and unsigned
+effects. `jeff` legalization preserves native widths and promotes other widths
+up to 64 to 8, 16, 32, or 64 bits, masking results to retain exact-width
+semantics. Wider register-versus-constant comparisons remain supported; wider
+general integer expressions are rejected. `jeff` supports signed and unsigned
 integer-to-floating-point casts at its native widths. The entry function returns
 explicit outputs and implicit global outputs. Internal CBit allocations stay
 local. Other scalar outputs use builtin MLIR scalar types. Programs without
@@ -609,7 +609,7 @@ Dense constant initialization becomes an array declaration initializer; it must
 write a whole entry-block allocation before any other use. Reimport also
 requires the combined register-and-array limit described above.
 
-jeff export flattens fixed-size stack arrays in row-major order and carries
+`jeff` export flattens fixed-size stack arrays in row-major order and carries
 updates through control flow. Import uses reference storage with copies for live
 old values; array-valued interfaces stay tensor-based. Lengths must fit signed
 i32. Unresolved safety assertions are unsupported. Across mutating control flow,
@@ -617,7 +617,7 @@ live old array values and repeated operands require numeric literals or zero
 arrays, which initialize independent storage. Loop-carried stack arrays must
 keep their incoming storage.
 
-Array outputs in jeff must have one dimension and use 8-, 16-, 32-, or 64-bit
+Array outputs in `jeff` must have one dimension and use 8-, 16-, 32-, or 64-bit
 integers or 64-bit floats. This restriction preserves the shape and width on
 import. A Boolean array would be interpreted as a bit register.
 
@@ -685,10 +685,10 @@ arguments. Otherwise it inlines the call. If `no_inline` prevents this, export
 reports an error.
 
 QIR inlines helpers and lowers array references to memory operations. Borrows
-that survive static reduction require the Adaptive Profile. jeff retains scalar
-helpers and inlines helpers that borrow arrays so writes reach the caller. Such
-helpers must meet jeff's static-storage and guard requirements. If a borrow
-cannot be inlined, jeff reports an error.
+that survive static reduction require the Adaptive Profile. `jeff` retains
+scalar helpers and inlines helpers that borrow arrays so writes reach the
+caller. Such helpers must meet the static-storage and guard requirements of
+`jeff`. If a borrow cannot be inlined, `jeff` reports an error.
 
 Signed and unsigned index casts preserve sign extension, zero extension, and
 truncation, including truncation to one bit. Indices use 64 bits. Addition,

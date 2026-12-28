@@ -334,7 +334,7 @@ def test_shor_device_execution(
 
 
 def test_ripple_carry_adder_device_execution() -> None:
-    """Preserve the carry chain of a 22-bit CDKM adder through JEFF and OpenQASM 3."""
+    """Preserve the carry chain of a 22-bit CDKM adder through ``jeff`` and OpenQASM 3."""
     adder = ripple_carry_adder.RippleCarryAdder(
         ripple_carry_adder.Options(
             addend="1010110101011010101101",

@@ -97,8 +97,8 @@ using namespace qco;
 
 constexpr size_t MAX_JEFF_CONTROLS = std::numeric_limits<uint8_t>::max();
 
-/// Fixed contiguous storage can be flattened into jeff's one-dimensional
-/// arrays.
+/// Fixed contiguous storage can be flattened into a one-dimensional array
+/// in `jeff`.
 static std::optional<int64_t> arraySize(MemRefType type) {
   if (!type.hasStaticShape() || !type.getLayout().isIdentity() ||
       type.getMemorySpace() ||
@@ -186,7 +186,7 @@ static LogicalResult serializeLayout(ModuleOp moduleOp) {
   return success();
 }
 
-/// Encode input names as jeff text metadata.
+/// Encode input names as `jeff` text metadata.
 static LogicalResult serializeInputNames(func::FuncOp function) {
   const auto key = mqt::MQTDialect::InputNameAttrHelper::getNameStr();
   for (auto argument : function.getArguments()) {
@@ -279,7 +279,7 @@ private:
 
 } // namespace
 
-/// Encode a chain of controls, integer powers and inverses in one jeff gate.
+/// Encode a chain of controls, integer powers and inverses in one `jeff` gate.
 static LogicalResult exportGate(IRRewriter& rewriter, UnitaryOpInterface root) {
   auto gate = root;
   size_t numControls = 0;
@@ -576,7 +576,7 @@ static LogicalResult cleanUp(ModuleOp moduleOp, StringRef entryPointName) {
 
 namespace {
 
-/// jeff threads captures through a structured operation as additional inputs
+/// `jeff` threads captures through a structured operation as additional inputs
 /// and results. The explicit operands and results always come first.
 struct RegionValues {
   ExportState& state;
@@ -664,7 +664,7 @@ struct ConvertArrayInitialization final
   }
 };
 
-/// Read the immutable jeff value at the point where the tensor is formed.
+/// Read the immutable `jeff` value at the point where the tensor is formed.
 struct ConvertArrayView final
     : StatefulOpConversionPattern<bufferization::ToTensorOp> {
   using StatefulOpConversionPattern::StatefulOpConversionPattern;
@@ -688,7 +688,7 @@ struct ConvertArrayView final
   }
 };
 
-/// jeff array updates produce new values, so a tensor copy needs no storage.
+/// `jeff` array updates produce new values, so a tensor copy needs no storage.
 struct ConvertTensorCopy final
     : OpConversionPattern<bufferization::AllocTensorOp> {
   using OpConversionPattern::OpConversionPattern;
@@ -784,7 +784,7 @@ static Value arrayIndex(Value reg, ValueRange indices, Location loc,
 
 namespace {
 
-/// Convert classical stores to jeff array updates.
+/// Convert classical stores to `jeff` array updates.
 template <typename StoreOp>
 struct ConvertClassicalStoreToJeff final
     : StatefulOpConversionPattern<StoreOp> {
@@ -818,7 +818,7 @@ struct ConvertClassicalStoreToJeff final
   }
 };
 
-/// Convert classical loads to jeff array accesses.
+/// Convert classical loads to `jeff` array accesses.
 template <typename LoadOp>
 struct ConvertClassicalLoadToJeff final : StatefulOpConversionPattern<LoadOp> {
   using StatefulOpConversionPattern<LoadOp>::StatefulOpConversionPattern;
@@ -847,7 +847,7 @@ struct ConvertClassicalLoadToJeff final : StatefulOpConversionPattern<LoadOp> {
   }
 };
 
-/// jeff represents ordered greater-than comparisons with swapped operands.
+/// `jeff` represents ordered greater-than comparisons with swapped operands.
 struct ConvertFloatGreaterComparison final
     : OpConversionPattern<arith::CmpFOp> {
   using OpConversionPattern::OpConversionPattern;
@@ -1397,7 +1397,7 @@ struct ConvertSCFWhileOpToJeff final
   }
 };
 
-/// Preserve a unitary call as a native jeff function call.
+/// Preserve a unitary call as a native `jeff` function call.
 struct ConvertQCOCallToJeff final : OpConversionPattern<qco::CallOp> {
   using OpConversionPattern::OpConversionPattern;
 
@@ -1478,7 +1478,7 @@ public:
 
 } // namespace
 
-/// Keep internal arithmetic at its original width across the jeff entry ABI.
+/// Keep internal arithmetic at its original width across the `jeff` entry ABI.
 static void promoteEntryIntegers(func::FuncOp entry,
                                  const TypeConverter& converter) {
   const auto promoted = [&](Type type) -> Type {
