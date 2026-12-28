@@ -205,7 +205,9 @@ print("Entry-point control flow:", info.control_flow_counts)
 print("All MLIR operations:", info.operation_counts)
 
 qco = compiled.to_qco()
-print("QCO two-qubit gates:", qco.inspect().num_two_qubit_gates)
+qco_info = qco.inspect()
+print("QCO two-qubit gates:", qco_info.num_two_qubit_gates)
+assert info.depth == qco_info.depth == 3
 ```
 
 `operation_counts()` is also available directly on every MLIR program type.
@@ -222,6 +224,25 @@ controls. Parameters, including power exponents, do not split histogram buckets.
 Modifiers with multiple body gates or unused target operands use `ctrl`, `inv`,
 or `pow`. Calls use the callee name. Explicit global-phase operations count
 under `gphase`.
+
+The {py:attr}`~mqt.core.mlir.QuantumProgramInfo.depth` of a straight-line
+circuit counts layers of operations that can run in parallel. The Bell circuit
+above has four gates in three layers. The Hadamard gate and the controlled X
+occupy the first two layers. Both measurements can run in the third layer
+because they use different qubits and write different bits.
+
+Each gate, reset, measurement, or delay takes one layer, regardless of its
+duration. A modifier counts once across all its qubits. A barrier aligns only
+the qubits it spans. Barriers and global phase add no layers. Classical
+calculations also add no layers, but a rotation must wait for a measurement that
+determines its angle. A direct bit copy synchronizes the source and destination.
+Later writes leave previously read values unchanged.
+
+Depth is `None` in Python and `std::nullopt` in C++ when the entry point
+contains control flow or calls, including calls inside modifiers. The same
+applies when inspection cannot identify the qubits or classical bits, for
+example with runtime indices, or when the circuit accesses classical data
+through a `memref`. The other statistics remain available.
 
 `control_flow_counts` counts entry-point branch and region-control operations by
 their full MLIR names, such as `scf.for`, `scf.while`, `scf.if`, or `qco.if`.
