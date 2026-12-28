@@ -238,8 +238,14 @@ calculations also add no layers, but a rotation must wait for a measurement that
 determines its angle. A direct bit copy synchronizes the source and destination.
 Later writes leave previously read values unchanged.
 
+An `if` or `if/else` with a gate, measurement, reset, delay, or bit write takes
+one layer across the condition and both branches, including nested conditionals.
+Computing a condition such as `c[0] && c[1]` adds no layers. For example,
+`if (c[0]) c[1] = measure q[1];` can write `c[1]` in layer three. A subsequent
+`if (c[1]) x q[2];` must then wait until layer four.
+
 Depth is `None` in Python and `std::nullopt` in C++ when the entry point
-contains control flow or calls, including calls inside modifiers. The same
+contains loops, switches, or calls, including calls inside modifiers. The same
 applies when inspection cannot identify the qubits or classical bits, for
 example with runtime indices, or when the circuit accesses classical data
 through a `memref`. The other statistics remain available.

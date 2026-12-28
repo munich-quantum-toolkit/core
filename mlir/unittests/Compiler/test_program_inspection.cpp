@@ -224,9 +224,24 @@ TEST(ProgramInspection, MeasurementWaitsForItsBitAcrossTensorOperations) {
       cbit.write %b, %c : i1, !cbit.reg<1>
       %h = qco.h %z : !qco.qubit
       %full = qtensor.insert %h into %rest[%i] : tensor<1x!qco.qubit>
-      %final, %s = qtensor.extract %full[%i] : tensor<1x!qco.qubit>
       %u = qco.static 2 : !qco.qubit
-      %a0, %a1, %a2 = qco.rccx %s, %x, %u : !qco.qubit, !qco.qubit, !qco.qubit
+      %cond = arith.constant true
+      %reg, %w = qco.if %cond args(%t0 = %full, %q0 = %u) -> (tensor<1x!qco.qubit>, !qco.qubit) {
+        %r0, %s0 = qtensor.extract %t0[%i] : tensor<1x!qco.qubit>
+        %t1 = qtensor.insert %s0 into %r0[%i] : tensor<1x!qco.qubit>
+        %w0 = qco.x %q0 : !qco.qubit
+        qco.yield %t1, %w0 : tensor<1x!qco.qubit>, !qco.qubit
+      } else args(%t0 = %full, %q0 = %u) {
+        qco.yield %t0, %q0 : tensor<1x!qco.qubit>, !qco.qubit
+      }
+      %final, %s = qtensor.extract %reg[%i] : tensor<1x!qco.qubit>
+      %t, %v = qco.if %a args(%p = %s, %q0 = %w) -> (!qco.qubit, !qco.qubit) {
+        %z0 = qco.x %q0 : !qco.qubit
+        qco.yield %p, %z0 : !qco.qubit, !qco.qubit
+      } else args(%p = %s, %q0 = %w) {
+        qco.yield %p, %q0 : !qco.qubit, !qco.qubit
+      }
+      %a0, %a1, %a2 = qco.rccx %t, %x, %v : !qco.qubit, !qco.qubit, !qco.qubit
       qco.sink %a0 : !qco.qubit
       qco.sink %a1 : !qco.qubit
       qco.sink %a2 : !qco.qubit
@@ -236,7 +251,8 @@ TEST(ProgramInspection, MeasurementWaitsForItsBitAcrossTensorOperations) {
   )");
   MQT_ASSERT_SUCCESS(qco);
   const auto info = qco->inspect();
-  expectCounts(info, 3, 0, {{"measure", 2}, {"h", 1}, {"rccx", 1}});
+  expectCounts(info, 5, 0, {{"measure", 2}, {"h", 1}, {"x", 2}, {"rccx", 1}});
+  // Neither conditional uses the measured wire, so neither waits for %h.
   EXPECT_EQ(info.depth, 4);
   auto qc = std::move(*qco).intoQC();
   ASSERT_TRUE(mlir::succeeded(qc));
@@ -266,8 +282,16 @@ TEST(ProgramInspection, UnknownAndEmptyWidthsDiffer) {
       "} }",
       context.get());
   auto dynamic = mlir::QCProgram::fromMLIRString(R"(
-    func.func @main(%n: index) attributes {mqt.entry_point} {
+    func.func @main(%n: index, %c: i1) attributes {mqt.entry_point} {
       %q = memref.alloc(%n) : memref<?x!qc.qubit>
+      %i = arith.constant 0 : index
+      %a = memref.load %q[%i] : memref<?x!qc.qubit>
+      qc.h %a : !qc.qubit
+      scf.if %c {
+        %b = memref.load %q[%i] : memref<?x!qc.qubit>
+        qc.x %b : !qc.qubit
+      }
+      qc.h %a : !qc.qubit
       memref.dealloc %q : memref<?x!qc.qubit>
       return
     }
@@ -284,7 +308,9 @@ TEST(ProgramInspection, UnknownAndEmptyWidthsDiffer) {
   EXPECT_EQ(libraryInfo.numGates, 0);
   EXPECT_TRUE(libraryInfo.gateCounts.empty());
   checkBoth(std::move(dynamic), [](const auto& program, bool) {
-    EXPECT_FALSE(program.inspect().numQubits);
+    const auto info = program.inspect();
+    EXPECT_FALSE(info.numQubits);
+    EXPECT_EQ(info.depth, 3);
   });
 }
 
@@ -338,6 +364,12 @@ TEST(ProgramInspection, DepthThroughStoredReferences) {
   check(R"(%bits = memref.alloca() : memref<i1>
            memref.store %m, %bits[] : memref<i1>)");
   check("cbit.store %m, %c[%index] : !cbit.reg<2>");
+  check(R"(scf.if %m {
+             %r = memref.load %reg[%index] : memref<2x!qc.qubit>
+             qc.h %r : !qc.qubit
+           })");
+  check(R"(%bits = memref.alloca() : memref<i1>
+           scf.if %m { %b = memref.load %bits[] : memref<i1> })");
 }
 
 TEST(ProgramInspection, AllocationWidthOverflowIsUnknown) {
@@ -472,6 +504,31 @@ TEST(ProgramInspection, CircuitLayers) {
                3);
   checkCircuit("bit c; array[float, 1] a; c = measure q[0]; a[0] = float(c); "
                "rx(a[0]) q[1];",
+               std::nullopt);
+}
+
+TEST(ProgramInspection, ConditionalLayers) {
+  // Both arms share one layer, even with serial gates and a nested condition.
+  checkCircuit("bit c = measure q[0]; if (c) { h q[1]; x q[1]; } "
+               "else { if (c) x q[2]; } h q[2];",
+               3);
+  const std::string bits = "bit[3] c; h q[0]; c[0] = measure q[0]; ";
+  checkCircuit(bits + "if (c[0]) c[1] = measure q[1]; if (c[1]) x q[2];", 4);
+  checkCircuit(bits + "if (c[2]) c[1] = c[0]; if (c[0]) x q[2];", 4,
+               /*canonicalize=*/true);
+  checkCircuit("bit c = measure q[0]; bit[2] src; bit[2] dst; "
+               "if (c) dst = src; if (dst[1]) x q[1];",
+               3);
+  // Short-circuit evaluation only computes a value.
+  checkCircuit(bits + "if (c[0] && c[1]) x q[2]; if (c[1]) x q[3];", 4);
+  checkCircuit("bit c = measure q[0]; bool saved = c; h q[1]; h q[1]; "
+               "c = measure q[1]; if (saved) x q[2];",
+               3, /*canonicalize=*/true);
+  checkCircuit("bit c = measure q[0]; bool saved = c; if (saved) x q[1]; "
+               "c = measure q[2]; bit dst = saved;",
+               3, /*canonicalize=*/true);
+  checkCircuit(bits + "float a = float(c[0]); if (c[1]) rx(a) q[1];", 3);
+  checkCircuit("gate foo a { h a; } bit c; if (c) inv @ foo q[0];",
                std::nullopt);
 }
 

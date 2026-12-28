@@ -2414,9 +2414,13 @@ def test_program_inspection_matches_qiskit(frontend: str) -> None:
     circuit.barrier()
     circuit.measure(0, 0)
     circuit.reset(1)
-    program = (
-        QCProgram.from_qiskit(circuit) if frontend == "qiskit" else QCProgram.from_openqasm_str(qasm3.dumps(circuit))
-    )
+
+    def translate() -> QCProgram:
+        if frontend == "qiskit":
+            return QCProgram.from_qiskit(circuit)
+        return QCProgram.from_openqasm_str(qasm3.dumps(circuit))
+
+    program = translate()
     expected = circuit.count_ops()
     del expected["barrier"]
     gates = [instruction for instruction in circuit.data if instruction.operation.name != "barrier"]
@@ -2435,14 +2439,29 @@ def test_program_inspection_matches_qiskit(frontend: str) -> None:
         assert info.static_qubits == []
         assert info.depth == circuit.depth()
 
+    # Qiskit counts the condition and both branches as a single layer.
+    with circuit.if_test((circuit.clbits[0], True)) as otherwise:
+        circuit.x(1)
+        circuit.h(1)
+    with otherwise:
+        circuit.reset(2)
+    with circuit.if_test((circuit.clbits[0], True)):
+        circuit.x(4)
+    program = translate()
+    qco = program.to_qco(copy=True)
+    for representation in (program, qco, qco.to_qc(copy=True)):
+        assert representation.inspect().depth == circuit.depth()
 
-def test_program_inspection_conditional() -> None:
-    """A conditional leaves the gate count available and the depth unknown."""
+
+def test_program_inspection_loop_in_conditional() -> None:
+    """Unsupported operations in a branch leave the other statistics available."""
     qc = QCProgram.from_openqasm_str(
-        'OPENQASM 3; include "stdgates.inc"; qubit[2] q; bit c = measure q[0]; if (c) x q[1];'
+        'OPENQASM 3; include "stdgates.inc"; qubit[2] q; bit c = measure q[0]; if (c) { while (c) x q[1]; }'
     )
-    assert qc.inspect().depth is None
-    assert qc.inspect().num_gates == 2
+    for program in (qc, qc.to_qco(copy=True)):
+        info = program.inspect()
+        assert info.depth is None
+        assert info.num_gates == 2
 
 
 def test_program_inspection_static_and_unknown_widths() -> None:
