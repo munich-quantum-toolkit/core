@@ -500,6 +500,10 @@ TEST(ProgramInspection, CircuitLayers) {
   check("bit[2] c; bit[2] dst; h q[0]; c[0] = measure q[0]; "
         "c[1] = measure q[1]; dst = c; dst[1] = measure q[2];",
         3);
+  // Reading the source again waits for the copy into the busy bit.
+  check("bit[2] c; h q[0]; c[0] = measure q[0]; c[1] = measure q[1]; "
+        "bool saved = c[1]; c[0] = saved; rx(float(c[1])) q[2];",
+        3);
   check("bit c = measure q[0]; bool saved = c; h q[1]; h q[1]; "
         "c = measure q[1]; rx(float(saved)) q[2];",
         3);
@@ -540,6 +544,15 @@ TEST(ProgramInspection, ForwardedMeasurements) {
   // Forwarding a bit copy across an independent gate preserves the dependency.
   check("bit[2] c; h q[0]; c[0] = measure q[0]; c[1] = measure q[1]; "
         "h q[3]; c[0] = c[1]; c[1] = measure q[2];",
+        3);
+  // An unrelated measurement cannot detach the copy from its source.
+  check("bit src; bit dst; src = measure q[0]; h q[1]; dst = measure q[1]; "
+        "dst = src; src = measure q[2];",
+        3);
+  // Overlapping loads of the same bit share the delay of the first copy.
+  check("bit[3] src; bit[2] dst; src[0] = measure q[1]; dst[0] = measure q[1]; "
+        "dst[0] = src[1]; dst[1] = src[1]; src[2] = dst[0]; "
+        "dst[1] = measure q[0];",
         3);
   // The second copy waits for the first copy's busy destination.
   check("bit[3] c; h q[0]; c[0] = measure q[0]; c[1] = measure q[1]; "

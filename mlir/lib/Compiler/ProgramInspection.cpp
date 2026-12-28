@@ -108,21 +108,29 @@ struct CircuitDepth {
   struct Layers {
     size_t available = 0;
     size_t copied = 0;
+    std::optional<unsigned> source = std::nullopt;
   };
+  struct Source {
+    Slot slot;
+    bool saved;
+  };
+  struct Bit {
+    size_t readable = 0;
+    size_t writable = 0;
+  };
+  // Keep the register metadata out of the per-qubit entries.
+  SmallVector<Source> sources;
   DenseMap<Value, Layers> ready;
-  DenseMap<Slot, size_t> bits;
+  DenseMap<Slot, Bit> bits;
+  DenseMap<Value, SmallVector<Operation*, 2>> writes;
   DenseMap<Value, Value> roots;
   DenseMap<Slot, Value> elements;
   size_t depth = 0;
 
-  // Constants and tensor operations may separate a read or measurement
-  // from its destination. Later uses of the same value are snapshots.
-  struct PendingWrite {
+  struct {
     Value value;
     Value qubit;
-    Slot source;
-    bool forwarded = false;
-  } pending{};
+  } measurement{};
 
   std::optional<Slot> slot(Value input, ValueRange indices, Value output = {}) {
     if (indices.size() != 1) {
@@ -171,52 +179,80 @@ struct CircuitDepth {
       return false;
     }
     const auto width = value.getType().getWidth();
-    size_t layer = 0;
-    for (unsigned i = 0; i < width; ++i) {
-      layer = std::max(layer, bits.lookup({reg, *first + i}));
-    }
     const Slot target{reg, *first};
+    const auto current = [&](Slot slot, bool read) {
+      size_t layer = 0;
+      for (unsigned i = 0; i < width; ++i) {
+        const auto at = bits.lookup({slot.first, slot.second + i});
+        layer = std::max(layer, read ? at.readable : at.writable);
+      }
+      return layer;
+    };
+    auto layer = current(target, !write);
+    const auto assign = [&](Slot slot, bool saved = false) {
+      for (unsigned i = 0; i < width; ++i) {
+        auto& bit = bits[{slot.first, slot.second + i}];
+        bit.readable = layer;
+        if (!saved) {
+          bit.writable = layer;
+        }
+      }
+    };
+
+    auto& pending = writes[reg];
+    const auto recordSource = [&] {
+      auto& state = ready[value];
+      state.available = layer;
+      bool saved = false;
+      // A value copied across a register write needs its own snapshot.
+      for (auto* user : value.getUsers()) {
+        if (!isa<cbit::StoreOp, cbit::WriteOp>(user)) {
+          saved = true;
+        } else if (!pending.empty() &&
+                   (user->getBlock() != pending.back()->getBlock() ||
+                    pending.back()->isBeforeInBlock(user))) {
+          return;
+        }
+      }
+      state.source = static_cast<unsigned>(sources.size());
+      sources.push_back({target, saved});
+    };
     if (!write) {
-      ready[value] = {layer};
-      pending = {value, {}, target};
+      recordSource();
+      measurement = {};
       return true;
     }
 
-    const auto assign = [&](Slot dest) {
-      for (unsigned i = 0; i < width; ++i) {
-        bits[{dest.first, dest.second + i}] = layer;
-      }
-    };
-    if (value == pending.value && pending.qubit) {
+    pending.pop_back();
+    if (value == measurement.value) {
       // A measurement occupies its destination in the same layer.
       auto& measured = ready[value].available;
       layer = std::max(layer + 1, measured);
       measured = layer;
-      ready[pending.qubit] = {layer};
+      ready[measurement.qubit] = {layer};
       depth = std::max(depth, layer);
-      // Canonicalization can forward the result to one later bit copy.
-      pending = {value, {}, target, value.hasNUses(2)};
-    } else {
-      if (auto it = ready.find(value); it != ready.end()) {
-        // Copies share a bit. Other uses see the original value.
-        auto& [available, copied] = it->second;
-        layer = std::max({layer, available, copied});
-        copied = layer;
+      if (!value.hasOneUse()) {
+        recordSource();
       }
-      if (value == pending.value) {
-        assign(pending.source);
+    } else if (const auto it = ready.find(value); it != ready.end()) {
+      auto& state = it->second;
+      layer = std::max({layer, state.available, state.copied});
+      if (state.source) {
+        const auto& [slot, saved] = sources[*state.source];
+        // A saved scalar can outlive an overwrite. A fresh read waits.
+        layer = std::max(layer, current(slot, /*read=*/true));
+        assign(slot, saved);
       }
-      pending = {};
+      state.copied = layer;
     }
     assign(target);
+    measurement = {};
     return true;
   }
 
   /// Classical expressions and barriers propagate layers without adding one.
   bool schedule(Operation* op, bool addLayer) {
-    if (!pending.forwarded) {
-      pending = {};
-    }
+    measurement = {};
     size_t layer = 0;
     SmallVector<Value> references;
     for (auto input : op->getOperands()) {
@@ -262,14 +298,18 @@ struct CircuitDepth {
       ready.try_emplace(result, Layers{layer});
     }
     if (auto measure = dyn_cast<qc::MeasureOp>(op)) {
-      pending = {measure.getResult(), references.front(), {}};
+      measurement = {measure.getResult(), references.front()};
     } else if (auto measure = dyn_cast<qco::MeasureOp>(op)) {
-      pending = {measure.getResult(), measure.getQubitOut(), {}};
+      measurement = {measure.getResult(), measure.getQubitOut()};
     }
     return true;
   }
 
   bool visitNonGate(Operation* op) {
+    if (auto store = dyn_cast<cbit::StoreOp>(op)) {
+      return access(store.getReg(), store.getIndex(), store.getValue(),
+                    /*write=*/true);
+    }
     if (op->hasTrait<OpTrait::ConstantLike>() ||
         isa<qc::AllocOp, qc::DeallocOp, qc::StaticOp, qco::AllocOp,
             qco::StaticOp, qco::SinkOp, qtensor::AllocOp, qtensor::DeallocOp,
@@ -283,10 +323,6 @@ struct CircuitDepth {
     }
     if (auto read = dyn_cast<cbit::ReadOp>(op)) {
       return access(read.getReg(), {}, read.getResult(), /*write=*/false);
-    }
-    if (auto store = dyn_cast<cbit::StoreOp>(op)) {
-      return access(store.getReg(), store.getIndex(), store.getValue(),
-                    /*write=*/true);
     }
     if (auto write = dyn_cast<cbit::WriteOp>(op)) {
       return access(write.getReg(), {}, write.getValue(), /*write=*/true);
@@ -319,8 +355,8 @@ struct CircuitDepth {
         auto result = extract.getResult();
         ready[result] = ready.lookup(qubit);
         ready.erase(qubit);
-        if (pending.qubit == qubit) {
-          pending.qubit = result;
+        if (measurement.qubit == qubit) {
+          measurement.qubit = result;
         }
       }
     } else if (auto insert = dyn_cast<qtensor::InsertOp>(op)) {
@@ -346,15 +382,15 @@ struct OpStats {
   size_t gates = 0;
   size_t arity = 0;
   bool controlFlow = false;
+  bool countOnly = false;
+  bool nonGate = false;
 };
 
 } // namespace
 
 static void inspectEntryPoint(func::FuncOp entry, QuantumProgramInfo& info,
-                              bool localQubits,
+                              bool known, CircuitDepth& circuit,
                               DenseMap<OperationName, OpStats>& stats) {
-  CircuitDepth circuit;
-  bool known = localQubits && entry.getBody().hasOneBlock();
   entry.getBody().walk<WalkOrder::PreOrder>([&](Operation* op) {
     if (auto load = dyn_cast<memref::LoadOp>(op)) {
       known = known && isa<qc::QubitType>(load.getType());
@@ -371,6 +407,10 @@ static void inspectEntryPoint(func::FuncOp entry, QuantumProgramInfo& info,
     if (kind.gates != 0) {
       ++kind.gates;
       return record(kind.arity);
+    }
+    if (kind.nonGate) {
+      known = known && circuit.visitNonGate(op);
+      return WalkResult::advance();
     }
     const bool delay = isa<qc::DelayOp, qco::DelayOp>(op);
     if (delay || isa<qc::BarrierOp, qco::BarrierOp>(op)) {
@@ -401,6 +441,8 @@ static void inspectEntryPoint(func::FuncOp entry, QuantumProgramInfo& info,
           if (kind.controlFlow) {
             ++info.controlFlowCounts[op->getName().getStringRef().str()];
             known = false;
+          } else {
+            kind.nonGate = true;
           }
           known = known && circuit.visitNonGate(op);
           return WalkResult::advance();
@@ -428,6 +470,9 @@ QuantumProgramInfo::QuantumProgramInfo(ModuleOp moduleOp) {
       *numQubits += size;
     }
   };
+  CircuitDepth circuit;
+  auto* entryBlock =
+      localQubits && entry.getBody().hasOneBlock() ? &entry.front() : nullptr;
   DenseMap<OperationName, OpStats> stats;
   moduleOp.walk<WalkOrder::PreOrder>([&](Operation* op) {
     if (isa<ModuleOp>(op) && op != moduleOp) {
@@ -439,7 +484,18 @@ QuantumProgramInfo::QuantumProgramInfo(ModuleOp moduleOp) {
       kind.controlFlow = isa<BranchOpInterface, RegionBranchOpInterface>(op);
       hasControlFlow |= kind.controlFlow;
     }
-    if (auto qubit = dyn_cast<qc::StaticOp>(op)) {
+    if (kind.countOnly) {
+      return WalkResult::advance();
+    }
+    if (auto store = dyn_cast<cbit::StoreOp>(op)) {
+      if (op->getBlock() == entryBlock) {
+        circuit.writes[store.getReg()].push_back(op);
+      }
+    } else if (auto write = dyn_cast<cbit::WriteOp>(op)) {
+      if (op->getBlock() == entryBlock) {
+        circuit.writes[write.getReg()].push_back(op);
+      }
+    } else if (auto qubit = dyn_cast<qc::StaticOp>(op)) {
       staticQubits.push_back(qubit.getIndex());
     } else if (auto qubit = dyn_cast<qco::StaticOp>(op)) {
       staticQubits.push_back(qubit.getIndex());
@@ -447,11 +503,14 @@ QuantumProgramInfo::QuantumProgramInfo(ModuleOp moduleOp) {
       addAllocation(1);
     } else {
       ShapedType type;
-      if (auto alloc = dyn_cast<memref::AllocOp>(op);
-          alloc && isa<qc::QubitType>(alloc.getType().getElementType())) {
-        type = alloc.getType();
+      if (auto alloc = dyn_cast<memref::AllocOp>(op)) {
+        if (isa<qc::QubitType>(alloc.getType().getElementType())) {
+          type = alloc.getType();
+        }
       } else if (auto alloc = dyn_cast<qtensor::AllocOp>(op)) {
         type = alloc.getType();
+      } else {
+        kind.countOnly = true;
       }
       if (type) {
         if (const auto size = type.hasStaticShape() ? type.tryGetNumElements()
@@ -465,7 +524,11 @@ QuantumProgramInfo::QuantumProgramInfo(ModuleOp moduleOp) {
     return WalkResult::advance();
   });
   if (entry) {
-    inspectEntryPoint(entry, *this, localQubits, stats);
+    // Consume each register's writes in program order during scheduling.
+    for (auto& writes : llvm::make_second_range(circuit.writes)) {
+      std::ranges::reverse(writes);
+    }
+    inspectEntryPoint(entry, *this, entryBlock != nullptr, circuit, stats);
   }
   for (const auto& [name, kind] : stats) {
     operationCounts[name.getStringRef().str()] += kind.total;
