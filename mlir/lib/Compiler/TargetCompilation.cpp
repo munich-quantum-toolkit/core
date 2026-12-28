@@ -1116,6 +1116,10 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
     }
   }
   qco::selectNativeImprovement(moduleOp, extra);
+  if (pipeline == TargetPipeline::Compile && features.simple &&
+      !features.delay && !mqt::usesVirtualCZ(moduleOp)) {
+    qco::improveFidelity(moduleOp, target);
+  }
   llvm::move(search.trees, std::back_inserter(candidates));
   if (reversed) {
     candidates.push_back(std::move(reversed));

@@ -1687,6 +1687,92 @@ TEST_F(CompilerPipelineTest, CompactRepeatedInteractionsOnLine) {
   check({4, 0, 1, 3, 5, 2, 6}, 42, 42);
 }
 
+TEST_F(CompilerPipelineTest, PreferCalibratedNativeLayout) {
+  using Capability = CompilerTarget::OperationCapability;
+  using Tuple = CompilerTarget::SiteTuple;
+  for (const bool right : {false, true}) {
+    SCOPED_TRACE(right);
+    // Either edge fits. Flipping only the calibration must flip the choice.
+    const auto target = llvm::cantFail(CompilerTarget::create(
+        3, CompilerTarget::Connectivity::fromCouplings({{0, 1}, {1, 2}}),
+        CompilerTarget::NativeOperations::fromOperations({
+            llvm::cantFail(Capability::create("sx", 1, 0)),
+            llvm::cantFail(Capability::create("rz", 1, 1)),
+            llvm::cantFail(Capability::create("x", 1, 0)),
+            llvm::cantFail(Capability::create(
+                "cz", 2, 0,
+                {
+                    llvm::cantFail(
+                        Tuple::create({0, 1}, {}, right ? 0.9 : 0.99)),
+                    llvm::cantFail(
+                        Tuple::create({2, 1}, {}, right ? 0.99 : 0.9)),
+                })),
+            llvm::cantFail(Capability::create("gphase", 0, 1)),
+        })));
+    auto qc = QCProgram::fromOpenQASMString(
+        R"(OPENQASM 3; include "stdgates.inc"; qubit[2] q; ry(0.7) q[0]; cz q[0], q[1]; swap q[0], q[1];)");
+    MQT_ASSERT_SUCCESS(qc);
+    auto program = std::move(*qc).intoQCO();
+    MQT_ASSERT_SUCCESS(program);
+    auto input = program->copy();
+    ASSERT_TRUE(succeeded(program->compileForTarget(
+        TargetEnvironment(target, makePayloadSpecification()), {.seed = 42})));
+    auto layout = mlir::mqt::QubitLayout::fromAttr(
+        program->module()->getAttr("mqt.layout"),
+        [&] { return program->module()->emitError(); });
+    ASSERT_TRUE(succeeded(layout));
+    ASSERT_EQ(layout->initial.size(), 3U);
+    EXPECT_EQ(layout->initial[2], right ? 0 : 2);
+    checkPlacedUnitary(input.module(), program->module(), *layout);
+  }
+}
+
+TEST_F(CompilerPipelineTest, CombineGateAndReadoutCalibrations) {
+  using Capability = CompilerTarget::OperationCapability;
+  using Tuple = CompilerTarget::SiteTuple;
+  const auto check = [&](std::optional<double> fidelity, bool overlap,
+                         int64_t expected) {
+    std::vector<Capability> operations;
+    if (overlap) {
+      // The exporter picks this capability first on site 1.
+      operations.push_back(llvm::cantFail(Capability::create(
+          "x", 1, 0, {llvm::cantFail(Tuple::create({1}, {}, 0.1))})));
+    }
+    operations.push_back(llvm::cantFail(
+        Capability::create("x", 1, 0,
+                           {
+                               llvm::cantFail(Tuple::create({0}, {}, 0.95)),
+                               llvm::cantFail(Tuple::create({1}, {}, fidelity)),
+                           })));
+    operations.push_back(llvm::cantFail(
+        Capability::create("measure", 1, 0,
+                           {
+                               llvm::cantFail(Tuple::create({0}, {}, 0.9)),
+                               llvm::cantFail(Tuple::create({1}, {}, 0.99)),
+                           })));
+    const auto target = llvm::cantFail(CompilerTarget::create(
+        2, CompilerTarget::Connectivity::fromCouplings({{0, 1}}),
+        CompilerTarget::NativeOperations::fromOperations(operations)));
+    auto qc = QCProgram::fromOpenQASMString(
+        R"(OPENQASM 3; include "stdgates.inc"; qubit q; bit c; x q; c=measure q;)");
+    MQT_ASSERT_SUCCESS(qc);
+    auto program = std::move(*qc).intoQCO();
+    MQT_ASSERT_SUCCESS(program);
+    ASSERT_TRUE(succeeded(program->compileForTarget(
+        TargetEnvironment(target, makePayloadSpecification()), {.seed = 42})));
+    auto layout = mlir::mqt::QubitLayout::fromAttr(
+        program->module()->getAttr("mqt.layout"),
+        [&] { return program->module()->emitError(); });
+    ASSERT_TRUE(succeeded(layout));
+    EXPECT_EQ(layout->initial.front(), expected);
+  };
+  // Site 1 wins on readout, unless its gate is worse or unknown.
+  check(0.90, false, 1);
+  check(0.80, false, 0);
+  check(std::nullopt, false, 0);
+  check(0.99, true, 0);
+}
+
 TEST_F(CompilerPipelineTest, MapDenseCliffordOnCalibratedGraph) {
   const auto check = [&](size_t width, ArrayRef<CompilerTarget::Coupling> edges,
                          size_t maxGates, size_t maxDepth, bool split = false) {

@@ -466,6 +466,22 @@ the compiler cannot prove that the qubit returns to $|0\rangle$, reuse requires
 reset. For calls in the entry block, the compiler can instead allocate separate
 sites when reset is unavailable.
 
+After routing and native synthesis, MQT Core can move a straight-line circuit to
+better calibrated sites on an explicit coupling graph. The compiler tries up to
+4,096 site assignments across the search. It preserves the native gates, operand
+order and logical readout. A new calibration can therefore change physical site
+IDs even with the same seed.
+
+The search maximizes the product of reported gate and readout fidelities. This
+score estimates relative placement quality. It cannot predict application
+accuracy or guarantee the best placement. Operations without any calibration
+only constrain which sites are legal. Applying the same single-qubit operation
+equally often to every site contributes the same score to every placement, so
+the search ignores it. For other partially calibrated operations, the compiler
+avoids unknown values and keeps the original placement if its score is unknown.
+Fixed physical inputs, delays, virtual CZs and targets with overlapping native
+spellings are excluded.
+
 When CZ is available on every routing edge, its operand order alone cannot
 improve the cost of an adjacent placement. The mapper can skip ranking such
 placements when the interactions cannot benefit from routing and all other
