@@ -82,7 +82,6 @@
 #include <iterator>
 #include <limits>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <random>
 #include <ranges>
@@ -2186,8 +2185,7 @@ private:
         }
         if (alternative && trials.size() > randomBegin &&
             !starts.contains(alternative->layout.getProgramToHardware())) {
-          // Replace the last distinct random start, preserving the trial budget
-          // and the precedence of the other layouts on ties.
+          // Reuse a random slot to stay within the trial budget.
           starts.clear();
           trials.back() = std::move(*alternative);
         }
@@ -2216,9 +2214,6 @@ private:
           llvm::map_to_vector<0>(env.hops, DistanceMatrix::swapEstimate);
     }
 
-    std::mutex trialsMutex;
-    const Trial* bestCompleted = nullptr;
-    DenseMap<SmallVector<QubitIndex>, const Trial*> ends, roots;
     const auto refine = [&, this](Trial& t, Focus focus, size_t rounds,
                                   bool extended = false) {
       Route path;
@@ -2226,8 +2221,6 @@ private:
       RoutingState state({}, t.layout, env);
       state.focus = focus;
       state.extended = extended;
-      const bool share =
-          focus == Focus::Pair && !extended && rounds != 0 && trials.size() > 1;
       SmallVector<QubitIndex> previousEnd;
       for (size_t i = 0;; ++i) {
         const auto start = state.layout;
@@ -2237,14 +2230,6 @@ private:
         // Earlier rounds need the final layout even when the score loses.
         if (i == rounds && t.score) {
           state.limit = t.score;
-          // The best start before the winner also advances. Only an
-          // earlier trial can rule out both ways to reach refinement.
-          if (share) {
-            std::scoped_lock lock(trialsMutex);
-            if (bestCompleted && bestCompleted < &t) {
-              state.limit = std::min(*bestCompleted->score, *t.score);
-            }
-          }
         }
         arena.swaps = 0;
         route<WireDirection::Forward>(env.plan, state, arena, env);
@@ -2274,41 +2259,31 @@ private:
         if (i + 1 < rounds) {
           previousEnd.assign(placement.begin(), placement.end());
         }
-        // A shared layout at either end gives the same remaining route.
-        // An earlier trial in its first round has at least as many rounds
-        // left and wins ties. Only store that round to bound the cache.
-        const auto covered = [&](auto& layouts) {
-          if (!share) {
-            return false;
-          }
-          auto layout = llvm::to_vector(state.layout.getProgramToHardware());
-          std::scoped_lock lock(trialsMutex);
-          if (auto it = layouts.find(layout);
-              it != layouts.end() && it->second < &t) {
-            return true;
-          }
-          if (i == 0) {
-            layouts[std::move(layout)] = &t;
-          }
-          return false;
-        };
-        if (covered(ends)) {
-          break;
-        }
         route<WireDirection::Backward>(env.plan, state, arena, env);
-        if (state.layout == start || covered(roots)) {
+        if (state.layout == start) {
           break;
         }
       }
     };
-    parallelForEach(&getContext(), trials, [&](Trial& t) {
-      refine(t, Focus::Pair, niterations);
-      std::scoped_lock lock(trialsMutex);
-      if (!bestCompleted || t.score < bestCompleted->score) {
-        bestCompleted = &t;
+    parallelForEach(&getContext(), trials,
+                    [&](Trial& t) { refine(t, Focus::Pair, niterations); });
+
+    // Prefer the primary layout on ties, then compare the refined placements.
+    const auto rank = [&](const Trial& trial) {
+      return std::tuple{trial.score, &trial != trials.begin(),
+                        trial.layout.getProgramToHardware()};
+    };
+    auto* winner = trials.begin();
+    // A second layer search is available only if the primary loses.
+    Trial* runnerUp = nullptr;
+    for (auto& trial : llvm::drop_begin(trials)) {
+      if (rank(trial) < rank(*winner)) {
+        runnerUp = std::exchange(winner, &trial);
+      } else if (runnerUp != nullptr && rank(trial) < rank(*runnerUp) &&
+                 trial.layout != winner->layout) {
+        runnerUp = &trial;
       }
-    });
-    auto* winner = std::ranges::min_element(trials, {}, &Trial::score);
+    }
     auto best = std::move(*winner);
     if (best.route.swaps.empty() ||
         best.score->first == std::numeric_limits<size_t>::max() ||
@@ -2317,20 +2292,17 @@ private:
       return best;
     }
 
-    // A later start can win on pairs but lose on whole layers. The best
-    // earlier trial is stable even when workers skip shared suffixes.
-    auto* previous =
-        std::ranges::min_element(trials.begin(), winner, {}, &Trial::score);
     const bool wide = env.numProgramQubits > nlookahead;
     const size_t count = (wide ? 4U : 3U) + (graph.empty() ? 0U : 1U);
     runners.assign(env.plan.hasControlFlow() ? 2 * count : count,
                    Trial{best.layout, false, best.score});
     auto windows = MutableArrayRef(runners).drop_front(count);
     std::optional<Trial> line;
-    const size_t searches = count + 1 + static_cast<size_t>(previous != winner);
+    const size_t searches =
+        count + 1 + static_cast<size_t>(runnerUp != nullptr);
     parallelFor(&getContext(), 0, searches, [&](size_t i) {
       if (i > count) {
-        refine(*previous, Focus::Layer, niterations);
+        refine(*runnerUp, Focus::Layer, niterations);
         return;
       }
       if (i == count) {
@@ -2360,8 +2332,8 @@ private:
         refine(windows[i], Focus::Window, 0);
       }
     });
-    if (previous != winner) {
-      runners.push_back(std::move(*previous));
+    if (runnerUp != nullptr) {
+      runners.push_back(std::move(*runnerUp));
     }
     llvm::erase_if(runners,
                    [&](const Trial& t) { return t.score >= best.score; });

@@ -1497,6 +1497,13 @@ TEST_F(CompilerPipelineTest, SelectNativeCircuitAfterRouting) {
                11U,
                2U,
            },
+           // Layouts tied on pairs can differ by a CZ after synthesis.
+           Example{
+               "cp(0.3) q[2], q[0]; cp(0.3) q[2], q[1]; cx q[3], q[0]; "
+               "cp(0.3) q[2], q[0]; cx q[1], q[3];",
+               10U,
+               8U,
+           },
            // Native cleanup reverses the order of two close routes.
            Example{
                R"qasm(
@@ -1638,6 +1645,12 @@ TEST_F(CompilerPipelineTest, RoutePairLayersOnLine) {
     rzz(0.3) q[1],q[3]; cx q[0],q[1]; rz(0.3) q[1]; cx q[0],q[1];
     cx q[3],q[2];)",
                      line, options, 42, 25);
+
+  // The runner-up starts after the winner. Refining it saves one CX.
+  checkNativeCircuit(R"(OPENQASM 3.0; include "stdgates.inc"; qubit[6] q;
+    cp(0.3) q[2],q[1]; cz q[2],q[4]; cz q[0],q[4]; cp(0.3) q[3],q[5];
+    cz q[4],q[3]; cz q[0],q[1]; cx q[1],q[5];)",
+                     line, options, 15, 15);
 }
 
 TEST_F(CompilerPipelineTest, CompactRepeatedInteractionsOnLine) {
