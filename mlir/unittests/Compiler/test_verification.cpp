@@ -875,13 +875,13 @@ TEST(CompilerVerification, DistinguishesCorrelationsWithUniformMarginals) {
   ASSERT_TRUE(succeeded(bell));
   ASSERT_TRUE(succeeded(product));
   qco::VerificationOptions options{.zeroInputs = {0, 1}, .relation = READOUT};
-  for (auto method : {Method::Auto, Method::ZX}) {
+  for (auto method : {Method::Auto, Method::Alternating, Method::ZX}) {
     options.method = method;
     options.observedOutputs.clear();
     auto result = verify(*bell, *product, options);
     ASSERT_TRUE(succeeded(result));
     EXPECT_EQ(result->verdict, Verdict::NotEquivalent);
-    if (method == Method::Auto) {
+    if (method != Method::ZX) {
       ASSERT_TRUE(result->distance);
       // Four joint probabilities differ by 1/4 each.
       EXPECT_NEAR(*result->distance, std::sqrt(0.125), 1e-14);
@@ -893,12 +893,9 @@ TEST(CompilerVerification, DistinguishesCorrelationsWithUniformMarginals) {
       EXPECT_EQ(result->verdict, Verdict::Equivalent);
     }
   }
-  for (auto method : {Method::Alternating, Method::Simulation}) {
-    options.method = method;
-    auto result = verify(*bell, *product, options);
-    ASSERT_TRUE(succeeded(result));
-    EXPECT_EQ(result->verdict, Verdict::Unsupported);
-  }
+  options.method = Method::Simulation;
+  EXPECT_EQ(value(verify(*bell, *product, options)).verdict,
+            Verdict::Unsupported);
 }
 
 TEST(CompilerVerification, MatchesFixedControlToConstantBit) {
@@ -981,14 +978,16 @@ TEST(CompilerVerification, TracesTerminalCopiesAndDiscardsAncillas) {
       return %bit, %zero : i1, i1
     } })");
   MQT_ASSERT_SUCCESS(other);
-  auto result = verify(*program, *other, {.relation = READOUT});
-  ASSERT_TRUE(succeeded(result));
-  EXPECT_EQ(result->verdict, Verdict::NotEquivalent);
-  ASSERT_TRUE(result->distance);
-  EXPECT_NEAR(*result->distance, std::sqrt(0.5), 1e-14);
-  result = verify(*program, *other, {.zeroInputs = {0}, .relation = READOUT});
-  ASSERT_TRUE(succeeded(result));
-  EXPECT_EQ(result->verdict, Verdict::Equivalent);
+  for (auto method : {Method::Auto, Method::Alternating}) {
+    qco::VerificationOptions options{.method = method, .relation = READOUT};
+    auto result = value(verify(*program, *other, options));
+    EXPECT_EQ(result.verdict, Verdict::NotEquivalent);
+    ASSERT_TRUE(result.distance);
+    EXPECT_NEAR(*result.distance, std::sqrt(0.5), 1e-14);
+    options.zeroInputs = {0};
+    EXPECT_EQ(value(verify(*program, *other, options)).verdict,
+              Verdict::Equivalent);
+  }
 }
 
 TEST(CompilerVerification, RegisterLoadReplacesAnEarlierMeasurement) {
