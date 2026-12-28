@@ -1733,11 +1733,14 @@ TEST_F(CompilerPipelineTest, ArbitraryInputsSurviveOptimization) {
 
 TEST_F(CompilerPipelineTest, ArbitraryInputsNeedExplicitResets) {
   auto qc = value(QCProgram::fromOpenQASMString(R"(
-    OPENQASM 3; qubit a; qubit[2] b; reset a; reset b[1];
+    OPENQASM 3; include "stdgates.inc"; input float theta;
+    qubit a; qubit[2] b; reset a; reset b[1]; rx(theta) b[0];
   )"));
   auto program = value(std::move(qc).intoQCO());
   ASSERT_TRUE(succeeded(
       program.runPassPipeline("canonicalize", {.qubitsInitiallyZero = false})));
+  EXPECT_EQ(program.operationCounts()["qco.reset"], 2U);
+  ASSERT_TRUE(succeeded(program.bindParameters({{"theta", 0.5}})));
   EXPECT_EQ(program.operationCounts()["qco.reset"], 2U);
   ASSERT_TRUE(succeeded(program.runPassPipeline("canonicalize")));
   EXPECT_EQ(program.operationCounts()["qco.reset"], 0U);

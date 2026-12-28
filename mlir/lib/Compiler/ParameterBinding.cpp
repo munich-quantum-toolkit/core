@@ -223,6 +223,8 @@ static LogicalResult bind(ModuleOp moduleOp,
       .regionSimplifyLevel = GreedySimplifyRegionLevel::Disabled,
       .filterDialects = {"arith", "math", "scf", "qco", "tensor"},
   }));
+  // Binding has no input-state guarantee. Keep resets on allocated qubits.
+  const auto inputs = mqt::scopedArbitraryQubitInputs(moduleOp);
   return pm.run(entry);
 }
 

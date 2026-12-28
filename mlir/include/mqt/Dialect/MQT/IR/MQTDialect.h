@@ -17,6 +17,7 @@
 #include "mlir/IR/Operation.h"
 #include "mlir/Support/LogicalResult.h"
 
+#include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/StringRef.h"
 
 //===----------------------------------------------------------------------===//
@@ -29,6 +30,21 @@ namespace mlir::mqt {
 /// Temporary module marker for compilation with arbitrary program inputs.
 inline constexpr llvm::StringLiteral ARBITRARY_QUBIT_INPUTS_ATTR =
     "mqt.arbitrary_qubit_inputs";
+
+/// Mark arbitrary inputs for this scope without clearing an outer restriction.
+[[nodiscard]] inline auto scopedArbitraryQubitInputs(ModuleOp moduleOp,
+                                                     bool enable = true) {
+  const bool added = enable && !moduleOp->hasAttr(ARBITRARY_QUBIT_INPUTS_ATTR);
+  if (added) {
+    moduleOp->setAttr(ARBITRARY_QUBIT_INPUTS_ATTR,
+                      UnitAttr::get(moduleOp.getContext()));
+  }
+  return llvm::scope_exit([moduleOp, added] {
+    if (added) {
+      moduleOp->removeAttr(ARBITRARY_QUBIT_INPUTS_ATTR);
+    }
+  });
+}
 
 /// Check the enclosing compilation scope, including nested pipelines.
 [[nodiscard]] inline bool hasArbitraryQubitInputs(Operation* op) {

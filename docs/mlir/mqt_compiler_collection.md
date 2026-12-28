@@ -315,9 +315,10 @@ up to 64 bits.
 
 Input validation leaves the program unchanged on failure. Binding folds
 expressions using the supplied values and preserves remaining inputs, including
-unused ones. Folding failures may leave the program modified; bind a copy to
-preserve the original. Bind array inputs before OpenQASM export; QIR requires
-all parameters to be bound.
+unused ones. It makes no assumptions about the initial states of program qubits.
+Folding failures may leave the program modified, so bind a copy to preserve the
+original. Bind array inputs before OpenQASM export. QIR requires all parameters
+to be bound.
 
 ## Select an output format
 
