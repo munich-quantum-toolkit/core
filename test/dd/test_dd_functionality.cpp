@@ -8,6 +8,7 @@
  * Licensed under the MIT License
  */
 
+#include "dd/Complex.hpp"
 #include "dd/ComplexNumbers.hpp"
 #include "dd/DDDefinitions.hpp"
 #include "dd/Edge.hpp"
@@ -74,6 +75,24 @@ TEST(DDHistogram, ProjectsEntangledStateWithoutChangingIt) {
       errorCode([&] { return Package::sampleCounts(state, invalid, 1, rng); }),
       std::errc::invalid_argument);
   package.decRef(state);
+}
+
+TEST(DDHistogram, RechecksNormalizationWhenEitherWeightChanges) {
+  vNode child{};
+  child.e.fill(vEdge::one());
+  vNode root{};
+  root.v = 1;
+  const vEdge state{&root, Complex::one()};
+  const std::vector<SamplingOutput> outputs{Qubit{0}};
+  std::mt19937_64 rng(17);
+  for (size_t bit = 0; bit < RADIX; ++bit) {
+    root.e.fill(vEdge::zero());
+    root.e[bit] = {&child, Complex::one()};
+    EXPECT_EQ(errorCode([&] {
+                return Package::sampleCounts(state, outputs, 1, rng);
+              }),
+              std::errc::argument_out_of_domain);
+  }
 }
 
 TEST(DDHistogram, SamplesWideCorrelatedAndIndependentBits) {

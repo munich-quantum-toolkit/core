@@ -90,7 +90,7 @@ Error checkMeasurementNormalization(const vEdge& state, const fp epsilon) {
 Expected<fp> measurementProbabilityZero(const vNode& node, const fp epsilon) {
   const auto p0 = ComplexNumbers::mag2(node.e[0].w);
   const auto sum = p0 + ComplexNumbers::mag2(node.e[1].w);
-  if (!std::isfinite(sum) || std::abs(sum - 1) > epsilon) {
+  if (!std::isfinite(sum) || std::abs(sum - 1) > epsilon) [[unlikely]] {
     return createStringError(std::errc::argument_out_of_domain,
                              "Added probabilities differ from 1 by %g",
                              std::abs(sum - 1));
@@ -476,16 +476,24 @@ Expected<std::map<std::string, size_t>> Package::sampleCounts(
         continue;
       }
       if (count < 64) {
+        // The interned entries ignore signs, which do not affect probabilities.
+        const auto weights = [](const vNode& n) {
+          return std::pair{n.e[0].w.entry(), n.e[1].w.entry()};
+        };
+        auto previous = weights(*node);
         for (size_t i = 0; i < count; ++i) {
           for (const auto* current = node;
                current != nullptr && current->v >= lowest;) {
-            auto probability = measurementProbabilityZero(*current, epsilon);
-            if (!probability) {
-              return probability.takeError();
+            if (const auto next = weights(*current); next != previous) {
+              p0 = measurementProbabilityZero(*current, epsilon);
+              if (!p0) {
+                return p0.takeError();
+              }
+              previous = next;
             }
-            const bool one = sampleUniform(mt) >= *probability;
+            const bool one = sampleUniform(mt) >= *p0;
             write(*current, one);
-            current = current->e[one ? 1 : 0].p;
+            current = one ? current->e[1].p : current->e[0].p;
           }
           ++counts[outcome];
         }
