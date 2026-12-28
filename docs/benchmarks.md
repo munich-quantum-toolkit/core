@@ -229,8 +229,9 @@ print("Program:", program_path.name)
 print("Manifest:", manifest_path.name)
 ```
 
-Compile the generated program for DDSIM, then simulate its Adaptive QIR program.
-Simulation prints counts JSON that the evaluator accepts directly.
+Compile the generated program for DDSIM and simulate the resulting bitcode. This
+example uses the QIR Adaptive Profile. Simulation prints counts JSON that the
+evaluator accepts directly.
 
 ```{code-cell} ipython3
 compiled_path = root / "circuit.bc"
@@ -900,9 +901,9 @@ and case IDs distinguish widths:
 
 #### Compile and execute the retry loop
 
-Four data qubits and one ancilla give five qubits in this example. DDSIM
-executes the generated program through Adaptive QIR. See {doc}`getting_started`
-for the basic compile-and-submit workflow and {doc}`installation` for setup.
+Four data qubits and one ancilla give five qubits in this example. Let the
+compiler select the execution format for DDSIM. See {doc}`getting_started` for
+the basic compile-and-submit workflow and {doc}`installation` for setup.
 
 ```{code-cell} ipython3
 from mqt.core.bench import repeat_until_success
@@ -929,9 +930,9 @@ Successful execution prepares
 ```
 
 Measuring only in the computational basis would miss the relative phase. The
-benchmark instead measures $Y\otimes X^{\otimes(n-1)}$ by changing basis and
-accumulating parity on the first data qubit. The one-bit `result` has ideal
-probabilities
+benchmark measures $Y\otimes X^{\otimes(n-1)}$, the parity in the $Y$ basis on
+the first data qubit and the $X$ basis on the rest. The one-bit `result` has
+ideal probabilities
 
 ```{math}
 P(0)=\frac12+\frac{\sqrt2}{3}, \qquad
@@ -1079,6 +1080,36 @@ recovery = syndrome_measurement_and_correction.SyndromeMeasurementAndCorrection(
 counts = sample(recovery.generate(), shots=128, seed=17)
 assert counts == {"0": 128}
 print(counts)
+```
+
+### Toffoli-heavy circuits
+
+The `toffoli-heavy` family computes the three-party generalized inner product
+{cite:p}`podolskiiInnerProductSet2020`. Set `triples` to a positive number $n$
+of disjoint triples of data qubits. The default is two. Hadamard gates prepare
+the data in a uniform superposition. Starting with a target in $|0\rangle$, the
+circuit flips it for each triple in $|111\rangle$. The one-bit `result` is the
+parity of the number of such triples.
+
+Each triple flips the target independently with probability $1/8$, so each
+multiplies $P(0)-P(1)$ by $1-2/8=3/4$. Thus $P(1)=(1-(3/4)^n)/2$.
+
+Each loop iteration selects the next triple by index. For three controls and one
+clean {term}`ancilla`, the construction in Section 2.1 of
+{cite:t}`bakerDecomposingQuantumGeneralized2019` implements the controlled $X$
+with three Toffoli gates. The first computes the AND of the first two data bits
+into the ancilla. The second flips the target if the ancilla and the third data
+bit are both one. The last undoes the first, restoring the ancilla to
+$|0\rangle$ before release.
+
+At most $3n+2$ qubits are live at once. The loop bound $3n$ must fit a signed
+64-bit integer and, for `jeff` export, a signed 32-bit integer.
+
+```{code-cell} ipython3
+from mqt.core.bench import toffoli_heavy
+
+oracle = toffoli_heavy.ToffoliHeavy(toffoli_heavy.Options(triples=3))
+print(oracle.probability("1"))
 ```
 
 ### VQE ansatz

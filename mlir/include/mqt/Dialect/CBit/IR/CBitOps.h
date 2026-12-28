@@ -34,6 +34,7 @@ void validateStaticRegisterIndex(Value reg,
                                  const std::variant<int64_t, Value>& index);
 
 /// Find an equivalent value for a CBit load or read in the same block.
+///
 /// Return a null value if no local replacement is known.
 [[nodiscard]] Value findKnownValue(Value value);
 

@@ -12,9 +12,12 @@
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
+#include "mqt/Dialect/QCO/QCOUtils.h"
+#include "mqt/Dialect/QCO/Transforms/Mapping/Mapping.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/Utils/DirectCallUtils.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
+#include "mqt/Dialect/QCO/Utils/WireIterator.h"
 #include "mqt/Dialect/QTensor/IR/QTensorDialect.h" // IWYU pragma: keep
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 
@@ -23,6 +26,7 @@
 #include "mlir/Analysis/CallGraph.h"
 #include "mlir/Dialect/Arith/IR/Arith.h" // IWYU pragma: keep
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Attributes.h"
 #include "mlir/IR/Block.h"
 #include "mlir/IR/Builders.h"
@@ -30,6 +34,7 @@
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Location.h"
 #include "mlir/IR/Operation.h"
+#include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
 #include "mlir/IR/Visitors.h"
@@ -39,9 +44,12 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 
 #include <cstddef>
+#include <iterator>
+#include <optional>
 #include <utility>
 
 namespace mlir::qco {
@@ -72,10 +80,18 @@ static bool mayAllocate(Operation& op) {
       .wasInterrupted();
 }
 
-// Assign successive lifetimes to the same slot. Plan the entire block before
-// changing it so that peak and call-site bounds also hold on a failed match.
+static Value resetScratch(SinkOp sink) {
+  OpBuilder builder(sink);
+  return ResetOp::create(builder, sink.getLoc(), sink.getQubit()).getQubitOut();
+}
+
+// Before inlining, respect the helper's call-site budget.
 static bool planScratch(Block& entry, SmallVectorImpl<ScratchScope>& scopes,
-                        size_t limit) {
+                        std::optional<size_t> helperLimit,
+                        function_ref<Value(SinkOp)> reuseWire = resetScratch) {
+  if (!helperLimit && scopes.size() < 2) {
+    return true;
+  }
   SmallVector<ScratchScope> slots;
   SmallVector<size_t> available;
   llvm::SmallDenseMap<SinkOp, size_t, 4> releases;
@@ -83,11 +99,11 @@ static bool planScratch(Block& entry, SmallVectorImpl<ScratchScope>& scopes,
   releases.reserve(scopes.size());
   auto* next = scopes.begin();
   for (auto& op : entry) {
-    if (auto alloc = dyn_cast<AllocOp>(op)) {
-      auto sink = (next++)->second;
+    if (next != scopes.end() && next->first == &op) {
+      auto [alloc, sink] = *next++;
       auto index = slots.size();
       if (available.empty()) {
-        if (index == limit) {
+        if (index == helperLimit) {
           return false;
         }
         slots.emplace_back(alloc, sink);
@@ -101,23 +117,124 @@ static bool planScratch(Block& entry, SmallVectorImpl<ScratchScope>& scopes,
       if (auto it = releases.find(sink); it != releases.end()) {
         available.push_back(it->second);
       }
-    } else if (mayAllocate(op)) {
+    } else if (helperLimit && mayAllocate(op)) {
       if (!available.empty() || slots.empty()) {
         return false;
       }
-      limit = slots.size();
+      helperLimit = slots.size();
     }
   }
   for (auto [sink, alloc] : reuse) {
-    OpBuilder builder(alloc);
-    auto reset = ResetOp::create(builder, alloc.getLoc(),
-                                 alloc.getResult().getType(), sink.getQubit());
-    alloc.getResult().replaceAllUsesWith(reset.getResult());
+    alloc.getResult().replaceAllUsesWith(reuseWire(sink));
     alloc.erase();
     sink.erase();
   }
   scopes.assign(slots.begin(), slots.end());
   return true;
+}
+
+/// Find the release and check whether matching flips uncompute the wire.
+static std::pair<SinkOp, bool> findScratchSink(AllocOp alloc) {
+  CtrlOp flip;
+  bool known = true;
+  for (WireIterator it(alloc.getResult()); ++it != std::default_sentinel;) {
+    if (auto sink = dyn_cast<SinkOp>(*it)) {
+      return {sink, known && !flip};
+    }
+    if (isa<ResetOp>(*it)) {
+      known = true;
+      flip = {};
+    } else if (auto ctrl = dyn_cast<CtrlOp>(*it); known) {
+      // Controls and diagonal gates preserve the computational basis value.
+      if ((ctrl && cast<OpResult>(it.value()).getResultNumber() <
+                       ctrl.getNumControls()) ||
+          isDiagonalGate(*it)) {
+        continue;
+      }
+      known =
+          isControlledX(ctrl) &&
+          (!flip || llvm::equal(flip.getControlsOut(), ctrl.getControlsIn()));
+      flip = flip ? CtrlOp{} : ctrl;
+    }
+  }
+  return {};
+}
+
+void hoistScratchQubits(func::FuncOp entry, SmallVectorImpl<Operation*>& roots,
+                        bool allowEntryReset) {
+  IRRewriter rewriter(entry.getContext());
+  llvm::SmallDenseSet<SinkOp, 4> dirty;
+  const auto reuseWire = [&](SinkOp sink) {
+    return dirty.erase(sink) ? resetScratch(sink) : sink.getQubit();
+  };
+  // Inlining preserves the relative order of the original allocations.
+  const auto inputCount = roots.size();
+  size_t nextInput = 0;
+  using Slots = SmallVector<ScratchScope, 1>;
+  const auto lift = [&](auto&& self, Block& block) -> Slots {
+    const bool atEntry = &block == &entry.front();
+    Slots scopes;
+    for (auto& op : llvm::make_early_inc_range(block)) {
+      if (nextInput < inputCount && roots[nextInput] == &op) {
+        ++nextInput;
+        continue;
+      }
+      if (auto alloc = dyn_cast<AllocOp>(op)) {
+        auto [sink, clean] = findScratchSink(alloc);
+        if (sink && (!atEntry || clean || allowEntryReset)) {
+          scopes.emplace_back(alloc, sink);
+          if (!clean) {
+            dirty.insert(sink);
+          }
+        } else if (atEntry) {
+          roots.push_back(&op);
+        }
+        continue;
+      }
+      if (atEntry && isa<qtensor::AllocOp>(op)) {
+        roots.push_back(&op);
+      }
+      if (!isa<scf::ForOp, scf::WhileOp, IfOp, IndexSwitchOp>(op)) {
+        continue;
+      }
+      // A branch or loop needs only the largest of its regions' scratch pools.
+      SmallVector<Slots, 2> regions;
+      SmallVector<Value> inputs;
+      for (auto& region : op.getRegions()) {
+        const auto& slots = regions.emplace_back(self(self, region.front()));
+        while (inputs.size() < slots.size()) {
+          auto loc = slots[inputs.size()].first->getLoc();
+          rewriter.setInsertionPoint(&op);
+          auto alloc = AllocOp::create(rewriter, loc);
+          rewriter.setInsertionPointAfter(&op);
+          scopes.emplace_back(alloc, SinkOp::create(rewriter, loc, alloc));
+          inputs.push_back(alloc);
+        }
+      }
+      if (inputs.empty()) {
+        continue;
+      }
+      auto* replacement = extendControlFlow(&op, inputs, rewriter);
+      for (auto [region, slots] :
+           llvm::zip_equal(replacement->getRegions(), regions)) {
+        auto& body = region.front();
+        auto args = body.getArguments().take_back(inputs.size());
+        auto yields =
+            body.getTerminator()->getOpOperands().take_back(inputs.size());
+        for (auto [i, scope] : llvm::enumerate(slots)) {
+          auto [alloc, sink] = scope;
+          rewriter.replaceOp(alloc, args[i]);
+          yields[i].set(reuseWire(sink));
+          rewriter.eraseOp(sink);
+        }
+      }
+    }
+    planScratch(block, scopes, std::nullopt, reuseWire);
+    return scopes;
+  };
+  for (auto [alloc, sink] : lift(lift, entry.front())) {
+    roots.push_back(alloc);
+  }
 }
 
 static LogicalResult hoist(func::FuncOp function,

@@ -131,11 +131,7 @@ template <class Benchmark>
 void expectPortableExecution(const Benchmark& benchmark, size_t shots) {
   auto qc = generate(benchmark);
   ASSERT_TRUE(mlir::succeeded(qc));
-  auto compiled = mlir::runDefaultPipeline(mlir::CompilerInput{qc->copy()},
-                                           mlir::ProgramFormat::Jeff);
-  MQT_ASSERT_SUCCESS(compiled);
-  auto& jeff = std::get<mlir::JeffProgram>(*compiled);
-  const auto bytes = jeff.toBytes();
+  const auto bytes = compileJeffBytes(qc->copy());
   ASSERT_FALSE(bytes.empty());
   auto restored = mlir::JeffProgram::fromBytes(bytes);
   MQT_ASSERT_SUCCESS(restored);
@@ -146,8 +142,8 @@ void expectPortableExecution(const Benchmark& benchmark, size_t shots) {
   ASSERT_TRUE(mlir::succeeded(counts));
   expectReference(benchmark, *counts);
 
-  compiled = mlir::runDefaultPipeline(mlir::CompilerInput{std::move(*qc)},
-                                      mlir::ProgramFormat::QIRAdaptive);
+  auto compiled = mlir::runDefaultPipeline(std::move(*qc),
+                                           mlir::ProgramFormat::QIRAdaptive);
   MQT_ASSERT_SUCCESS(compiled);
   expectQIRSampling(benchmark, std::get<mlir::QIRProgram>(std::move(*compiled)),
                     shots);

@@ -548,6 +548,61 @@ static void checkNativeCircuit(StringRef source,
   checkPlacedUnitary(expected.module(), program->module(), *layout);
 }
 
+TEST_F(CompilerPipelineTest, ReusesHelperScratchAcrossIterations) {
+  // Eleven calls must fit on two sites. A dirty scratch would flip the
+  // target only six times if it were reused without resetting.
+  auto qc = QCProgram::fromMLIRString(R"mlir(module {
+    func.func private @flip(%target: !qc.qubit) {
+      %q = qc.alloc : !qc.qubit
+      qc.x %q : !qc.qubit
+      qc.ctrl(%q) targets(%t = %target) {
+        qc.x %t : !qc.qubit
+        qc.yield
+      } : {!qc.qubit}, {!qc.qubit}
+      qc.dealloc %q : !qc.qubit
+      return
+    }
+    func.func @main() -> i1 attributes {mqt.entry_point} {
+      %zero = arith.constant 0 : index
+      %one = arith.constant 1 : index
+      %three = arith.constant 3 : index
+      %q = qc.alloc : !qc.qubit
+      func.call @flip(%q) : (!qc.qubit) -> ()
+      scf.for %i = %zero to %three step %one {
+        scf.for %j = %zero to %three step %one {
+          func.call @flip(%q) : (!qc.qubit) -> ()
+        }
+        %first = arith.cmpi eq, %i, %zero : index
+        scf.if %first {
+          func.call @flip(%q) : (!qc.qubit) -> ()
+        }
+      }
+      %bit = qc.measure %q : !qc.qubit -> i1
+      qc.dealloc %q : !qc.qubit
+      return %bit : i1
+    }
+  })mlir");
+  MQT_ASSERT_SUCCESS(qc);
+  auto program = std::move(*qc).intoQCO();
+  MQT_ASSERT_SUCCESS(program);
+  const auto target = llvm::cantFail(
+      CompilerTarget::create(2, CompilerTarget::Connectivity::allToAll(),
+                             CompilerTarget::NativeOperations::unrestricted()));
+  const auto payload = llvm::cantFail(
+      PayloadSpecification::forProgramFormat(ProgramFormat::QIRAdaptive));
+  ASSERT_TRUE(
+      succeeded(program->compileForTarget(TargetEnvironment(target, payload))));
+  auto moduleOp = program->module();
+  auto layout = mlir::mqt::QubitLayout::fromAttr(
+      moduleOp->getAttr("mqt.layout"), [&] { return moduleOp.emitError(); });
+  ASSERT_TRUE(succeeded(layout));
+  EXPECT_EQ(layout->inputCount, 1);
+  const auto counts = qco::sample(mlir::mqt::getEntryPoint(moduleOp), 1, 42);
+  ASSERT_TRUE(succeeded(counts));
+  ASSERT_EQ(counts->size(), 1U);
+  EXPECT_EQ(counts->begin()->first, "1");
+}
+
 TEST_F(CompilerPipelineTest, RestoresCleanAncillasAcrossIterations) {
   using Capability = CompilerTarget::OperationCapability;
   const auto environment = [](size_t count) {

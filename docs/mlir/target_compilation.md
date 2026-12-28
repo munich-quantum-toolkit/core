@@ -114,12 +114,12 @@ print(f"Selected format: {compiled.program_format}")
 ```
 
 Device defaults prefer QPY when a supported Qiskit version is installed,
-OpenQASM 3, Adaptive Profile QIR (binary, then text), IQM JSON, Base Profile QIR
-(binary, then text), then OpenQASM 2. An environment selects an executable
-device format and can be reused for compilation and serialization. `output`
-selects an inspection or interchange representation. `QC_IMPORT` and raw `QCO`
-stop before target compilation and cannot take a target. jeff output does not
-retain hardware placement.
+OpenQASM 3, the QIR Adaptive Profile, IQM JSON, the QIR Base Profile, then
+OpenQASM 2. For each QIR profile, the compiler prefers bitcode over text. An
+environment selects an executable device format and can be reused for
+compilation and serialization. `output` selects an inspection or interchange
+representation. `QC_IMPORT` and raw `QCO` stop before target compilation and
+cannot take a target. jeff output does not retain hardware placement.
 
 OpenQASM includes its standard gate library. Targeted output retains native
 calls; nonstandard names require receiver definitions, and standard names must
@@ -453,6 +453,18 @@ An attached layout still requires space for every input. When the remaining
 qubits or fixed sites do not fit, the compiler keeps the physical graph. This
 allows native gates on a connected pair alongside independent readout on an
 isolated site.
+
+For device placement, the compiler reuses scratch qubits across inlined calls,
+nested loops and branches. Allocate and release each scratch qubit in the same
+block. Sequential lifetimes and alternative branches can share a site. Allocate
+qubit registers in the entry block.
+
+Each iteration starts with clean scratch. For example, the compiler recognizes a
+pair of controlled $X$ gates that act on the scratch qubit with unchanged
+controls. Between the two gates, the scratch qubit can control other gates. If
+the compiler cannot prove that the qubit returns to $|0\rangle$, reuse requires
+reset. For calls in the entry block, the compiler can instead allocate separate
+sites when reset is unavailable.
 
 When CZ is available on every routing edge, its operand order alone cannot
 improve the cost of an adjacent placement. The mapper can skip ranking such
@@ -1198,17 +1210,18 @@ serialization for a device requires qubits to be placed on its sites. Use
 
 When compiling allocated program qubits for a device, MQT Core attaches
 placement and routing metadata if the input has fixed-size entry-block
-allocations. Programs with static device-site references already name physical
-sites; compilation preserves those IDs and does not attach a layout. Static
-device-site references and allocated program qubits cannot be mixed. Native
-target compilation composes an attached layout without sites, such as an
-imported Qiskit layout, with its own placement and routing. The program keeps
-its program qubits and output permutation, including SWAPs that Qiskit elided.
-This requires every qubit to be allocated in the entry block; other attached
-layouts are rejected. See [custom pass sequences](#custom-pass-sequences) for
-layout preservation between passes and
-[transpiler layouts](qiskit.md#transpiler-layouts) for the import and export
-requirements.
+allocations. Scratch slots from calls, loops and branches follow the program
+inputs in the layout and do not increase its input count. Programs with static
+device-site references already name physical sites. Compilation preserves those
+IDs and does not attach a layout. Static device-site references and allocated
+program qubits cannot be mixed. Native target compilation composes an attached
+layout without sites, such as an imported Qiskit layout, with its own placement
+and routing. The program keeps its program qubits and output permutation,
+including SWAPs that Qiskit elided. This requires every qubit to be allocated in
+the entry block; other attached layouts are rejected. See
+[custom pass sequences](#custom-pass-sequences) for layout preservation between
+passes and [transpiler layouts](qiskit.md#transpiler-layouts) for the import and
+export requirements.
 
 ## Metadata for device implementers
 

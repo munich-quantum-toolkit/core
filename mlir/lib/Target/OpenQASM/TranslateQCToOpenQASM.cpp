@@ -74,6 +74,7 @@
 #include "mlir/IR/Verifier.h"
 #include "mlir/IR/Visitors.h"
 #include "mlir/Interfaces/CallInterfaces.h"
+#include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Interfaces/InferIntRangeInterface.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Interfaces/ValueBoundsOpInterface.h"
@@ -100,6 +101,7 @@
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/ADT/StringSwitch.h"
+#include "llvm/ADT/iterator.h"
 #include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -652,17 +654,7 @@ struct ExportFunctions {
       llvm::SmallDenseSet<std::pair<Value, int64_t>> offsets;
       llvm::SmallDenseMap<Value, SmallVector<Value, 2>, 2> groups;
       for (Value index : values) {
-        Value base = index;
-        int64_t offset = 0;
-        if (auto constant = getConstantIntValue(index)) {
-          base = {};
-          offset = *constant;
-        } else if (auto add = index.getDefiningOp<arith::AddIOp>()) {
-          if (auto shift = getConstantIntValue(add.getRhs())) {
-            base = add.getLhs();
-            offset = *shift;
-          }
-        }
+        auto [base, offset] = mqt::splitRegisterIndex(index);
         if (!offsets.insert({base, offset}).second) {
           return fail(call, "duplicate qubit argument");
         }
@@ -1556,6 +1548,9 @@ private:
     // order.
     auto& entry = function.getBody().front();
     SmallVector<cbit::AllocOp> localBits;
+    SmallVector<Operation*> scratch;
+    const bool allowScratch = entryPoint && !version2_ &&
+                              !moduleOp->hasAttr(mqt::TargetEnvAttr::name);
     SmallVector<bufferization::MaterializeInDestinationOp> initializations;
     function.walk([&](Operation* operation) {
       if (const auto name = operation->getAttrOfType<StringAttr>(
@@ -1566,6 +1561,9 @@ private:
         if (alloc->getBlock() != &entry) {
           localBits.push_back(alloc);
         }
+      } else if (allowScratch && operation->getBlock() != &entry &&
+                 isa<qc::AllocOp, memref::AllocOp>(operation)) {
+        scratch.push_back(operation);
       } else if (auto init =
                      dyn_cast<bufferization::MaterializeInDestinationOp>(
                          operation)) {
@@ -1585,7 +1583,9 @@ private:
       }
       functions_.assignments.collect(function);
     }
-    for (Operation& operation : entry.getOperations()) {
+    // Keep the program qubits in source order before adding scratch wires.
+    for (Operation& operation : llvm::concat<Operation>(
+             entry.getOperations(), llvm::make_pointee_range(scratch))) {
       if (auto alloc = dyn_cast<qc::AllocOp>(&operation)) {
         const auto name = qubitRegisterName(registerNameHint(alloc.getLoc()));
         Resource resource{
@@ -2211,6 +2211,14 @@ private:
     }
     if (isa<qc::AllocOp, memref::AllocOp, memref::AllocaOp>(&operation) &&
         operation.getBlock() != &function.getBody().front()) {
+      if (auto it = resources.find(operation.getResult(0));
+          it != resources.end()) {
+        // Only repeated allocations need to restore the initial zero.
+        if (getEnclosingRepetitiveRegion(&operation) != nullptr) {
+          *output << "reset " << it->second.name << ";\n";
+        }
+        return success();
+      }
       return fail(&operation, "resource allocation inside control flow is not "
                               "supported; allocate resources before the loop");
     }

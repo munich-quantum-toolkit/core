@@ -10,6 +10,7 @@
 
 #include "mqt/Compiler/TargetCompilation.h"
 
+#include "mqt/Compiler/ProgramFormat.h"
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetEnvironment.h"
 #include "mqt/Conversion/QCOToQC/QCOToQC.h"
@@ -338,9 +339,10 @@ attachRoutingTarget(ModuleOp moduleOp,
 }
 
 /// Retain source order before cleanup removes idle inputs or shrinks tensors.
-static LogicalResult prepareLayout(ModuleOp moduleOp, size_t maxQubits,
-                                   func::FuncOp entry,
-                                   ArrayRef<Operation*> roots) {
+static LogicalResult
+prepareLayout(ModuleOp moduleOp, size_t maxQubits, func::FuncOp entry,
+              ArrayRef<Operation*> roots,
+              std::optional<size_t> firstAncilla = std::nullopt) {
   const auto skip = [&] {
     moduleOp->removeAttr(mqt::kSourceQubitCountAttr);
     return success();
@@ -372,7 +374,17 @@ static LogicalResult prepareLayout(ModuleOp moduleOp, size_t maxQubits,
   }
   Builder builder(moduleOp.getContext());
   int64_t offset = 0;
-  for (auto [op, size] : llvm::zip_equal(roots, sizes)) {
+  for (auto [i, op, size] : llvm::enumerate(roots, sizes)) {
+    if (i == firstAncilla) {
+      auto layout =
+          mqt::getCircuitLayout(moduleOp, static_cast<int64_t>(count));
+      if (failed(layout)) {
+        return failure();
+      }
+      layout->inputCount = offset;
+      moduleOp->setAttr(mqt::kLayoutAttr,
+                        layout->toAttr(moduleOp.getContext()));
+    }
     SmallVector<int64_t> indices(size);
     std::iota(indices.begin(), indices.end(), offset);
     offset += static_cast<int64_t>(size);
@@ -551,9 +563,6 @@ private:
       return signalPassFailure();
     }
     const auto& target = environment.target();
-    if (failed(mqt::verifyEntryBlockQuantumAllocations(moduleOp))) {
-      return signalPassFailure();
-    }
     const bool gateSet = !target.hasDeviceConstraints();
     auto entry = mqt::getEntryPoint(moduleOp);
     if (gateSet &&
@@ -565,6 +574,7 @@ private:
     }
     SmallVector<Operation*> roots;
     bool hasStatic = false;
+    bool hasScratch = false;
     CallOpInterface call;
     bool severalCalls = false;
     const auto checked = moduleOp.walk([&](Operation* operation) {
@@ -581,11 +591,18 @@ private:
         return WalkResult::interrupt();
       }
       const bool allocation = isa<qco::AllocOp, qtensor::AllocOp>(operation);
-      if (!gateSet &&
-          (allocation || operation->hasAttr(mqt::kSourceQubitIndicesAttr))) {
-        roots.push_back(operation);
-      }
-      if (gateSet && allocation) {
+      if (allocation && !gateSet) {
+        if (operation->hasAttr(mqt::kSourceQubitIndicesAttr)) {
+          operation->emitError(
+              "layout preparation requires input without source tags");
+          return WalkResult::interrupt();
+        }
+        if (operation->getParentOp() == entry) {
+          roots.push_back(operation);
+        } else {
+          hasScratch = true;
+        }
+      } else if (allocation) {
         if (operation->getBlock() != &entry.getBody().front()) {
           operation->emitError(
               "gate-set synthesis requires entry-block allocations");
@@ -629,7 +646,7 @@ private:
       return signalPassFailure();
     }
     if (!gateSet) {
-      if (hasStatic) {
+      if (hasStatic || hasScratch) {
         moduleOp->removeAttr(mqt::kSourceQubitCountAttr);
       } else if (failed(prepareLayout(moduleOp, target.numSites(), entry,
                                       roots))) {
@@ -654,7 +671,21 @@ private:
         return signalPassFailure();
       }
     }
-
+    if (hasScratch && entry && entry.getBody().hasOneBlock()) {
+      const auto firstAncilla = roots.size();
+      const auto format = environment.payloadSpecification().compilerOutput();
+      qco::hoistScratchQubits(entry, roots,
+                              format != ProgramFormat::QIRBase &&
+                                  format != ProgramFormat::IQMJSON &&
+                                  target.supportsOperation("reset", 1, 0));
+      if (failed(prepareLayout(moduleOp, target.numSites(), entry, roots,
+                               firstAncilla))) {
+        return signalPassFailure();
+      }
+    }
+    if (failed(mqt::verifyEntryBlockQuantumAllocations(moduleOp))) {
+      return signalPassFailure();
+    }
     if (!gateSet && !environment.supportsIndexedQubits() &&
         failed(resolveQubitRegisters(moduleOp, target.numSites()))) {
       return signalPassFailure();

@@ -96,13 +96,7 @@ TEST(GenerateProgramTest, KeepsConcatenatedMagicStateDistillationCompact) {
     EXPECT_EQ(program.inspect().numQubits, 5 * levels);
     EXPECT_LT(test::countOperations(program.module()), 500U * levels);
 
-    auto jeff = std::move(program).intoJeff();
-    ASSERT_TRUE(mlir::succeeded(jeff));
-    const auto bytes = jeff->toBytes();
-    ASSERT_FALSE(bytes.empty());
-    auto restored = JeffProgram::fromBytes(bytes);
-    MQT_ASSERT_SUCCESS(restored);
-    EXPECT_EQ(restored->toBytes(), bytes);
+    test::expectJeffRoundTrip(value(std::move(program).intoJeff()).toBytes());
   }
 
   // The metadata can describe more qubits than the compiler can represent.

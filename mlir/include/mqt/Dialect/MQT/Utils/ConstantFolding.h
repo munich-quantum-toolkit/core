@@ -27,6 +27,9 @@ namespace mlir::mqt {
 /// Returns whether two index values compute the same value, as CSE would find.
 [[nodiscard]] bool sameIndexComputation(Value lhs, Value rhs);
 
+/// Split an index into an SSA base (null for literals) and a constant offset.
+[[nodiscard]] std::pair<Value, int64_t> splitRegisterIndex(Value index);
+
 /// Linear terms in an index followed by its constant offset.
 using RegisterIndex =
     std::pair<SmallVector<std::pair<Value, uint64_t>, 1>, uint64_t>;

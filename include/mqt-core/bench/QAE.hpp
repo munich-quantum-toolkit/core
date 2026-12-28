@@ -97,7 +97,7 @@ public:
   [[nodiscard]] std::optional<size_t> groverIterations() const noexcept;
   /// Return the ideal probability of a big-endian logical outcome.
   ///
-  /// Requires a binary outcome of output().width bits.
+  /// Requires a binary outcome of `output().width` bits.
   [[nodiscard]] double probability(std::string_view outcome) const;
   /// Compare sampled counts with the ideal distribution.
   ///

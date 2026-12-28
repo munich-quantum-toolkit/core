@@ -13,12 +13,14 @@
 #include "dd/Edge.hpp"
 #include "dd/Package.hpp"
 #include "dd/StateGeneration.hpp"
+#include "mqt/Compiler/ProgramFormat.h"
 #include "mqt/Compiler/Programs.h"
+#include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
+#include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/bench/Generate.h"
 
 #include "ShorMultiplier.h"
-#include "TestUtils.h"
 #include "support/TestSupport.hpp"
 
 #include "gtest/gtest.h"
@@ -28,7 +30,6 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/LogicalResult.h"
 
-#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <complex>

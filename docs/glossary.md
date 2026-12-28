@@ -38,7 +38,9 @@ ancilla
   A qubit that helps perform a computation, for example by storing a partial
   result. A clean ancilla starts and ends in the zero state. A dirty ancilla
   can start in an unknown state, possibly entangled with other qubits. A
-  circuit that borrows it must restore its state and correlations.
+  circuit that borrows it must restore its state and correlations. Figure 1 of
+  {cite:t}`bakerDecomposingQuantumGeneralized2019` illustrates both cases for a
+  four-controlled $X$ gate.
 
 device qubit
 physical qubit

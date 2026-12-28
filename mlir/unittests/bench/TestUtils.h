@@ -11,6 +11,7 @@
 #pragma once
 
 #include "bench/Evaluation.hpp"
+#include "mqt/Compiler/ProgramFormat.h"
 #include "mqt/Compiler/Programs.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
@@ -40,6 +41,7 @@
 #include <string>
 #include <utility>
 #include <variant>
+#include <vector>
 
 namespace mqt::bench::test {
 
@@ -149,19 +151,22 @@ roundTripQCOThroughJeff(mlir::QCOProgram&& program) {
   return value(std::move(restored).intoQCO());
 }
 
-inline void expectJeffRoundTrip(mlir::QCProgram&& program) {
-  auto compiled = mlir::runDefaultPipeline(
-      mlir::CompilerInput{std::move(program)}, mlir::ProgramFormat::Jeff);
-  ASSERT_TRUE(static_cast<bool>(compiled))
-      << llvm::toString(compiled.takeError());
-  ASSERT_TRUE(std::holds_alternative<mlir::JeffProgram>(*compiled));
-  auto& jeff = std::get<mlir::JeffProgram>(*compiled);
-  const auto bytes = jeff.toBytes();
+[[nodiscard]] inline std::vector<std::byte>
+compileJeffBytes(mlir::QCProgram&& program) {
+  auto compiled = ::mqt::test::value(
+      mlir::runDefaultPipeline(std::move(program), mlir::ProgramFormat::Jeff));
+  return std::get<mlir::JeffProgram>(compiled).toBytes();
+}
+
+inline void expectJeffRoundTrip(const std::vector<std::byte>& bytes) {
   ASSERT_FALSE(bytes.empty());
   auto restored = mlir::JeffProgram::fromBytes(bytes);
-  ASSERT_TRUE(static_cast<bool>(restored))
-      << llvm::toString(restored.takeError());
+  MQT_ASSERT_SUCCESS(restored);
   EXPECT_EQ(restored->toBytes(), bytes);
+}
+
+inline void expectJeffRoundTrip(mlir::QCProgram&& program) {
+  expectJeffRoundTrip(compileJeffBytes(std::move(program)));
 }
 
 /// Check both sides of the signed 32-bit loop bound in jeff.

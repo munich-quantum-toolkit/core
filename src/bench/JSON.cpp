@@ -36,6 +36,7 @@
 #include "bench/Simon.hpp"
 #include "bench/SyndromeMeasurementAndCorrection.hpp"
 #include "bench/Teleportation.hpp"
+#include "bench/ToffoliHeavy.hpp"
 #include "bench/VQEAnsatz.hpp"
 #include "bench/WState.hpp"
 
@@ -610,6 +611,10 @@ referenceJSON(const SyndromeMeasurementAndCorrection& benchmark) {
 
 [[nodiscard]] Json referenceJSON(const Teleportation& benchmark) {
   return analyticReferenceJSON(benchmark.output(), "teleportation", "0");
+}
+
+[[nodiscard]] Json referenceJSON(const ToffoliHeavy& benchmark) {
+  return analyticReferenceJSON(benchmark.output(), "toffoli_heavy");
 }
 
 [[nodiscard]] Json referenceJSON(const VQEAnsatz& /*unused*/) {

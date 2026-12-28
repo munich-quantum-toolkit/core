@@ -2540,6 +2540,32 @@ TEST(OpenQASM3EmissionTest, DropsUnreachableGateFunctions) {
   EXPECT_EQ(emitted->find("gate unused"), std::string::npos) << *emitted;
 }
 
+TEST(OpenQASM3EmissionTest, StartsEachIterationWithCleanScratch) {
+  expectEmissionSample(R"mlir(module {
+    func.func @main() -> !cbit.reg<2> attributes {mqt.entry_point} {
+      %zero = arith.constant 0 : index
+      %one = arith.constant 1 : index
+      %two = arith.constant 2 : index
+      %bits = cbit.alloc(#cbit.init<undefined>) : !cbit.reg<2>
+      scf.for %i = %zero to %two step %one {
+        %q = qc.alloc : !qc.qubit
+        %reg = memref.alloc() : memref<2x!qc.qubit>
+        %r = memref.load %reg[%one] : memref<2x!qc.qubit>
+        qc.x %q : !qc.qubit
+        qc.x %r : !qc.qubit
+        %a = qc.measure %q : !qc.qubit -> i1
+        %b = qc.measure %r : !qc.qubit -> i1
+        %bit = arith.andi %a, %b : i1
+        cbit.store %bit, %bits[%i] : !cbit.reg<2>
+        memref.dealloc %reg : memref<2x!qc.qubit>
+        qc.dealloc %q : !qc.qubit
+      }
+      return %bits : !cbit.reg<2>
+    }
+  })mlir",
+                       "11");
+}
+
 TEST(OpenQASM3EmissionTest, InlinesNonGateBodies) {
   constexpr std::array sources{
       // Inlining the child also moves its allocation into the parent.

@@ -746,6 +746,7 @@ struct Scope {
   };
   struct Register {
     Value tensor;
+    Value base;
     llvm::SmallMapVector<int64_t, Slot, 2> slots;
   };
   DenseMap<Value, Register> registers;
@@ -763,6 +764,7 @@ struct Scope {
                                              reg.tensor, slot.index);
     }
     reg.slots.clear();
+    reg.base = {};
     return reg.tensor;
   }
 
@@ -779,8 +781,7 @@ struct Scope {
     return op.getResult();
   }
 
-  Slot& open(Location loc, Value storage, int64_t pos, Value index) {
-    auto& reg = registers[storage];
+  Slot& open(Location loc, Register& reg, int64_t pos, Value index) {
     auto& slot = reg.slots[pos];
     if (!slot.qubit) {
       if (!index) {
@@ -800,6 +801,7 @@ struct Scope {
       unsigned operand;
       Value* current = nullptr;
       RegisterAccess access = {};
+      Value base;
     };
     SmallVector<Wire, 4> wires;
   };
@@ -816,10 +818,15 @@ struct Scope {
         args.values.back() = ref->second;
         args.wires.push_back({.operand = i, .current = &ref->second});
       } else if (auto access = state.accessFor(operand); access.reg) {
-        args.wires.push_back({.operand = i, .access = access});
-        // Dynamic indices can alias any open slot. Flush before extracting
-        // any operand of this operation.
+        // Distinct offsets from one SSA base cannot alias. Close older
+        // groups before extracting any operands of this operation.
+        auto& wire = args.wires.emplace_back(i, nullptr, access);
         if (!access.position) {
+          std::tie(wire.base, wire.access.position) =
+              mqt::splitRegisterIndex(access.index);
+        }
+        auto& reg = registers[access.reg];
+        if (!reg.slots.empty() && reg.base != wire.base) {
           std::ignore = flush(loc, access.reg);
         }
       } else if (isQubitMemrefType(operand.getType())) {
@@ -828,18 +835,24 @@ struct Scope {
             {.operand = i, .current = &registers[operand].tensor});
       }
     }
-    for (const auto& wire : args.wires) {
-      auto [reg, index, position] = wire.access;
+    for (auto& wire : args.wires) {
+      auto& [reg, index, position] = wire.access;
       if (reg) {
-        args.values[wire.operand] = position
-                                        ? open(loc, reg, *position, index).qubit
-                                        : extract(loc, registers[reg], index);
+        auto& storage = registers[reg];
+        if (storage.slots.empty()) {
+          storage.base = wire.base;
+        } else if (storage.base != wire.base) {
+          position.reset();
+        }
+        args.values[wire.operand] =
+            position ? open(loc, storage, *position, index).qubit
+                     : extract(loc, storage, index);
       }
     }
     return args;
   }
 
-  /// Restore dynamically extracted slots in reverse order.
+  /// Restore uncached slots in reverse order.
   void commit(Location loc, const Operands& args, ResultRange results) {
     for (auto [wire, result] :
          llvm::reverse(llvm::zip_equal(args.wires, results))) {
@@ -878,7 +891,11 @@ struct Scope {
       values.push_back(flush(loc, reg));
     }
     for (auto& slot : captures.slots) {
-      auto& entry = open(loc, slot.reg, slot.position, slot.index);
+      auto& reg = registers[slot.reg];
+      if (reg.base) {
+        std::ignore = flush(loc, slot.reg);
+      }
+      auto& entry = open(loc, reg, slot.position, slot.index);
       slot.index = entry.index;
       values.push_back(entry.qubit);
     }

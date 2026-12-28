@@ -37,6 +37,7 @@ from mqt.core.bench import (
     simon,
     syndrome_measurement_and_correction,
     teleportation,
+    toffoli_heavy,
     w_state,
 )
 from mqt.core.mlir import JeffProgram, sample
@@ -63,6 +64,7 @@ ReferenceBenchmark = (
     | simon.Simon
     | syndrome_measurement_and_correction.SyndromeMeasurementAndCorrection
     | teleportation.Teleportation
+    | toffoli_heavy.ToffoliHeavy
     | w_state.WState
 )
 
@@ -120,6 +122,7 @@ ReferenceBenchmark = (
             id="syndrome-measurement-and-correction",
         ),
         pytest.param(teleportation.Teleportation(), id="teleportation"),
+        pytest.param(toffoli_heavy.ToffoliHeavy(), id="toffoli-heavy"),
         pytest.param(w_state.WState(w_state.Options(qubits=3)), id="w-state"),
     ],
 )

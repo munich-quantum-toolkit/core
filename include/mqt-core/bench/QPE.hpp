@@ -77,7 +77,7 @@ public:
 
   /// Return the ideal probability of a big-endian logical outcome.
   ///
-  /// Requires a binary outcome of output().width bits.
+  /// Requires a binary outcome of `output().width` bits.
   [[nodiscard]] double probability(std::string_view outcome) const;
 
 private:

@@ -15,7 +15,6 @@
 #include "mqt/bench/Generate.h"
 
 #include "TestUtils.h"
-#include "support/TestSupport.hpp"
 
 #include "gtest/gtest.h"
 
@@ -37,7 +36,6 @@
 #include <limits>
 #include <numbers>
 #include <utility>
-#include <variant>
 #include <vector>
 
 namespace mqt::bench {
@@ -99,14 +97,9 @@ TEST(GenerateProgramTest, BoundsQPEPayloadAtMaximumPrecision) {
     auto program = generate(benchmark);
     ASSERT_TRUE(mlir::succeeded(program));
     EXPECT_LT(program->str().size(), 4096U);
-    auto compiled = runDefaultPipeline(CompilerInput{std::move(*program)},
-                                       ProgramFormat::Jeff);
-    MQT_ASSERT_SUCCESS(compiled);
-    const auto bytes = std::get<JeffProgram>(*compiled).toBytes();
+    const auto bytes = test::compileJeffBytes(std::move(*program));
     EXPECT_LT(bytes.size(), 16'384U);
-    auto restored = JeffProgram::fromBytes(bytes);
-    MQT_ASSERT_SUCCESS(restored);
-    EXPECT_EQ(restored->toBytes(), bytes);
+    test::expectJeffRoundTrip(bytes);
   }
 }
 

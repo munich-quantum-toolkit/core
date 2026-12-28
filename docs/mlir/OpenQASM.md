@@ -252,7 +252,8 @@ Binding substitutes values in QC or QCO; a target that requires fixed gate
 angles still needs compilation after binding for each value. Exporting an
 unbound QC program writes `input float[64]` declarations and preserves their
 names. OpenQASM carries names, but not Qiskit parameter identities or vector
-grouping. QIR Base and Adaptive lowering require inputs to be bound first.
+grouping. Bind inputs before compiling for either the QIR Base Profile or the
+Adaptive Profile.
 
 Single-qubit fusion preserves named inputs for export. It combines rotations
 when it can express the new angles without runtime branches or unsupported
@@ -591,12 +592,12 @@ assignments.
 
 #### Arrays and classical storage
 
-DD simulation and Adaptive QIR support array storage. Adaptive QIR uses native
-stack storage. The frontend element limit bounds global owned-array payload to
-800,000 bytes per invocation. Copy scratch needs additional storage, including
-snapshots in nested or inlined helper calls; that limit does not bound total
-stack use. Targets must support arrays and their element types; dynamic indices
-also require loop support. See the
+DD simulation supports array storage. For the QIR Adaptive Profile, the compiler
+stores arrays on the stack. The frontend element limit bounds the data in global
+owned arrays to 800,000 bytes per invocation. Copies, including snapshots in
+nested or inlined helper calls, need additional stack space. Targets must
+support arrays and their element types. Dynamic indices also require loop
+support. See the
 [QIR conversion requirements](Conversions.md#qir-conversions).
 
 OpenQASM export supports fixed-size stack arrays, strided and overlapping
@@ -630,12 +631,12 @@ Keep the owning `MLIRContext` alive while reading them.
 
 Binary sampling with `sample` rejects array outputs. See
 [QIR output recording](../qir/index.md#runtime-and-qis-compatibility) for the
-array types supported by Adaptive QIR.
+array types supported by the Adaptive Profile.
 
-Qiskit and Base QIR export require array storage to be eliminated. Compiler
-cleanup promotes eligible arrays to scalar values and folds constants. With
-LLVM/MLIR 23.1, promotion requires at most 16 elements, constant indices, and
-supported uses. Call `program.cleanup()` before `to_qiskit()`; Qiskit export
+The compiler must eliminate array storage for Qiskit export and for the QIR Base
+Profile. Cleanup promotes eligible arrays to scalar values and folds constants.
+With LLVM/MLIR 23.1, promotion requires at most 16 elements, constant indices,
+and supported uses. Call `program.cleanup()` before `to_qiskit()`. Qiskit export
 itself only folds scalar expressions.
 
 Cleanup also promotes local CBit registers of at most 256 bits to Boolean SSA
@@ -684,7 +685,7 @@ arguments. Otherwise it inlines the call. If `no_inline` prevents this, export
 reports an error.
 
 QIR inlines helpers and lowers array references to memory operations. Borrows
-that survive static reduction require the Adaptive profile. jeff retains scalar
+that survive static reduction require the Adaptive Profile. jeff retains scalar
 helpers and inlines helpers that borrow arrays so writes reach the caller. Such
 helpers must meet jeff's static-storage and guard requirements. If a borrow
 cannot be inlined, jeff reports an error.
@@ -759,10 +760,14 @@ cannot guarantee initialization. Import represents the example as one
 `scf.while` operation. It accepts constant-true loops but does not prove that
 they terminate.
 
-Allocate qubits, arrays, and output registers in the entry block. Local bit
-registers may be allocated inside loops and conditionals. Unsupported scalar
-types, operations, captures, or runtime gate parameters produce a
-target-specific diagnostic without writing partial output.
+Allocate classical arrays and output registers in the entry block. Loops and
+conditionals can allocate local bit registers. When exporting OpenQASM 3 without
+a target, the entry point can also allocate and release scalar qubits and
+fixed-size qubit registers in these blocks. The exporter declares each
+allocation globally and resets it at the allocation site inside loops.
+
+Unsupported scalar types, operations, captures, or runtime gate parameters
+produce a target-specific diagnostic without writing partial output.
 
 #### Gate names and source names
 

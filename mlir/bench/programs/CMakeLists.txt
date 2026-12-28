@@ -41,6 +41,7 @@ add_library(
     Simon.cpp
     SyndromeMeasurementAndCorrection.cpp
     Teleportation.cpp
+    ToffoliHeavy.cpp
     VQEAnsatz.cpp
     WState.cpp)
 target_link_libraries(

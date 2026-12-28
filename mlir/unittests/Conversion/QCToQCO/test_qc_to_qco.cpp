@@ -677,27 +677,34 @@ TEST_F(QCToQCORegressionTest, ClosesOpenSlotsBeforePotentialAliases) {
   constexpr llvm::StringLiteral source = R"mlir(
 module {
   func.func @main(%i: index) attributes {mqt.entry_point} {
-    %reg = memref.alloc() : memref<2x!qc.qubit>
+    %reg = memref.alloc() : memref<3x!qc.qubit>
     %c0 = arith.constant 0 : index
-    %q0 = memref.load %reg[%c0] : memref<2x!qc.qubit>
+    %q0 = memref.load %reg[%c0] : memref<3x!qc.qubit>
     qc.h %q0 : !qc.qubit
-    %q1 = memref.load %reg[%c0] : memref<2x!qc.qubit>
+    %q1 = memref.load %reg[%c0] : memref<3x!qc.qubit>
     qc.x %q1 : !qc.qubit
-    %q2 = memref.load %reg[%i] : memref<2x!qc.qubit>
+    %q2 = memref.load %reg[%i] : memref<3x!qc.qubit>
     qc.y %q2 : !qc.qubit
+    %c1 = arith.constant 1 : index
+    %j = arith.addi %c1, %i : index
+    %k = arith.subi %i, %c1 : index
+    %right = memref.load %reg[%j] : memref<3x!qc.qubit>
+    %left = memref.load %reg[%k] : memref<3x!qc.qubit>
+    qc.x %right : !qc.qubit
+    qc.z %left : !qc.qubit
     qc.h %q2 : !qc.qubit
-    %q3 = memref.load %reg[%c0] : memref<2x!qc.qubit>
+    %q3 = memref.load %reg[%c0] : memref<3x!qc.qubit>
     %unused = qc.measure %q3 : !qc.qubit -> i1
-    %q4 = memref.load %reg[%i] : memref<2x!qc.qubit>
+    %q4 = memref.load %reg[%i] : memref<3x!qc.qubit>
     qc.reset %q4 : !qc.qubit
-    %q5 = memref.load %reg[%c0] : memref<2x!qc.qubit>
+    %q5 = memref.load %reg[%c0] : memref<3x!qc.qubit>
     qc.barrier %q5 : !qc.qubit
-    %q6 = memref.load %reg[%i] : memref<2x!qc.qubit>
+    %q6 = memref.load %reg[%i] : memref<3x!qc.qubit>
     qc.inv (%arg0 = %q6) {
       qc.z %arg0 : !qc.qubit
       qc.yield
     } : !qc.qubit
-    memref.dealloc %reg : memref<2x!qc.qubit>
+    memref.dealloc %reg : memref<3x!qc.qubit>
     return
   }
 }
@@ -708,8 +715,9 @@ module {
   ASSERT_TRUE(succeeded(runQCToQCOConversion(*moduleOp)));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
-  // Reuse both %c0 and %i until the index changes and may alias the open slot.
-  EXPECT_EQ(expectRegisterSlotsReturnToTensor(*moduleOp), 6U);
+  ASSERT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
+  // %i and its neighbors stay open together, but %c0 may alias a slot.
+  EXPECT_EQ(expectRegisterSlotsReturnToTensor(*moduleOp), 8U);
   expectNoQCOperations(*moduleOp);
 
   std::size_t allocations = 0;
