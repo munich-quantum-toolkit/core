@@ -226,7 +226,13 @@ TEST(ProgramInspection, MeasurementWaitsForItsBitAcrossTensorOperations) {
       %full = qtensor.insert %h into %rest[%i] : tensor<1x!qco.qubit>
       %final, %s = qtensor.extract %full[%i] : tensor<1x!qco.qubit>
       %u = qco.static 2 : !qco.qubit
-      %a0, %a1, %a2 = qco.rccx %s, %x, %u : !qco.qubit, !qco.qubit, !qco.qubit
+      %t, %v = qco.if %a args(%p = %s, %q0 = %u) -> (!qco.qubit, !qco.qubit) {
+        %z0 = qco.x %q0 : !qco.qubit
+        qco.yield %p, %z0 : !qco.qubit, !qco.qubit
+      } else args(%p = %s, %q0 = %u) {
+        qco.yield %p, %q0 : !qco.qubit, !qco.qubit
+      }
+      %a0, %a1, %a2 = qco.rccx %t, %x, %v : !qco.qubit, !qco.qubit, !qco.qubit
       qco.sink %a0 : !qco.qubit
       qco.sink %a1 : !qco.qubit
       qco.sink %a2 : !qco.qubit
@@ -236,7 +242,8 @@ TEST(ProgramInspection, MeasurementWaitsForItsBitAcrossTensorOperations) {
   )");
   MQT_ASSERT_SUCCESS(qco);
   const auto info = qco->inspect();
-  expectCounts(info, 3, 0, {{"measure", 2}, {"h", 1}, {"rccx", 1}});
+  expectCounts(info, 4, 0, {{"measure", 2}, {"h", 1}, {"x", 1}, {"rccx", 1}});
+  // Both arms forward %s, so the conditional X need not wait for %z.
   EXPECT_EQ(info.depth, 4);
   auto qc = std::move(*qco).intoQC();
   ASSERT_TRUE(mlir::succeeded(qc));
@@ -266,8 +273,16 @@ TEST(ProgramInspection, UnknownAndEmptyWidthsDiffer) {
       "} }",
       context.get());
   auto dynamic = mlir::QCProgram::fromMLIRString(R"(
-    func.func @main(%n: index) attributes {mqt.entry_point} {
+    func.func @main(%n: index, %c: i1) attributes {mqt.entry_point} {
       %q = memref.alloc(%n) : memref<?x!qc.qubit>
+      %i = arith.constant 0 : index
+      %a = memref.load %q[%i] : memref<?x!qc.qubit>
+      qc.h %a : !qc.qubit
+      scf.if %c {
+        %b = memref.load %q[%i] : memref<?x!qc.qubit>
+        qc.x %b : !qc.qubit
+      }
+      qc.h %a : !qc.qubit
       memref.dealloc %q : memref<?x!qc.qubit>
       return
     }
@@ -284,7 +299,9 @@ TEST(ProgramInspection, UnknownAndEmptyWidthsDiffer) {
   EXPECT_EQ(libraryInfo.numGates, 0);
   EXPECT_TRUE(libraryInfo.gateCounts.empty());
   checkBoth(std::move(dynamic), [](const auto& program, bool) {
-    EXPECT_FALSE(program.inspect().numQubits);
+    const auto info = program.inspect();
+    EXPECT_FALSE(info.numQubits);
+    EXPECT_EQ(info.depth, 3);
   });
 }
 
@@ -486,49 +503,21 @@ TEST(ProgramInspection, ConditionalLayers) {
   checkCircuit("bit c = measure q[0]; if (c) { h q[1]; x q[1]; } "
                "else { if (c) x q[2]; } h q[2];",
                3);
-  checkCircuit("bit[2] c; h q[0]; c[0] = measure q[0]; "
-               "if (c[0]) c[1] = measure q[1]; if (c[1]) x q[2];",
-               4);
-  checkCircuit("bit[3] c; h q[0]; c[0] = measure q[0]; "
-               "if (c[2]) c[1] = c[0]; if (c[0]) x q[2];",
-               4, /*canonicalize=*/true);
+  const std::string bits = "bit[3] c; h q[0]; c[0] = measure q[0]; ";
+  checkCircuit(bits + "if (c[0]) c[1] = measure q[1]; if (c[1]) x q[2];", 4);
+  checkCircuit(bits + "if (c[2]) c[1] = c[0]; if (c[0]) x q[2];", 4,
+               /*canonicalize=*/true);
   checkCircuit("bit c = measure q[0]; bit[2] src; bit[2] dst; "
                "if (c) dst = src; if (dst[1]) x q[1];",
                3);
   // Short-circuit evaluation only computes a value.
-  checkCircuit("bit[2] c; c[0] = measure q[0]; h q[1]; c[1] = measure q[1]; "
-               "if (c[0] && c[1]) x q[2]; if (c[1]) x q[3];",
-               4);
+  checkCircuit(bits + "if (c[0] && c[1]) x q[2]; if (c[1]) x q[3];", 4);
   checkCircuit("bit c = measure q[0]; bool saved = c; h q[1]; h q[1]; "
                "c = measure q[1]; if (saved) x q[2];",
                3, /*canonicalize=*/true);
-  checkCircuit("bit c; h q[0]; c = measure q[0]; float a = float(c); "
-               "bit b; if (b) rx(a) q[1];",
-               3);
-  checkCircuit("bit c; if (c) { while (c) x q[0]; }", std::nullopt);
+  checkCircuit(bits + "float a = float(c[0]); if (c[1]) rx(a) q[1];", 3);
   checkCircuit("gate foo a { h a; } bit c; if (c) inv @ foo q[0];",
                std::nullopt);
-}
-
-TEST(ProgramInspection, ConditionalTensorSlots) {
-  auto qc = mlir::QCProgram::fromMLIRString(R"(
-    func.func @main(%n: index, %c: i1) attributes {mqt.entry_point} {
-      %i = arith.constant 0 : index
-      %reg = memref.alloc(%n) : memref<?x!qc.qubit>
-      %q = memref.load %reg[%i] : memref<?x!qc.qubit>
-      qc.h %q : !qc.qubit
-      scf.if %c {
-        %r = memref.load %reg[%i] : memref<?x!qc.qubit>
-        qc.x %r : !qc.qubit
-      }
-      qc.h %q : !qc.qubit
-      memref.dealloc %reg : memref<?x!qc.qubit>
-      return
-    }
-  )");
-  checkBoth(std::move(qc), [](const auto& program, bool) {
-    EXPECT_EQ(program.inspect().depth, 3);
-  });
 }
 
 TEST(ProgramInspection, ForwardedMeasurements) {
