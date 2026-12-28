@@ -599,6 +599,38 @@ TEST_F(CompilerPipelineTest, ReusesHelperScratchAcrossIterations) {
   EXPECT_EQ(counts->begin()->first, "1");
 }
 
+TEST_F(CompilerPipelineTest, UntargetedVerificationRespectsItsQubitLimit) {
+  const auto width = qco::VerificationLimits{}.maxQubits + 1;
+  auto qc = llvm::cantFail(QCProgram::fromOpenQASMString(
+      "OPENQASM 3; include \"stdgates.inc\"; qubit[" + std::to_string(width) +
+      "] q; x q[0];"));
+  qc.setQubitsInitiallyZero(false);
+  auto result = runDefaultPipeline(std::move(qc), ProgramFormat::QCOOptimized,
+                                   std::nullopt, {.verify = true});
+  ASSERT_FALSE(result);
+  const auto error = llvm::toString(result.takeError());
+  EXPECT_TRUE(StringRef(error).contains(
+      "compilation verification failed: inconclusive"))
+      << error;
+}
+
+TEST_F(CompilerPipelineTest, KeepsIdleInputsOutsideTheInteractionGraph) {
+  // Only sites 0 and 1 support CZ. Site 2 must still hold the idle input.
+  using Capability = CompilerTarget::OperationCapability;
+  const auto target = llvm::cantFail(CompilerTarget::create(
+      3, CompilerTarget::Connectivity::fromCouplings({{0, 1}, {1, 2}}),
+      CompilerTarget::NativeOperations::fromOperations({
+          llvm::cantFail(Capability::create("u", 1, 3)),
+          llvm::cantFail(Capability::create(
+              "cz", 2, 0,
+              {llvm::cantFail(CompilerTarget::SiteTuple::create({0, 1}))})),
+      })));
+  checkNativeCircuit(
+      R"(OPENQASM 3; include "stdgates.inc"; qubit[3] q; cz q[0], q[1];)",
+      TargetEnvironment(target, makePayloadSpecification()),
+      {.qubitsInitiallyZero = false}, 1, 1);
+}
+
 TEST_F(CompilerPipelineTest, RestoresCleanAncillasOnSpareSites) {
   using Capability = CompilerTarget::OperationCapability;
   const auto environment = [](size_t count) {

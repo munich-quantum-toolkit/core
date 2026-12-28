@@ -24,7 +24,6 @@
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
-#include "mqt/Dialect/QCO/Utils/Verification.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 #include "mqt/Dialect/QTensor/Transforms/Passes.h"
 #include "mqt/Support/Passes.h"
@@ -576,8 +575,7 @@ runDefaultPipelineImpl(CompilerInput program, ProgramFormat output,
     // an idle wire between active wires, so label the slots before cleanup.
     if (recordLayout && !moduleOp->hasAttr(mqt::kLayoutAttr) &&
         !moduleOp->hasAttr(mqt::kSourceQubitCountAttr)) {
-      if (failed(recordSourceQubitLayout(
-              moduleOp, qco::VerificationOptions{}.limits.maxQubits))) {
+      if (failed(recordSourceQubitLayout(moduleOp))) {
         return failure();
       }
       tagged = moduleOp->hasAttr(mqt::kSourceQubitCountAttr);

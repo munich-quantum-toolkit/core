@@ -26,6 +26,7 @@
 #include "mqt/Dialect/QCO/Transforms/Mapping/Mapping.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
+#include "mqt/Dialect/QCO/Utils/VerificationTypes.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 #include "mqt/Dialect/QTensor/Transforms/Passes.h"
 #include "mqt/Support/Passes.h"
@@ -341,8 +342,8 @@ attachRoutingTarget(ModuleOp moduleOp,
 
 /// Retain source order before cleanup removes idle inputs or shrinks tensors.
 static LogicalResult
-prepareLayout(ModuleOp moduleOp, size_t maxQubits, func::FuncOp entry,
-              ArrayRef<Operation*> roots,
+prepareLayout(ModuleOp moduleOp, std::optional<size_t> siteCount,
+              func::FuncOp entry, ArrayRef<Operation*> roots,
               std::optional<size_t> firstAncilla = std::nullopt) {
   const auto skip = [&] {
     moduleOp->removeAttr(mqt::kSourceQubitCountAttr);
@@ -352,6 +353,9 @@ prepareLayout(ModuleOp moduleOp, size_t maxQubits, func::FuncOp entry,
       llvm::any_of(entry.getArgumentTypes(), qco::isLinearQubitType)) {
     return skip();
   }
+  // Untargeted verification can skip labels above its own resource limit.
+  const auto maxQubits =
+      siteCount.value_or(qco::VerificationLimits{}.maxQubits);
   SmallVector<size_t> sizes;
   size_t count = 0;
   for (auto* op : roots) {
@@ -369,7 +373,7 @@ prepareLayout(ModuleOp moduleOp, size_t maxQubits, func::FuncOp entry,
     }
     if (std::cmp_greater(*size, maxQubits - count)) {
       // Without a layout, placement counts only the extracted tensor slots.
-      if (mqt::hasArbitraryQubitInputs(moduleOp)) {
+      if (siteCount && mqt::hasArbitraryQubitInputs(moduleOp)) {
         return op->emitError()
                << "requires more program qubits than the target site count of "
                << maxQubits;
@@ -406,7 +410,7 @@ prepareLayout(ModuleOp moduleOp, size_t maxQubits, func::FuncOp entry,
   return success();
 }
 
-LogicalResult recordSourceQubitLayout(ModuleOp moduleOp, size_t maxQubits) {
+LogicalResult recordSourceQubitLayout(ModuleOp moduleOp) {
   SmallVector<Operation*> roots;
   moduleOp.walk([&](Operation* op) {
     if (isa<qco::AllocOp, qtensor::AllocOp>(op) ||
@@ -414,7 +418,7 @@ LogicalResult recordSourceQubitLayout(ModuleOp moduleOp, size_t maxQubits) {
       roots.push_back(op);
     }
   });
-  return prepareLayout(moduleOp, maxQubits, mqt::getEntryPoint(moduleOp),
+  return prepareLayout(moduleOp, std::nullopt, mqt::getEntryPoint(moduleOp),
                        roots);
 }
 
