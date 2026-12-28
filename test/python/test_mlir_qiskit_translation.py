@@ -6104,7 +6104,8 @@ def test_decompose_with_arbitrary_qubit_inputs() -> None:
     assert all(inst.operation.num_qubits <= 2 for inst in decomposed.data)
     np.testing.assert_allclose(Operator(decomposed).data, Operator(circuit).data, atol=1e-12, rtol=0)
 
-    reimported = QCProgram.from_qiskit(decomposed, qubits_initially_zero=False)
+    reimported = QCProgram.from_qiskit(decomposed)
+    assert not reimported.qubits_initially_zero
     optimized = compile_program(reimported, output=OutputFormat.QISKIT)
     assert Operator(optimized).equiv(Operator(circuit))
 
@@ -6113,7 +6114,30 @@ def test_decompose_with_arbitrary_qubit_inputs() -> None:
     target.add_instruction(library.CZGate(), dict.fromkeys((i, i + 1) for i in range(4)))
     options = CompilationOptions(qubits_initially_zero=False, verify=True)
     compiled = compile_program(circuit, target=target, output=OutputFormat.QISKIT, options=options)
+    assert not QCProgram.from_qiskit(compiled).qubits_initially_zero
     assert Operator.from_circuit(compiled).equiv(Operator(circuit))
+
+
+def test_arbitrary_input_metadata() -> None:
+    """Keep arbitrary inputs through QPY and recompilation without changing caller metadata."""
+    key = "mqt.arbitrary_qubit_inputs"
+    circuit = QuantumCircuit(2, metadata={"labels": ["source"]})
+    circuit.h(0)
+    options = CompilationOptions(qubits_initially_zero=False)
+    payload = compile_program(circuit, output=OutputFormat.QPY, options=options)
+    (restored,) = qpy.load(BytesIO(payload))
+    assert circuit.metadata == {"labels": ["source"]}
+    assert restored.metadata == {"labels": ["source"], key: True}
+    optimized = compile_program(restored, output=OutputFormat.QISKIT)
+    assert optimized.num_qubits == 2
+    assert optimized.metadata == restored.metadata
+
+    override = QCProgram.from_qiskit(restored, qubits_initially_zero=True)
+    assert override.qubits_initially_zero
+    assert key not in override.to_qiskit().metadata
+    assert restored.metadata[key] is True
+    restored.metadata[key] = "false"
+    assert QCProgram.from_qiskit(restored).qubits_initially_zero
 
 
 def test_preserve_unitary_before_readout() -> None:

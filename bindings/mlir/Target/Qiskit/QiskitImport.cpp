@@ -2427,6 +2427,7 @@ mlir::QCProgram importCircuit(const nb::handle circuit, const bool native,
     gateState.declareParameter(parameter, /*loop=*/false);
   }
 
+  const auto metadata = nb::cast<nb::dict>(circuit.attr("metadata"));
   if (resultHeader != nullptr) {
     // Qiskit can split a shot only at consecutive register boundaries.
     nb::list sizes;
@@ -2443,7 +2444,7 @@ mlir::QCProgram importCircuit(const nb::handle circuit, const bool native,
     header["memory_slots"] = view->numClbits();
     header["name"] = circuit.attr("name");
     header["metadata"] =
-        nb::module_::import_("copy").attr("deepcopy")(circuit.attr("metadata"));
+        nb::module_::import_("copy").attr("deepcopy")(metadata);
     *resultHeader = std::move(header);
   }
 
@@ -2575,6 +2576,10 @@ mlir::QCProgram importCircuit(const nb::handle circuit, const bool native,
                    0U, variables);
 
   auto moduleOp = builder.finalize(classicalStorage);
+  if (metadata.get(mlir::mqt::ARBITRARY_QUBIT_INPUTS_ATTR.data(), nb::none())
+          .is(nb::bool_(true))) {
+    mlir::mqt::markArbitraryQubitInputs(*moduleOp);
+  }
   if (layout) {
     (*moduleOp)->setAttr(mlir::mqt::kLayoutAttr, layout->toAttr(context.get()));
   }

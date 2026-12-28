@@ -3135,7 +3135,12 @@ exportCircuitImpl(mlir::QCProgram program, const mlir::CompilerTarget* target,
     }
     writer->setLayout(*layout);
   }
-  return writer->finish();
+  auto result = writer->finish();
+  if (!program.qubitsInitiallyZero()) {
+    result.attr("metadata")[mlir::mqt::ARBITRARY_QUBIT_INPUTS_ATTR.data()] =
+        true;
+  }
+  return result;
 }
 
 [[nodiscard]] static nb::object exportAttachedCircuit(mlir::QCProgram program,

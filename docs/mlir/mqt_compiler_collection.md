@@ -586,10 +586,12 @@ assert block.inspect().num_qubits == 5
 ```
 
 Copies, conversions between QC and QCO, and MLIR files retain the setting.
-Changing it later cannot undo earlier optimizations. When compiling an external
-circuit directly, pass `options=CompilationOptions(qubits_initially_zero=False)`
-to `compile_program`. The resulting QC or QCO program retains the setting.
-Default options respect the program's input assumption.
+[Qiskit and QPY](qiskit.md#compiler-targets) carry it in circuit metadata. Set
+it again when importing OpenQASM. Changing it later cannot undo earlier
+optimizations. When compiling an external circuit directly, pass
+`options=CompilationOptions(qubits_initially_zero=False)` to `compile_program`.
+The resulting QC or QCO program retains the setting. Default options respect the
+program's input assumption.
 
 In C++, call `program.setQubitsInitiallyZero(false)` or set
 `CompilationOptions::qubitsInitiallyZero` to `false`. On the command line, pass

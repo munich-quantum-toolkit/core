@@ -1033,7 +1033,7 @@ class QCProgram(Program):
 
     @staticmethod
     def from_qiskit(
-        circuit: qiskit.circuit.QuantumCircuit, *, native: bool = False, qubits_initially_zero: bool = True
+        circuit: qiskit.circuit.QuantumCircuit, *, native: bool = False, qubits_initially_zero: bool | None = None
     ) -> QCProgram:
         """Translate a Qiskit {py:class}`~qiskit.circuit.QuantumCircuit` to QC MLIR.
 
@@ -1043,8 +1043,10 @@ class QCProgram(Program):
             native: Whether the circuit is already compiled for a device. Fixes circuit
                 indices to device qubits and preserves gate names and operands without
                 importing definitions. The caller validates device support and placements.
-            qubits_initially_zero: Set to False for a subcircuit that receives arbitrary
-                input states. The setting persists across QC and QCO passes.
+            qubits_initially_zero: Set to False for arbitrary inputs or True to assume
+                zero initialization. By default, respect a Boolean True in circuit
+                metadata under ``mqt.arbitrary_qubit_inputs`` and otherwise assume zero
+                initialization. An explicit argument overrides the metadata.
         """
 
     @staticmethod
@@ -1113,7 +1115,8 @@ class QCProgram(Program):
 
         The source is consumed, including when export fails. Set ``copy=True`` to preserve it.
         The exporter restores attached layout metadata when it is compatible with the
-        selected target.
+        selected target. For arbitrary inputs, it sets ``mqt.arbitrary_qubit_inputs``
+        to True in the circuit metadata.
 
         Args:
             target: Select gate names and use static site IDs as physical qubit
@@ -1288,7 +1291,8 @@ class QCOProgram(Program):
 
         The source is consumed, including when conversion or export fails. Set ``copy=True`` to preserve it.
         The exporter restores attached layout metadata when it is compatible with the
-        selected target.
+        selected target. For arbitrary inputs, it sets ``mqt.arbitrary_qubit_inputs``
+        to True in the circuit metadata.
 
         Args:
             target: Select gate names and use static site IDs as physical qubit

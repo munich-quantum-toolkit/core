@@ -778,8 +778,10 @@ payloadForOutput(OutputFormat output) {
                       : bindings::qiskit::exportCircuit(std::move(qc));
     if (input.format == OutputFormat::Qiskit) {
       result.attr("name") = program.attr("name");
-      result.attr("metadata") = nb::module_::import_("copy").attr("deepcopy")(
-          program.attr("metadata"));
+      auto metadata = nb::cast<nb::dict>(nb::module_::import_("copy").attr(
+          "deepcopy")(program.attr("metadata")));
+      metadata.update(result.attr("metadata"));
+      result.attr("metadata") = std::move(metadata);
     }
     const bool qpy = selected == OutputFormat::QPY;
     auto artifact = qpy ? writeQPY(result) : std::move(result);
@@ -2233,18 +2235,18 @@ Set ``qubits_initially_zero=False`` for arbitrary inputs.)pb")
       .def_static(
           "from_qiskit",
           [](const nb::handle circuit, const bool native,
-             const bool initiallyZero) {
+             const std::optional<bool> initiallyZero) {
             auto program = bindings::qiskit::importCircuit(circuit, native);
-            if (!initiallyZero) {
-              program.setQubitsInitiallyZero(false);
+            if (initiallyZero.has_value()) {
+              program.setQubitsInitiallyZero(*initiallyZero);
             }
             return program;
           },
           "circuit"_a, nb::kw_only(), "native"_a = false,
-          "qubits_initially_zero"_a = true,
+          "qubits_initially_zero"_a = nb::none(),
           nb::sig("def from_qiskit(circuit: qiskit.circuit.QuantumCircuit, *, "
-                  "native: bool = False, qubits_initially_zero: bool = True) "
-                  "-> QCProgram"),
+                  "native: bool = False, qubits_initially_zero: bool | None = "
+                  "None) -> QCProgram"),
           R"pb(Translate a Qiskit {py:class}`~qiskit.circuit.QuantumCircuit` to QC MLIR.
 
 Args:
@@ -2253,8 +2255,10 @@ Args:
     native: Whether the circuit is already compiled for a device. Fixes circuit
         indices to device qubits and preserves gate names and operands without
         importing definitions. The caller validates device support and placements.
-    qubits_initially_zero: Set to False for a subcircuit that receives arbitrary
-        input states. The setting persists across QC and QCO passes.)pb")
+    qubits_initially_zero: Set to False for arbitrary inputs or True to assume
+        zero initialization. By default, respect a Boolean True in circuit
+        metadata under ``mqt.arbitrary_qubit_inputs`` and otherwise assume zero
+        initialization. An explicit argument overrides the metadata.)pb")
       .def_static(
           "from_pennylane", &bindings::pennylane::importCircuit, "tape"_a,
           nb::kw_only(), "wires"_a = nb::none(),
@@ -2333,7 +2337,8 @@ Args:
 
 The source is consumed, including when export fails. Set ``copy=True`` to preserve it.
 The exporter restores attached layout metadata when it is compatible with the
-selected target.
+selected target. For arbitrary inputs, it sets ``mqt.arbitrary_qubit_inputs``
+to True in the circuit metadata.
 
 Args:
     target: Select gate names and use static site IDs as physical qubit
@@ -2480,7 +2485,8 @@ Failures raise RuntimeError with the emitted MLIR diagnostics.)pb")
 
 The source is consumed, including when conversion or export fails. Set ``copy=True`` to preserve it.
 The exporter restores attached layout metadata when it is compatible with the
-selected target.
+selected target. For arbitrary inputs, it sets ``mqt.arbitrary_qubit_inputs``
+to True in the circuit metadata.
 
 Args:
     target: Select gate names and use static site IDs as physical qubit
