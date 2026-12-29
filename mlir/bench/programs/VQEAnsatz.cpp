@@ -14,12 +14,14 @@
 
 #include "AngleInput.h"
 #include "Programs.h"
+#include "VQEUtils.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Support/LLVM.h"
 
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 
 #include <cstdint>
@@ -70,19 +72,13 @@ static void entangle(qc::QCProgramBuilder& builder, Value qubits, int64_t size,
   }
 }
 
-SmallVector<Value> vqeAnsatz(qc::QCProgramBuilder& builder,
-                             const VQEAnsatz& benchmark) {
+void detail::prepareVQEAnsatz(qc::QCProgramBuilder& builder, Value qubits,
+                              const VQEAnsatz& benchmark,
+                              const function_ref<Value(Value)>& readAngle) {
   const auto& options = benchmark.options();
   const auto size = static_cast<int64_t>(options.qubits);
   const auto stride = size * static_cast<int64_t>(options.rotationsPerQubit());
   const auto count = static_cast<int64_t>(benchmark.numParameters());
-  auto thetas = detail::addAngleInput(builder, "thetas", count);
-  if (!thetas) {
-    return {};
-  }
-  auto qubits = builder.allocQubitRegisterStorage(size, "qubits");
-  auto result =
-      builder.allocClassicalBitRegister(size, benchmark.output().name);
   auto zero = builder.indexConstant(0);
   auto width = builder.indexConstant(size);
   builder.scfFor(zero, count, stride, [&](Value offset) {
@@ -100,7 +96,7 @@ SmallVector<Value> vqeAnsatz(qc::QCProgramBuilder& builder,
           index = arith::AddIOp::create(builder, first,
                                         builder.indexConstant(block * size));
         }
-        return tensor::ExtractOp::create(builder, thetas, index);
+        return readAngle(index);
       };
       switch (options.rotation) {
       case VQERotation::RY:
@@ -120,6 +116,23 @@ SmallVector<Value> vqeAnsatz(qc::QCProgramBuilder& builder,
         break;
       }
     });
+  });
+}
+
+SmallVector<Value> vqeAnsatz(qc::QCProgramBuilder& builder,
+                             const VQEAnsatz& benchmark) {
+  const auto& options = benchmark.options();
+  const auto size = static_cast<int64_t>(options.qubits);
+  const auto count = static_cast<int64_t>(benchmark.numParameters());
+  auto thetas = detail::addAngleInput(builder, "thetas", count);
+  if (!thetas) {
+    return {};
+  }
+  auto qubits = builder.allocQubitRegisterStorage(size, "qubits");
+  auto result =
+      builder.allocClassicalBitRegister(size, benchmark.output().name);
+  detail::prepareVQEAnsatz(builder, qubits, benchmark, [&](Value index) {
+    return tensor::ExtractOp::create(builder, thetas, index);
   });
   builder.measureQubitRegister(qubits, result, size);
   return {result};

@@ -43,11 +43,12 @@ add_library(
     SyndromeMeasurementAndCorrection.cpp
     Teleportation.cpp
     ToffoliHeavy.cpp
+    VQE.cpp
     VQEAnsatz.cpp
     WState.cpp
     XAS.cpp)
 target_link_libraries(
   MQTBenchmarkPrograms
   PUBLIC MQT::CoreBench MLIRQCProgramBuilder MLIRArithDialect MLIRMathDialect MLIRTensorDialect
-  PRIVATE MQTCompilerTarget)
+  PRIVATE MQTCompilerTarget MLIRBufferizationDialect MLIRMemRefDialect)
 mqt_mlir_target_use_project_options(MQTBenchmarkPrograms)

@@ -13,6 +13,7 @@
 #include "bench/Evaluation.hpp"
 #include "bench/JSON.hpp"
 #include "bench/Shor.hpp"
+#include "bench/VQE.hpp"
 #include "mqt/Compiler/ProgramFormat.h"
 #include "mqt/Compiler/Programs.h"
 #include "mqt/Compiler/Target.h"
@@ -66,6 +67,13 @@ inline void expectReference(const Shor& benchmark, const Counts& counts) {
         std::min(0.25, static_cast<double>(count) / static_cast<double>(shots));
   }
   EXPECT_LT(distance, 0.4);
+}
+
+inline void expectReference(const VQE& benchmark, const Counts& counts) {
+  // For one qubit, the rotations add. Enumerating two X shots per shift
+  // gives this mean after three sweeps at depth two.
+  const auto result = llvm::cantFail(benchmark.evaluate(counts));
+  EXPECT_NEAR(result.meanEnergy, -0.9675407, 0.055);
 }
 
 template <class Benchmark>

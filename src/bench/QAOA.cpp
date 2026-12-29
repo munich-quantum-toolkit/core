@@ -36,13 +36,8 @@ llvm::Expected<QAOA> QAOA::create(QAOAOptions options) {
 
 size_t QAOA::cutSize(const std::string_view outcome) const {
   assert(!validateOutcome(outcome, output_.width));
-  auto cut = size_t{outcome.front() != outcome.back()};
-  for (size_t index = 1; index < outcome.size(); ++index) {
-    if (outcome[index - 1] != outcome[index]) {
-      ++cut;
-    }
-  }
-  return cut;
+  return detail::countTransitions(outcome) +
+         size_t{outcome.front() != outcome.back()};
 }
 
 llvm::Expected<QAOAEvaluation> QAOA::evaluate(const Counts& counts) const {
