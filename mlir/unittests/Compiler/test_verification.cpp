@@ -632,6 +632,20 @@ TEST(CompilerVerification, AccountsForUnitarityOfResolvedPowers) {
 
 constexpr auto READOUT = qco::VerificationRelation::TerminalProbabilities;
 
+TEST(CompilerVerification, ChecksReadoutAfterRepeatedHadamards) {
+  // Each pair acts as identity. Rounding affects only the diagonal of H†H.
+  auto source = fromQASM("qubit q; bit c; c = measure q;");
+  auto pairs = fromQASM("qubit q; bit c; for int i in [0:255] { h q; h q; } "
+                        "c = measure q;");
+  ASSERT_TRUE(succeeded(source));
+  ASSERT_TRUE(succeeded(pairs));
+  auto result = verify(
+      *source, *pairs,
+      {.zeroInputs = {0}, .method = Method::Alternating, .relation = READOUT});
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, Verdict::Equivalent);
+}
+
 TEST(CompilerVerification, CommonPrefixesMustPreserveFixedInputs) {
   // The CX would be invisible if we also cancelled the common H on q[0].
   for (const bool readout : {false, true}) {

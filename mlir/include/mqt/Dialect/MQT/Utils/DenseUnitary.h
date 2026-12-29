@@ -32,10 +32,10 @@ inline constexpr double DENSE_UNITARY_TOLERANCE = 1e-10;
 /// Maximum matrix arity accepted by the deterministic unitarity verifier.
 inline constexpr size_t MAX_DENSE_UNITARY_QUBITS = 8;
 
-/// Check a row-major matrix and return the largest absolute entry of U†U - I.
+/// Check a row-major matrix and return the maximum absolute row sum of U†U − I.
 ///
-/// Fails for invalid dimensions, non-finite inner products or deviations
-/// above DENSE_UNITARY_TOLERANCE.
+/// Fails for invalid dimensions, non-finite inner products or any individual
+/// entry of U†U − I with magnitude above DENSE_UNITARY_TOLERANCE.
 [[nodiscard]] FailureOr<double>
 checkDenseUnitary(llvm::ArrayRef<std::complex<double>> values,
                   size_t dimension);
