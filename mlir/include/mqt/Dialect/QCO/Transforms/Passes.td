@@ -512,7 +512,7 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     The window holds the leading interaction and up to `nlookahead`
     later interactions. The mapper minimizes the change in weighted
     distances across the window. An interaction in layer `i` has weight
-    `lambda^i`, starting at layer zero. Each interaction advances both
+    `0.5^i`, starting at layer zero. Each interaction advances both
     wires to the next layer. Independent pairs can share a layer.
 
     To price one step, move the leading qubit one site inward and the
@@ -530,7 +530,7 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     With uniform native SWAP cost, the first exchange at each end also
     accounts for fusion with the pending two-qubit run. The adjustment
     is the cost of the combined run minus the separate costs, in units
-    of a SWAP. The mapper weights this by `2 * alpha / distance` to give
+    of a SWAP. The mapper weights this by `2 / distance` to give
     less weight to local savings on long routes. Backward traversal
     prepends the SWAP to the suffix in circuit order. This local score
     does not predict the full cost after synthesis.
@@ -626,7 +626,7 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     qubits. Window refinement can omit ready pairs beyond the fixed window.
     Both choose among the first `1 + nlookahead` ready pairs.
     A SWAP can shorten two ready interactions by one hop each, so
-    the mapper charges `2 * alpha` per SWAP. When comparing pairs
+    the mapper charges two hops per SWAP. When comparing pairs
     with native estimates it adds a quarter
     of their earliest estimated meeting time in SWAPs. This estimate
     allows both ends to move in parallel after their pending runs.
@@ -702,11 +702,6 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
   let options =
       [Option<"nlookahead", "nlookahead", "std::size_t", "20",
               "The number of lookahead steps.">,
-       Option<
-           "alpha", "alpha", "float", "1.0F",
-           "Weight of SWAP costs and fusion savings. Must be finite and > 0.">,
-       Option<"lambda", "lambda", "float", "0.5F",
-              "Weight decay per dependency layer. Must lie in [0, 1].">,
        Option<"niterations", "niterations", "std::size_t", "2",
               "The maximum number of forwards and backwards traversals to "
               "improve the initial layout. Must be >= 0.">,
