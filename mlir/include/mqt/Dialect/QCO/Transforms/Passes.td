@@ -598,7 +598,9 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     When no complete embedding is available, the greedy layout places
     frequently interacting qubits near each other. Each branch and each
     loop body without a positive static trip count contributes once to
-    the interaction weights.
+    the interaction weights. To break ties, the mapper favors sites close
+    to enough neighbors to fit the program. It considers more distant
+    sites as the interaction weight grows.
 
     The `ntrials` option sets the number of starting layouts to generate.
     The primary trial starts from an embedding, a greedy layout or the
