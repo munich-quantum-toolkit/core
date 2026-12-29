@@ -41,8 +41,9 @@ jobs:
           ],
           "cd": [
             ".github/workflows/{ci,ci-macos}.yml",
-            "**/CMakeLists.txt",
-            "!{test,mlir/unittests}/**/CMakeLists.txt",
+            "CMakeLists.txt",
+            "{bindings,mlir,mlir/tools,src}/CMakeLists.txt",
+            "{mlir/lib/Runtime,src/qdmi}/**/CMakeLists.txt",
             "cmake/**",
             "pyproject.toml",
             "scripts/check_wheel_runtime.py",
@@ -89,7 +90,7 @@ jobs:
   packaging:
     name: 🐍 Packaging 🍎 (advisory)
     needs: change-detection
-    if: fromJSON(needs.change-detection.outputs.run-cd)
+    if: fromJSON(needs.change-detection.outputs.run-cd) && !github.event.pull_request.draft
     uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-python-packaging-cibuildwheel.yml@13350d1839a72acdcc87c1b12a9239faf5899b5d # v3.1.2
     with:
       runners: '["macos-26"]'
