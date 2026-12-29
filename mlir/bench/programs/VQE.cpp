@@ -52,7 +52,6 @@ SmallVector<Value> vqe(qc::QCProgramBuilder& builder, const VQE& benchmark) {
   auto positive = builder.floatConstant(std::numbers::pi / 2.);
   auto negative = builder.floatConstant(-std::numbers::pi / 2.);
   auto firstStep = builder.floatConstant(std::numbers::pi / 4.);
-  // OpenQASM 3 import cannot prove that a loop initializes every angle.
   auto initial = arith::ConstantOp::create(
       builder, builder.getZeroAttr(
                    RankedTensorType::get({count}, builder.getF64Type())));

@@ -30,8 +30,6 @@ namespace detail {
 /// Prepare the trial state on a register initialized to zero.
 ///
 /// The callback reads angles in radians by layer, rotation, then qubit.
-/// The standalone ansatz reads the input tensor. VQE reads the local angles
-/// updated during training.
 void prepareVQEAnsatz(
     mlir::qc::QCProgramBuilder& builder, mlir::Value qubits,
     const VQEAnsatz& benchmark,
