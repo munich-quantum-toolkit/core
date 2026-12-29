@@ -12,6 +12,7 @@
 
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
 
+#include "CircuitUtils.h"
 #include "Programs.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -46,7 +47,7 @@ SmallVector<Value> xas(qc::QCProgramBuilder& builder, const XAS& benchmark) {
     auto probe = builder.loadQubit(q, index);
     auto offset = arith::AddIOp::create(builder, index, one);
     builder.h(probe);
-    prepareWState(builder, q, offset, sites);
+    detail::prepareWState(builder, q, offset, sites);
     builder.scfFor(0, sites, 1, [&](Value k) {
       auto integer =
           arith::IndexCastOp::create(builder, builder.getI64Type(), k);

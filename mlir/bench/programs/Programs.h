@@ -41,18 +41,6 @@ using namespace mlir;
 // NOLINTEND(bugprone-macro-parentheses)
 #include "bench/BenchmarkFamilies.inc"
 
-/// Apply controlled X to targets in [begin, end).
-void applyFanOut(qc::QCProgramBuilder& builder, Value control, Value targets,
-                 int64_t begin, int64_t end);
-
-/// Measure the X parity of the register into result bit zero.
-void measureXParity(qc::QCProgramBuilder& builder, Value data, int64_t size,
-                    Value result);
-
-/// Prepare a W state on size consecutive qubits starting at offset.
-void prepareWState(qc::QCProgramBuilder& builder, Value qubits, Value offset,
-                   int64_t size);
-
 class Hopping;
 
 void hopping(qc::QCProgramBuilder& builder, const Hopping& benchmark,

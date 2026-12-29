@@ -13,6 +13,7 @@ add_library(
     Bitstring.cpp
     BlockEncoding.cpp
     CXBenchmarkData.cpp
+    CircuitUtils.cpp
     DJ.cpp
     FanOut.cpp
     GHZ.cpp
