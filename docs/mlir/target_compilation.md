@@ -870,9 +870,11 @@ mapper replays promising SWAP sequences in forward order before comparing them.
 This accounts for gates that become executable earlier in that direction.
 
 The first starting layout is the primary one. It can be an embedding, a greedy
-placement or the identity. Ties favor this trial. For other ties the mapper
-compares the refined site assignments in program qubit order. Reordering the
-other starts leaves the ranking unchanged.
+placement or the identity. For a separate identity trial, the mapper uses
+register order if it puts more two-qubit gates on adjacent sites than the order
+of first use. Ties favor the primary trial. For other ties the mapper compares
+the refined site assignments in program qubit order. Reordering the other starts
+leaves the ranking unchanged.
 
 The mapper saves the SWAP sequences found by each trial and replays the winner
 without repeating the searches. The extra storage scales with the wire records

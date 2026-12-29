@@ -2816,6 +2816,31 @@ static OwningOpRef<ModuleOp> makeRoutingBasisProgram(
   });
 }
 
+TEST_F(MappingPassFixture, RecoverRegisterOrder) {
+  const auto line = getLineTarget(4);
+  QCOProgramBuilder builder(context.get());
+  auto bits = builder.allocClassicalBitRegister(4);
+  Value tensor = builder.qtensorAlloc(4);
+  std::array<Value, 4> q;
+  for (const auto i : {0U, 2U, 3U, 1U}) {
+    std::tie(tensor, q[i]) = builder.qtensorExtract(tensor, i);
+  }
+  q[2] = builder.x(q[2]);
+  std::tie(q[2], q[3]) = builder.cx(q[2], q[3]);
+  std::tie(q[1], q[2]) = builder.cx(q[1], q[2]);
+  std::tie(q[1], q[3]) = builder.cx(q[1], q[3]);
+  std::tie(q[0], q[1]) = builder.cx(q[0], q[1]);
+  for (size_t i = 0; i < q.size(); ++i) {
+    const auto slot = static_cast<int64_t>(i);
+    auto measured = builder.measure(q[i], bits, slot).first;
+    tensor = builder.qtensorInsert(measured, tensor, slot);
+  }
+  builder.qtensorDealloc(tensor);
+  auto program = builder.finalize(bits);
+  checkRouteCost(*program, line,
+                 MappingPassOptions{.niterations = 0, .ntrials = 2});
+}
+
 TEST_F(MappingPassFixture, RefineWithoutNativeCosts) {
   const auto line = getLineTarget(4);
   // The triangle forces one exchange. A second one is avoidable.

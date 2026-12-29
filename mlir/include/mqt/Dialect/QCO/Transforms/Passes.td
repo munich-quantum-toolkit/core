@@ -597,7 +597,9 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
 
     The `ntrials` option limits the number of starting layouts.
     The primary trial starts from an embedding, a greedy layout or the
-    identity. If a slot remains, the mapper tries the identity.
+    identity. If a slot remains, the mapper tries the identity. It uses
+    tensor indices in place of extraction order when this puts more
+    interactions on adjacent sites.
 
     With at least three trials, the mapper can also try another embedding
     or up to four exchanges in the greedy layout. Each exchange reduces

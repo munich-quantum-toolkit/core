@@ -1174,7 +1174,7 @@ protected:
             [&](size_t site) { return target.explicitNeighbours(site); }),
     };
     SmallVector<Trial, 0> runners;
-    auto selected = generateLayout(func, computation->wires, env, runners);
+    auto selected = generateLayout(func, *computation, env, runners);
     if (failed(selected)) {
       return signalPassFailure();
     }
@@ -1658,8 +1658,10 @@ private:
 
   /// Record the circuit and prepare the starting layouts.
   FailureOr<InteractionGraph> prepareRouting(func::FuncOp func,
-                                             ValueRange wires, Environment& env,
+                                             const Computation& program,
+                                             Environment& env,
                                              SmallVectorImpl<Trial>& trials) {
+    const auto& wires = program.wires;
     // Bound both sums over neighbors and their distance-weighted costs.
     const size_t maximumWeight = std::numeric_limits<size_t>::max() /
                                  std::max(wires.size(), size_t{1}) /
@@ -1710,7 +1712,7 @@ private:
       }
     };
     addStart(std::move(primary));
-    addStart({Layout<QubitIndex>::identity(env.target.numSites())});
+    addStart({identityLayout(program, env, recorder.contacts)});
     if (alternative && ntrials >= 3) {
       addStart(std::move(*alternative));
     }
@@ -1921,15 +1923,63 @@ private:
     };
   }
 
+  // Wires follow extraction order. A partially routed input may already
+  // have placed neighbors next to one another in register order.
+  static Layout<QubitIndex> identityLayout(const Computation& program,
+                                           const Environment& env,
+                                           ArrayRef<QubitIndexPair> contacts) {
+    auto identity = Layout<QubitIndex>::identity(env.target.numSites());
+    if (program.tensorAllocations.empty()) {
+      return identity;
+    }
+    auto ordered = identity;
+    size_t wire = program.scalarAllocations.size();
+    size_t base = wire;
+    for (const auto& tensor : program.tensorAllocations) {
+      auto alloc = tensor.allocation;
+      const auto size = getConstantIntValue(alloc.getSize());
+      if (!size || *size < 0 ||
+          std::cmp_greater(*size, ordered.size() - base)) {
+        return identity;
+      }
+      for (auto* op : tensor.operations) {
+        auto extract = dyn_cast<ExtractOp>(op);
+        if (!extract) {
+          break;
+        }
+        const auto index = getConstantIntValue(extract.getIndex());
+        if (!index || *index < 0 || *index >= *size) {
+          return identity;
+        }
+        const auto site = base + static_cast<size_t>(*index);
+        if (ordered.getProgramIndex(site) < wire) {
+          return identity;
+        }
+        ordered.swap(ordered.getHardwareIndex(wire++), site);
+      }
+      base += static_cast<size_t>(*size);
+    }
+    if (ordered == identity) {
+      return identity;
+    }
+    int64_t gain = 0;
+    for (const auto& [q, r] : contacts) {
+      const auto [a, b] = ordered.getHardwareIndices(q, r);
+      gain += static_cast<int>(env.areAdjacent(a, b)) -
+              static_cast<int>(env.areAdjacent(q, r));
+    }
+    return gain > 0 ? std::move(ordered) : std::move(identity);
+  }
+
   /// Refine greedy, identity, and random starts with forward/backward routing.
   ///
   /// Score each candidate with a forward traversal, preserving its start
   /// layout.
-  FailureOr<Trial> generateLayout(func::FuncOp func, ValueRange wires,
+  FailureOr<Trial> generateLayout(func::FuncOp func, const Computation& program,
                                   Environment& env,
                                   SmallVectorImpl<Trial>& runners) {
     SmallVector<Trial, 0> trials;
-    auto graph = prepareRouting(func, wires, env, trials);
+    auto graph = prepareRouting(func, program, env, trials);
     if (failed(graph)) {
       return failure();
     }
