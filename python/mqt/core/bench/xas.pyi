@@ -19,9 +19,9 @@ class Options:
     def __init__(self, *, sites: int = 4, time_index: int = 1) -> None: ...
     @property
     def sites(self) -> int:
-        """Number :math:`N` of sites on the ring.
+        """Number :math:`n` of sites on the ring.
 
-        Must be at least three. The :math:`2(N+1)` program qubits must fit a signed
+        Must be at least three. The :math:`2(n+1)` program qubits must fit a signed
         64-bit circuit dimension.
         """
 
@@ -35,7 +35,8 @@ class XAS:
     Two independent Hadamard tests measure the normalized dipole correlation
     at one time. The first result bit samples the real part and the second
     samples the imaginary part.
-    Zero contributes :math:`+1` and one contributes :math:`-1`.
+
+    For each bit, zero contributes :math:`+1` and one contributes :math:`-1`.
     """
 
     def __init__(self, options: Options = ...) -> None: ...

@@ -27,9 +27,9 @@ namespace mqt::bench {
 
 /// Parameters for one X-ray absorption spectroscopy benchmark instance.
 struct XASOptions {
-  /// Number \f$N\f$ of sites on the ring.
+  /// Number \f$n\f$ of sites on the ring.
   ///
-  /// Must be at least three. The \f$2(N+1)\f$ program qubits must fit a
+  /// Must be at least three. The \f$2(n+1)\f$ program qubits must fit a
   /// signed 64-bit circuit dimension.
   size_t sites = 4;
   /// Unsigned 32-bit index \f$j\f$ of the evolution time \f$t=j\pi/6\f$.
@@ -49,7 +49,8 @@ struct XASOptions {
 /// Two independent Hadamard tests measure the normalized dipole correlation
 /// at one time. The first result bit samples the real part and the second
 /// samples the imaginary part.
-/// Zero contributes \f$+1\f$ and one contributes \f$-1\f$.
+///
+/// For each bit, zero contributes \f$+1\f$ and one contributes \f$-1\f$.
 class XAS final : public BenchmarkBase<XAS, XASOptions> {
 public:
   /// Time step \f$\pi/6\f$ for excitation energies in \f$[1,5]\f$.

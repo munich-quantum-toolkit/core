@@ -1219,7 +1219,7 @@ choose the sampling times, run an instance at each time, and apply broadening
 and a Fourier transform. The benchmark uses a model ring and requires no
 electronic-structure calculation.
 
-Set `sites` to the number $N \geq 3$ of sites on the ring (default 4). A local
+Set `sites` to the number $n \geq 3$ of sites on the ring (default 4). A local
 dipole transition moves one electron from a core orbital to site zero of an
 empty band. The core hole stays fixed. With $\hbar$ and the hopping magnitude
 set to one, the excitation Hamiltonian relative to the initial energy is
@@ -1232,15 +1232,15 @@ one mode is occupied, so the energy offset contributes once on the probe's
 $|1\rangle$ branch. The resulting correlation is
 
 ```{math}
-C(t) = \frac{1}{N}\sum_{k=0}^{N-1} e^{-i E_k t},
-\qquad E_k = 3 - 2\cos(2\pi k/N).
+C(t) = \frac{1}{n}\sum_{k=0}^{n-1} e^{-i E_k t},
+\qquad E_k = 3 - 2\cos(2\pi k/n).
 ```
 
 Set `time_index` to an unsigned 32-bit integer $j$ (default 1) for $t=j\pi/6$.
 Each phase step is at most $5\pi/6$. Large indices amplify rounding errors in
 the phase angles. For negative times, use $C(-t)=C(t)^*$.
 
-The two independent tests use $2(N+1)$ program qubits. This width must fit a
+The two independent tests use $2(n+1)$ program qubits. This width must fit a
 signed 64-bit integer and, for `jeff` export, a signed 32-bit integer. The left
 bit of `result` samples the real part after a Hadamard gate. The right bit
 samples the imaginary part after $S^\dagger$ followed by a Hadamard gate. To

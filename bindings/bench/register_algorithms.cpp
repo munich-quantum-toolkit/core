@@ -393,9 +393,9 @@ nb::class_<bench::XAS> registerXAS(nb::module_& parent) {
   registerOptions<bench::XASOptions>(
       m, "Parameters for one X-ray absorption spectroscopy benchmark instance.",
       {
-          R"pb(Number :math:`N` of sites on the ring.
+          R"pb(Number :math:`n` of sites on the ring.
 
-Must be at least three. The :math:`2(N+1)` program qubits must fit a signed
+Must be at least three. The :math:`2(n+1)` program qubits must fit a signed
 64-bit circuit dimension.)pb",
           R"pb(Unsigned 32-bit index :math:`j` of the evolution time :math:`t=j\pi/6`.)pb",
       });
@@ -406,7 +406,8 @@ Must be at least three. The :math:`2(N+1)` program qubits must fit a signed
 Two independent Hadamard tests measure the normalized dipole correlation
 at one time. The first result bit samples the real part and the second
 samples the imaginary part.
-Zero contributes :math:`+1` and one contributes :math:`-1`.)pb");
+
+For each bit, zero contributes :math:`+1` and one contributes :math:`-1`.)pb");
   registerBenchmarkAPI(xas, "options"_a = bench::XASOptions{});
   return xas;
 }
