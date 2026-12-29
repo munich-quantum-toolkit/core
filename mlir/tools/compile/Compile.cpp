@@ -315,8 +315,8 @@ int mqtCoreRunCompiler(int argc, char** argv) {
       llvm::cl::init(MappingOptions{}.lookahead), llvm::cl::cat(category));
   llvm::cl::opt<size_t> mappingSearchMemoryLimit(
       "mapping-search-memory-limit",
-      llvm::cl::desc("Estimated node and layout bytes per routing search, per "
-                     "concurrent trial (zero disables node expansion)"),
+      llvm::cl::desc("Estimated search storage in bytes per "
+                     "concurrent trial (zero follows one shortest path)"),
       llvm::cl::init(MappingOptions{}.searchMemoryLimit),
       llvm::cl::cat(category));
 

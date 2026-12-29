@@ -797,9 +797,9 @@ class MappingOptions:
     def lookahead(self, arg: int, /) -> None: ...
     @property
     def search_memory_limit(self) -> int:
-        """Estimated node and layout bytes per routing search, per concurrent trial.
+        """Estimated search storage in bytes per concurrent routing trial.
 
-        Zero disables node expansion. Container overhead, caches, and IR are extra.
+        Zero follows one shortest path. Container overhead, caches, and IR are extra.
         """
 
     @search_memory_limit.setter

@@ -237,6 +237,16 @@ static bool isExecutable(func::FuncOp entry, const CompilerTarget& target) {
   return isExecutable(entry.getFunctionBody(), m, target);
 }
 
+static CompilerTarget getLineTarget(size_t width) {
+  SmallVector<CompilerTarget::Coupling> edges;
+  for (size_t i = 1; i < width; ++i) {
+    edges.emplace_back(i - 1, i);
+  }
+  return llvm::cantFail(
+      CompilerTarget::create(width, Connectivity::fromCouplings(edges),
+                             NativeOperations::unrestricted()));
+}
+
 /// Return a nxn square-grid compiler target.
 static CompilerTarget getSquareGridTarget(const size_t n) {
   const auto numTarget = n * n;
@@ -372,9 +382,9 @@ protected:
     return runMapping(moduleOp, options);
   }
 
-  static void checkTriangleRoute(ModuleOp moduleOp,
-                                 const CompilerTarget& target,
-                                 const MappingPassOptions& options) {
+  static void checkRouteCost(ModuleOp moduleOp, const CompilerTarget& target,
+                             const MappingPassOptions& options,
+                             size_t expectedSwaps = 1) {
     const auto expected = qco::sample(getEntryPoint(moduleOp), 1, 42);
     ASSERT_TRUE(succeeded(expected));
     ASSERT_TRUE(succeeded(runMapping(moduleOp, target, options)));
@@ -382,7 +392,7 @@ protected:
     EXPECT_TRUE(isExecutable(getEntryPoint(moduleOp), target));
     size_t swaps = 0;
     moduleOp.walk([&](SWAPOp) { ++swaps; });
-    EXPECT_EQ(swaps, 1U);
+    EXPECT_EQ(swaps, expectedSwaps);
     const auto actual = qco::sample(getEntryPoint(moduleOp), 1, 42);
     ASSERT_TRUE(succeeded(actual));
     EXPECT_EQ(*actual, *expected);
@@ -2807,9 +2817,7 @@ static OwningOpRef<ModuleOp> makeRoutingBasisProgram(
 }
 
 TEST_F(MappingPassFixture, RetainImprovementAtRepeatedEndLayout) {
-  const auto line = llvm::cantFail(
-      CompilerTarget::create(3, Connectivity::fromCouplings({{0, 1}, {1, 2}}),
-                             NativeOperations::unrestricted()));
+  const auto line = getLineTarget(3);
   // The triangle needs at least one SWAP. The return traversal places
   // the repeated pairs so that one SWAP suffices on the way forward.
   const SmallVector<std::pair<size_t, size_t>> gates{
@@ -2818,13 +2826,13 @@ TEST_F(MappingPassFixture, RetainImprovementAtRepeatedEndLayout) {
   for (const bool xBasis : {false, true}) {
     auto moduleOp =
         makeRoutingBasisProgram(context.get(), false, xBasis, 0b101U, gates, 3);
-    checkTriangleRoute(*moduleOp, line,
-                       MappingPassOptions{
-                           .nlookahead = 0,
-                           .niterations = 2,
-                           .ntrials = 1,
-                           .searchMemoryLimit = 0,
-                       });
+    checkRouteCost(*moduleOp, line,
+                   MappingPassOptions{
+                       .nlookahead = 0,
+                       .niterations = 2,
+                       .ntrials = 1,
+                       .searchMemoryLimit = 0,
+                   });
   }
 }
 
@@ -2849,15 +2857,13 @@ TEST_F(MappingPassFixture, AccountForRepeatedInteractionsOnLongArm) {
     }
     auto moduleOp =
         makeRoutingBasisProgram(context.get(), false, false, 1U, gates, 4);
-    checkTriangleRoute(*moduleOp, target,
-                       MappingPassOptions{.niterations = 0, .ntrials = 1});
+    checkRouteCost(*moduleOp, target,
+                   MappingPassOptions{.niterations = 0, .ntrials = 1});
   }
 }
 
 TEST_F(MappingPassFixture, KeepTheFollowingPairAdjacent) {
-  const auto line = llvm::cantFail(
-      CompilerTarget::create(3, Connectivity::fromCouplings({{0, 1}, {1, 2}}),
-                             NativeOperations::unrestricted()));
+  const auto line = getLineTarget(3);
   // Either end can move to close the triangle. Only one choice leaves
   // the repeated pair adjacent, so no second SWAP is needed.
   for (const size_t next : {1U, 2U}) {
@@ -2869,11 +2875,38 @@ TEST_F(MappingPassFixture, KeepTheFollowingPairAdjacent) {
     for (const bool xBasis : {false, true}) {
       auto moduleOp = makeRoutingBasisProgram(context.get(), false, xBasis,
                                               0b101U, gates, 3);
-      checkTriangleRoute(
+      checkRouteCost(
           *moduleOp, line,
           MappingPassOptions{.nlookahead = 1, .niterations = 0, .ntrials = 1});
     }
   }
+}
+
+TEST_F(MappingPassFixture, BalanceMovesOnEqualCostRoutes) {
+  const auto line = getLineTarget(4);
+  // From 2-0-1-3, moving both ends inward puts 2 next to 3 while
+  // keeping 0 next to 2 and 1 next to 3. No lookahead is needed.
+  auto program = makeRoutingBasisProgram(
+      context.get(), false, false, 1U,
+      {{1, 0}, {0, 1}, {2, 3}, {0, 2}, {1, 3}, {2, 3}}, 4);
+  checkRouteCost(
+      *program, line,
+      MappingPassOptions{.nlookahead = 0, .niterations = 0, .ntrials = 1},
+      /*expectedSwaps=*/2);
+}
+
+TEST_F(MappingPassFixture, AccountForDisplacedQubits) {
+  const auto line = getLineTarget(5);
+  // When 2 meets 4, moving 2 past 0 lets a single exchange bring both
+  // (2, 3) and (0, 4) together while keeping (0, 1) adjacent.
+  const SmallVector<std::pair<size_t, size_t>> gates{
+      {0, 4}, {0, 2}, {3, 4}, {2, 4}, {2, 3}, {0, 4}, {0, 1}, {0, 4},
+  };
+  auto program =
+      makeRoutingBasisProgram(context.get(), false, false, 1U, gates, 5);
+  checkRouteCost(*program, line,
+                 MappingPassOptions{.niterations = 0, .ntrials = 1},
+                 /*expectedSwaps=*/2);
 }
 
 TEST_F(MappingPassFixture, RouteThreeIndependentPairsOnALine) {
@@ -2983,12 +3016,11 @@ TEST_F(MappingPassFixture, PreserveBasisStateAcrossWideRoutingLayers) {
   // The shortcut gives the leading qubits competing paths to the same site.
   edges.emplace_back(path[width / 4], path[3 * width / 4]);
   const auto chainWithShortcut = makeTarget();
-  // A 9x9 grid makes distinct sites share bits in the departure mask.
   for (const auto& topology :
        {getSquareGridTarget(9), chain, chainWithShortcut}) {
     SCOPED_TRACE(topology.maxDegree());
     const auto target = withNativeBasis(topology, "cz");
-    // Exercise both the fallback and bounded A* search with spare sites.
+    // Exercise both the fallback and shortest-path search with spare sites.
     for (const size_t budget : {1U, 4096U, 64U * 1024U}) {
       SCOPED_TRACE(budget);
       auto moduleOp = makeRoutingBasisProgram(context.get(), false, false,
@@ -3709,12 +3741,16 @@ TEST_F(MappingPassFixture, RejectEntryControlFlowBeforeMutation) {
 
 TEST_F(MappingPassFixture, RejectInvalidOptionsBeforeMutation) {
   const auto target = getSquareGridTarget(2);
+  const auto nan = std::numeric_limits<float>::quiet_NaN();
   for (const auto& options : {
            MappingPassOptions{.ntrials = 0},
            MappingPassOptions{.alpha = 0},
            MappingPassOptions{.alpha = -1},
            MappingPassOptions{.alpha = std::numeric_limits<float>::infinity()},
-           MappingPassOptions{.alpha = std::numeric_limits<float>::quiet_NaN()},
+           MappingPassOptions{.alpha = nan},
+           MappingPassOptions{.lambda = -1},
+           MappingPassOptions{.lambda = 2},
+           MappingPassOptions{.lambda = nan},
        }) {
     QCOProgramBuilder builder(context.get());
     builder.sink(builder.allocQubit());
@@ -4663,7 +4699,7 @@ TEST_F(MappingPassFixture, NativeGuidancePreservesAlternatingPairs) {
                      << ", parallel=" << parallel);
         context->enableMultithreading(parallel);
         OwningOpRef<ModuleOp> moduleOp = input->clone();
-        // Strong lookahead explores competing paths to the same layout.
+        // Give every dependency layer the same weight.
         ASSERT_TRUE(succeeded(
             runMapping(*moduleOp, target,
                        MappingPassOptions{.alpha = 0.1F,

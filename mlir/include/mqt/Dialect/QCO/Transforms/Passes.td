@@ -495,64 +495,52 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     Layout trials and final SWAP insertion advance through the same records.
     A barrier waits for all its wires. After each search the mapper retries
     the blocked pairs and retains unmatched arrivals. Lookahead uses a copy
-    of this frontier in physical site order.
+    of this frontier in arrival order.
     Both traversal directions stop at control-flow operations that carry
     qubits, including on topology-only targets. Child blocks start from
     the entry layout, branches converge, and loop bodies restore their entry
     layout. For `scf.while`, the before-region exit places the after region
     and loop results; the after region restores the loop-entry layout.
 
-    The A* search finds a sequence of `SWAP` operations that makes the
-    leading two-qubit interaction executable. The remaining interactions in
-    the window guide the heuristic; they need not be executable when the
-    search finishes. The `nlookahead` parameter limits these additional
-    interactions.
+    The mapper brings a blocked pair together using one fewer SWAP than
+    the distance between its sites. Every such route follows a shortest
+    path from both ends to a meeting edge. The mapper scores all splits
+    on all shortest paths without enumerating paths or copying layouts.
+    It uses undirected links. Native synthesis chooses a supported
+    operand order.
 
-    The cost function of the A* search is defined as follows:
+    The window holds the leading interaction and up to `nlookahead`
+    later interactions. The mapper minimizes the change in weighted
+    distances across the window. An interaction in layer `i` has weight
+    `lambda^i`, starting at layer zero. Each interaction advances both
+    wires to the next layer. Independent pairs can share a layer.
 
-    - `f(n) = g(n) + h(n)`
-    - `g(n) = alpha * cost(n)`
-    - `h(n) = swapCost * sum(pow(lambda, i) * h(gate, p) for [i, gate] in enumerate(window))`
+    To price one step, move the leading qubit one site inward and the
+    displaced qubit one site outward. Measure the distance changes to
+    their partners at the original sites. A shortest path preserves the
+    order of displaced qubits, so their changes add. The one exception
+    is the pair that crosses. The displaced qubit moves one hop farther
+    from the leading qubit. Two passes over the shortest paths give the
+    cheapest approach from each end to every possible meeting edge.
+    On a tie, prefer a single SWAP. For longer routes, prefer fewer
+    SWAP layers from the first available operand to the meeting.
+    The two chains of SWAPs can run in parallel. Each starts at the
+    estimated depth of its qubit, or at zero without native costs.
 
-    Where:
+    With uniform native SWAP cost, the first exchange at each end also
+    accounts for fusion with the pending two-qubit run. The adjustment
+    is the cost of the combined run minus the separate costs, in units
+    of a SWAP. The mapper weights this by `2 * alpha / distance` to give
+    less weight to local savings on long routes. Backward traversal
+    prepends the SWAP to the suffix in circuit order. This local score
+    does not predict the full cost after synthesis.
 
-    - `p` is the dynamic-to-static mapping associated with search node `n`.
-    - `window` contains at most `1 + nlookahead` two-qubit operations in wire-frontier order.
-    - `cost(n)` is the accumulated SWAP cost from the root to node `n`.
-      Without native costs, each SWAP costs one.
-    - `swapCost` is the uniform standalone SWAP cost, or one without native costs.
-    - `dist(i, j)` returns the distance between the qubits `i` and `j` on the target's coupling graph.
-    - `h(gate, p)` is `dist(p[gate.first], p[gate.second]) - 1`.
-
-    When a native-cost estimate is available and standalone SWAP cost is uniform
-    across target edges, refinement, scoring, and final routing measure both terms in native
-    two-qubit gates. The first SWAP receives the signed adjustment
-    `cost(prefix + SWAP) - cost(prefix) - cost(SWAP)` for the pending two-qubit
-    run. Fusion can reduce this cost. Extending a cheaper prefix can also raise
-    it. This adjustment is applied once. Later steps use standalone SWAP cost.
-    Layout dominance compares accumulated cost, including the adjustment.
-    Backward refinement prepends the SWAP to the already-routed suffix instead.
-    Both directions compose matrices in circuit order. Each traversal starts
-    with empty accounting state and reuses its numerical caches. Missing or
-    nonuniform SWAP costs retain distance costs for all searches.
-    This is heuristic search, not a guarantee of optimal native cost.
-
-    Routing uses undirected target connectivity. Target-native synthesis realizes operations and inserted SWAPs in a supported operand direction.
-
-    Each search limits retained nodes using `search-memory-limit`, an estimated
-    byte budget for the nodes and their qubit layouts (256 MiB by default).
-    At least the root node is retained; zero disables node expansion.
-    Search states are identified by the positions of all program qubits,
-    including idle spectators. Unused-site labels do not distinguish states.
-    Candidates are discarded when those positions already have an equal or
-    lower search cost. They skip heuristic evaluation and do not consume
-    retained-node capacity.
-    The pass stops allocating nodes at the limit, checks the remaining queue,
-    and, if no solution is queued, completes the route with SWAPs that reduce
-    the leading pair's distance. This always makes progress on a connected
-    target. Changing the budget can change the selected initial layout and
-    final gate count or depth; more memory does not guarantee fewer gates.
-    The queue, visited map, allocator and linear fallback need extra memory.
+    The `search-memory-limit` option bounds the estimated bytes for
+    site labels, traversal order and window contacts per search
+    (256 MiB by default). If they do not fit, the mapper follows one
+    shortest path for the leading pair without comparing alternatives.
+    Zero always selects this fallback. Container overhead, the traversal
+    frontier and the route itself need additional space.
     Each concurrent trial reuses this bounded storage across its
     searches and releases it when the trial finishes. Final SWAP insertion uses
     separate storage after the trials finish. Target distance caches, wire
@@ -624,6 +612,10 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     Each trial refines its layout independently. Its last forward traversal
     can stop once the cost exceeds its best score. The mapper excludes
     gates that can still fuse and keeps ties for further refinement.
+    A backward traversal can also find a better route. On straight-line
+    programs with native scores, the mapper can reverse its SWAP sequence.
+    It scores the result in forward order, releasing ready gates after
+    each SWAP, before replacing the incumbent.
 
     The mapper records the SWAPs found by each search and replays the
     winning searches in traversal order across all regions. It reconciles
@@ -633,20 +625,24 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     strategy in nested regions and counts each body once. This requires a
     native cost estimate, nonzero lookahead and search storage.
 
-    The extra refinement prefers SWAPs that shorten the sum of distances
-    between ready pairs. It breaks ties by the distance saved on later
-    interactions. It considers all ready pairs and up to `nlookahead`
-    later interactions, with at most one more interaction than there are
-    program qubits. If no pair becomes adjacent within `nlookahead` SWAPs,
-    the mapper discards the sequence and runs A* on the leading pair.
+    Layer refinement can choose any ready pair. It considers the ready
+    layer and up to `nlookahead` later interactions, with at most one more
+    interaction than there are program qubits. Window refinement can
+    instead omit ready pairs beyond the fixed window. Both account for
+    the cost of moving different pairs. A SWAP can shorten two ready
+    interactions by one hop each, so the mapper charges `2 * alpha` per
+    SWAP. When comparing pairs with native estimates it adds a quarter
+    of their earliest estimated meeting time in SWAPs. This estimate
+    allows both ends to move in parallel after their pending runs.
 
     If the primary trial loses, the mapper also tries the full layer
-    from the next best distinct placement. Other refinements use a fixed
-    window and a decay factor of 0.85 for longer lookahead. When the program is
-    wider than the window, the mapper can try up to one interaction per
-    program qubit from the same starting layout. A changed placement from
-    the longer lookahead also gets a window refinement. Each search uses
-    the same storage and round limits.
+    from the next best distinct placement. The mapper tries a second
+    pair search from the other end of the ready list, with decay 0.8
+    and twice the fusion weight in the forward pass. If this changes
+    the placement, it tries a longer window. Wide circuits can also try
+    this window directly. It counts up to one additional interaction
+    per program qubit and weights layers by `1 / (1 + i)`. The other
+    layer and window searches use equal weights.
 
     For straight-line target compilation the mapper can also try one
     forward route from a compact placement. It orders the interaction
@@ -708,9 +704,9 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
       [Option<"nlookahead", "nlookahead", "std::size_t", "20",
               "The number of lookahead steps.">,
        Option<"alpha", "alpha", "float", "1.0F",
-              "The alpha cost factor. Must be finite and > 0.">,
+              "Weight of SWAP costs. Must be finite and > 0.">,
        Option<"lambda", "lambda", "float", "0.5F",
-              "The lambda factor in the cost function.">,
+              "Weight decay per dependency layer. Must lie in [0, 1].">,
        Option<"niterations", "niterations", "std::size_t", "2",
               "The maximum number of forwards and backwards traversals to "
               "improve the initial layout. Must be >= 0.">,
@@ -724,8 +720,8 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
               "A seed used for randomization.">,
        Option<"searchMemoryLimit", "search-memory-limit", "size_t",
               "256UL * 1024 * 1024",
-              "Estimated node and layout bytes per search. "
-              "Zero disables node expansion.">];
+              "Estimated search storage in bytes per trial. "
+              "Zero follows one shortest path.">];
   let statistics = [Statistic<"numSwaps", "num-inserted-swaps",
                               "The number of inserted SWAPs">];
 }

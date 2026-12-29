@@ -739,7 +739,7 @@ private:
       llvm::cl::init(MappingOptions{}.lookahead)};
   Option<size_t> searchMemoryLimit{
       *this, "search-memory-limit",
-      llvm::cl::desc("Estimated node and layout bytes per routing search"),
+      llvm::cl::desc("Estimated search storage in bytes per routing decision"),
       llvm::cl::init(MappingOptions{}.searchMemoryLimit)};
 };
 

@@ -21,6 +21,7 @@
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -223,6 +224,13 @@ public:
   void flush();
   /// Include a finished nested block once, without execution-frequency weights.
   void merge(NativeCostTracker& child);
+  /// Estimate when a site becomes free, charging one gate for a pending pair.
+  [[nodiscard]] size_t estimatedDepth(size_t site) const {
+    const auto partner = partners_[site];
+    return partner == partners_.size()
+               ? depths_[site]
+               : std::max(depths_[site], depths_[partner]) + 1;
+  }
   /// Count and depth already charged, excluding runs that can still fuse.
   [[nodiscard]] std::pair<size_t, size_t> committedScore() const {
     return {count_, depth_};

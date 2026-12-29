@@ -835,6 +835,18 @@ carries qubits. A barrier releases its wires together when the last one arrives.
 After each search the mapper retries blocked interactions and keeps track of
 wires waiting for their partners.
 
+To bring two qubits together, the mapper compares every shortest path between
+them and every edge on which they could meet. Each SWAP also moves a qubit in
+the opposite direction. The mapper accounts for both movements when it scores
+distances to future partners. It computes the cheapest approach from each end
+once per site, even when many shortest paths pass through that site. With
+uniform native SWAP costs it also considers fusion at either end of the path.
+When two routes cost the same, the mapper favors a single SWAP. For longer
+routes it compares how many SWAP layers the qubits need to meet, starting when
+the first qubit becomes available. On a four-site line, for example, the two end
+qubits can each move one step toward the middle in parallel. If one qubit still
+has gates to finish, its partner can cover more of the distance.
+
 The mapper prefers layouts for which it can estimate the native two-qubit gate
 count. It ranks them by that count and then by estimated depth. It ranks the
 remaining layouts by the number of inserted SWAPs. Routing and synthesis use the
@@ -844,7 +856,11 @@ across commuting gates, can change the final count.
 
 Trials share numeric gate matrices and compute Weyl coordinates on demand. They
 also share gate costs when these are independent of the routing edge. Each trial
-evaluates fusion and refines its layout independently.
+evaluates fusion and refines its layout independently. A backward traversal can
+find a cheaper route as well as a new layout. For straight-line circuits with
+native estimates, the mapper replays promising SWAP sequences in forward order
+before comparing them. This accounts for gates that become executable earlier in
+that direction.
 
 The first starting layout is the primary one. It can be an embedding, a greedy
 placement or the identity. Ties favor this trial. For other ties the mapper
@@ -865,21 +881,22 @@ When the entry block has no two-qubit gates and its only control flow is
 layout unchanged.
 
 If several layouts compete and the winner still needs SWAPs, the mapper can
-refine it under the same round limit. It favors moves that bring ready pairs
-closer together and uses later interactions to break ties. It applies the same
-strategy inside branches and loops, counting each body once. This requires a
-native cost estimate, nonzero lookahead, refinement rounds and search storage.
+refine it under the same round limit. It can choose which ready pair to bring
+together first, considering SWAP count, distances to later partners and the
+estimated depth at which the pair can meet. It applies the same strategy inside
+branches and loops, counting each body once. This requires a native cost
+estimate, nonzero lookahead, refinement rounds and search storage.
 
 A fixed window can omit some ready pairs on wide circuits. The mapper tries both
 the full layer and the fixed window from the winning placement. If the primary
 trial loses, the mapper also tries the full layer from the next best distinct
 placement. A placement that works well for one pair can be worse for several
-ready pairs. The mapper also tries a decay factor of 0.85 to give later
-interactions more weight. The mapper ranks refinements by estimated native
-two-qubit count, then two-qubit depth. An extra SWAP can reduce the count if it
-fuses with a neighboring gate. For straight-line circuits the compiler carries
-distinct routes within the same two-SWAP margin through native synthesis, since
-cleanup can reverse their estimated order.
+ready pairs. The mapper also tries the other end of the ready list with slower
+decay to give later interactions more weight. The mapper ranks refinements by
+estimated native two-qubit count, then two-qubit depth. An extra SWAP can reduce
+the count if it fuses with a neighboring gate. For straight-line circuits the
+compiler carries distinct routes within the same two-SWAP margin through native
+synthesis, since cleanup can reverse their estimated order.
 
 For straight-line circuits the mapper also tries a forward route from a compact
 placement. It orders active wires and hardware sites with Cuthill–McKee and maps
@@ -908,8 +925,9 @@ the previous winner.
 By default, the trial limit is the number of logical CPUs available to LLVM,
 with a minimum of eight. Duplicate starting layouts are discarded. Set
 `MappingOptions.trials` and `CompilationOptions.seed` for reproducible choices.
-`MappingOptions.search_memory_limit` bounds node storage for each routing
-search. See {doc}`QCO` for details.
+`MappingOptions.search_memory_limit` limits the storage for comparing shortest
+paths in each trial. With a zero budget the mapper follows a single shortest
+path. See {doc}`QCO` for details.
 
 ### Custom pass sequences
 

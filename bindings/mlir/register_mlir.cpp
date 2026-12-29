@@ -2023,9 +2023,9 @@ and nested modules.)pb")
               "disables lookahead.")
       .def_rw(
           "search_memory_limit", &mlir::MappingOptions::searchMemoryLimit,
-          R"pb(Estimated node and layout bytes per routing search, per concurrent trial.
+          R"pb(Estimated search storage in bytes per concurrent routing trial.
 
-Zero disables node expansion. Container overhead, caches, and IR are extra.)pb");
+Zero follows one shortest path. Container overhead, caches, and IR are extra.)pb");
 
   nb::class_<mlir::CompilationOptions>(m, "CompilationOptions",
                                        R"pb(Shared compiler controls.
