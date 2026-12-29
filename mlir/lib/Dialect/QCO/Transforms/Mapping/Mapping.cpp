@@ -679,6 +679,11 @@ private:
     BlockPlan plan;
     std::deque<Matrix2x2> singles;
 
+    // Spare sites do not distinguish two placements of the program.
+    [[nodiscard]] ArrayRef<QubitIndex> sites(const Trial& trial) const {
+      return trial.layout.getProgramToHardware().take_front(numProgramQubits);
+    }
+
     [[nodiscard]] bool areAdjacent(size_t a, size_t b) const {
       return hops.empty() ? llvm::is_contained(neighbors[a], b)
                           : hops[a * neighbors.size() + b] == 1;
@@ -1695,8 +1700,7 @@ private:
     DenseMap<ArrayRef<QubitIndex>, Trial*> starts;
     const auto addStart = [&](Trial start) {
       auto& trial = trials.emplace_back(std::move(start));
-      const auto [it, inserted] =
-          starts.try_emplace(trial.layout.getProgramToHardware(), &trial);
+      const auto [it, inserted] = starts.try_emplace(env.sites(trial), &trial);
       if (!inserted) {
         // A planned route can improve an existing start.
         if (!trial.route.swaps.empty()) {
@@ -2035,25 +2039,25 @@ private:
     // Prefer the primary layout on ties, then compare the refined placements.
     const auto rank = [&](const Trial& trial) {
       return std::tuple{trial.score, &trial != trials.begin(),
-                        trial.layout.getProgramToHardware()};
+                        env.sites(trial)};
     };
-    auto* winner = trials.begin();
-    // A second layer search is available only if the primary loses.
+    auto* winner = std::ranges::min_element(trials, {}, rank);
+    if (winner->route.swaps.empty() || !refineWinner || trials.size() == 1 ||
+        winner->score->first == std::numeric_limits<size_t>::max()) {
+      return std::move(*winner);
+    }
+
+    // Different starts can converge on the same placement.
     Trial* runnerUp = nullptr;
-    for (auto& trial : llvm::drop_begin(trials)) {
-      if (rank(trial) < rank(*winner)) {
-        runnerUp = std::exchange(winner, &trial);
-      } else if (runnerUp != nullptr && rank(trial) < rank(*runnerUp) &&
-                 trial.layout != winner->layout) {
-        runnerUp = &trial;
+    if (winner != trials.begin()) {
+      for (auto& trial : trials) {
+        if (env.sites(trial) != env.sites(*winner) &&
+            (runnerUp == nullptr || rank(trial) < rank(*runnerUp))) {
+          runnerUp = &trial;
+        }
       }
     }
     auto best = std::move(*winner);
-    if (best.route.swaps.empty() ||
-        best.score->first == std::numeric_limits<size_t>::max() ||
-        !refineWinner || trials.size() == 1) {
-      return best;
-    }
 
     const bool wide = env.numProgramQubits > nlookahead;
     const size_t count = (wide ? 4U : 3U) + (graph->empty() ? 0U : 1U);
@@ -2065,7 +2069,7 @@ private:
         count + 1 + static_cast<size_t>(runnerUp != nullptr);
     parallelFor(&getContext(), 0, searches, [&](size_t i) {
       if (i > count) {
-        refine(*runnerUp, Focus::Layer, niterations);
+        refine(*runnerUp, Focus::Layer, niterations, /*extended=*/true);
         return;
       }
       if (i == count) {

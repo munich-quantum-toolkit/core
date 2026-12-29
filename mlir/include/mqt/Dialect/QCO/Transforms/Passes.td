@@ -640,14 +640,17 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     allows both ends to move in parallel after their pending runs.
 
     If the primary trial loses, the mapper also tries the full layer
-    from the next best distinct placement. A second pair strategy starts
-    at the other end of the ready list with decay 0.8 and doubles the
-    fusion weight in the forward pass. It tries a longer window if the
-    placement changes. A trial with planned exchanges starts with this
-    strategy. The winner tries the other strategy. Wide circuits can try
-    this window directly. It counts up to one additional interaction
-    per program qubit and weights layers by `1 / (1 + i)`. The other
-    layer and window searches use equal weights.
+    from the next best distinct placement. Here it weights layer `i` by
+    `1 / (1 + i)` to favor nearer interactions. The full layer and fixed
+    window at the winning placement use equal weights.
+
+    A second pair strategy starts at the other end of the ready list
+    with decay 0.8 and doubles the fusion weight in the forward pass.
+    It tries a longer window if the placement changes. A trial with
+    planned exchanges starts with this strategy. The winner tries the
+    other strategy. Wide circuits can try the longer window directly.
+    It counts up to one additional interaction per program qubit with
+    the same layer weights as the second placement.
 
     For straight-line target compilation the mapper can also try one
     forward route from a compact placement. It orders the interaction

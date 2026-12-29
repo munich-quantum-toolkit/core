@@ -897,16 +897,17 @@ estimate, nonzero lookahead, refinement rounds and search storage.
 
 A fixed window can omit some ready pairs on wide circuits. The mapper tries both
 the full layer and the fixed window from the winning placement. If the primary
-trial loses, the mapper also tries the full layer from the next best distinct
-placement. A placement that works well for one pair can be worse for several
-ready pairs. The mapper also tries the other end of the ready list with slower
-decay to give later interactions more weight. A trial with planned exchanges
-starts with that longer view. The winner tries the other strategy. The mapper
-ranks refinements by estimated native two-qubit count, then two-qubit depth. An
-extra SWAP can reduce the count if it fuses with a neighboring gate. For
-straight-line circuits the compiler carries distinct routes within the same
-two-SWAP margin through native synthesis, since cleanup can reverse their
-estimated order.
+trial loses, it tries the full layer from the next best distinct placement with
+less weight on later interactions. This gives the two placements different
+trade-offs between immediate and future partners.
+
+The mapper also tries the other end of the ready list with slower decay to give
+later interactions more weight. A trial with planned exchanges starts with that
+longer view. The winner tries the other strategy. The mapper ranks refinements
+by estimated native two-qubit count, then two-qubit depth. An extra SWAP can
+reduce the count if it fuses with a neighboring gate. For straight-line circuits
+the compiler carries distinct routes within the same two-SWAP margin through
+native synthesis, since cleanup can reverse their estimated order.
 
 For straight-line circuits the mapper also tries a forward route from a compact
 placement. It orders active wires and hardware sites with Cuthill–McKee and maps
