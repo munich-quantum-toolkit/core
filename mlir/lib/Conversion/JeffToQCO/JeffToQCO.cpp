@@ -22,6 +22,7 @@
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
+#include "mqt/Support/ControlFlow.h"
 
 #include "jeff/Conversion/JeffToNative/JeffToNative.h"
 #include "jeff/IR/JeffDialect.h"
@@ -481,23 +482,45 @@ static Type getClassicalStorageType(Type type, const TypeConverter* converter) {
                                                                     : Type{};
 }
 
-/// Earlier element reads and static length queries need no snapshot.
+/// Earlier reads and static length queries need no snapshot.
 ///
-/// Other users may keep old array contents live after the update.
-static bool needsArrayCopy(OpOperand& operand) {
-  auto* update = operand.getOwner();
-  return llvm::any_of(operand.get().getUses(), [&](OpOperand& use) {
-    if (&use == &operand) {
-      return false;
+/// Follow the array through region arguments and results. A read of a
+/// forwarded value must also precede the update.
+static bool needsArrayCopy(OpOperand& operand, Operation* update) {
+  if (operand.get().hasOneUse()) {
+    return false;
+  }
+  // Reads may intervene between forwarding and writing in the same block.
+  // Across regions and on backedges, stop at the local transfer.
+  auto* boundary = operand.getOwner();
+  if (boundary->getBlock() == update->getBlock() &&
+      boundary->isBeforeInBlock(update)) {
+    boundary = update;
+  }
+  llvm::SmallSetVector<Value, 8> pending;
+  pending.insert(operand.get());
+  for (size_t i = 0; i < pending.size(); ++i) {
+    for (auto& use : pending[i].getUses()) {
+      auto* user = use.getOwner();
+      if (&use == &operand ||
+          isa<jeff::IntArrayLengthOp, jeff::FloatArrayLengthOp>(user)) {
+        continue;
+      }
+      auto* ancestor = boundary->getBlock()->findAncestorOpInBlock(*user);
+      if (ancestor == nullptr || !ancestor->isBeforeInBlock(boundary)) {
+        return true;
+      }
+      if (isa<jeff::IntArrayGetIndexOp, jeff::FloatArrayGetIndexOp>(user)) {
+        continue;
+      }
+      auto successors = mqt::forwardedSuccessors(use);
+      if (successors.empty()) {
+        return true;
+      }
+      pending.insert_range(successors);
     }
-    auto* user = use.getOwner();
-    if (isa<jeff::IntArrayLengthOp, jeff::FloatArrayLengthOp>(user)) {
-      return false;
-    }
-    auto* ancestor = update->getBlock()->findAncestorOpInBlock(*user);
-    return !isa<jeff::IntArrayGetIndexOp, jeff::FloatArrayGetIndexOp>(user) ||
-           ancestor == nullptr || !ancestor->isBeforeInBlock(update);
-  });
+  }
+  return false;
 }
 
 /// Recreate an immutable initializer instead of copying its mutable storage.
@@ -575,25 +598,16 @@ static bool addArraySources(Value value, ArrayWorklist& pending) {
   }
   auto dest =
       arg ? RegionSuccessor(arg.getParentRegion()) : RegionSuccessor(owner);
-  auto inputs = branch.getSuccessorInputs(dest);
-  // Carried arguments can follow a prefix such as an induction variable.
-  auto index =
-      arg ? arg.getArgNumber() : cast<OpResult>(value).getResultNumber();
-  if (arg && !inputs.empty()) {
-    index -= cast<BlockArgument>(inputs.front()).getArgNumber();
-  }
-  if (index >= inputs.size() || inputs[index] != value) {
-    auto it = llvm::find(inputs, value);
-    if (it == inputs.end()) {
-      return false;
-    }
-    index = static_cast<unsigned>(it - inputs.begin());
+  const auto index =
+      mqt::getForwardedIndex(value, branch.getSuccessorInputs(dest));
+  if (!index) {
+    return false;
   }
   SmallVector<RegionBranchPoint> predecessors;
   branch.getPredecessors(dest, predecessors);
   for (auto point : predecessors) {
     auto operands = branch.getSuccessorOperands(point, dest);
-    pending.insert(operands.slice(index, 1).getBase());
+    pending.insert(operands.slice(*index, 1).getBase());
   }
   return !predecessors.empty();
 }
@@ -604,7 +618,7 @@ static OpOperand* findSharedArrayUse(OpOperand& update) {
   pending.insert(&update);
   for (size_t i = 0; i < pending.size(); ++i) {
     auto& use = *pending[i];
-    if (needsArrayCopy(use)) {
+    if (needsArrayCopy(use, update.getOwner())) {
       if (use.getOwner()->isAncestor(update.getOwner()) &&
           rematerializeArrayLiteral(use)) {
         continue;
