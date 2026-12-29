@@ -2909,6 +2909,20 @@ TEST_F(MappingPassFixture, AccountForDisplacedQubits) {
                  /*expectedSwaps=*/2);
 }
 
+TEST_F(MappingPassFixture, EmbedChangingInteractions) {
+  const auto line = getLineTarget(4);
+  // The triangle on 0, 2, 3 cannot fit. Start in order 1, 0, 3, 2 and
+  // exchange 0 and 3 before the last gate to realize it with one SWAP.
+  const SmallVector<std::pair<size_t, size_t>> gates{
+      {0, 1}, {2, 3}, {0, 3}, {2, 3}, {0, 2},
+  };
+  auto program =
+      makeRoutingBasisProgram(context.get(), false, false, 1U, gates, 4);
+  checkRouteCost(
+      *program, line,
+      MappingPassOptions{.niterations = 0, .ntrials = 3, .seed = 42});
+}
+
 TEST_F(MappingPassFixture, RouteThreeIndependentPairsOnALine) {
   // Three rounds of disjoint interactions give each wire three partners.
   const auto line = llvm::cantFail(CompilerTarget::create(

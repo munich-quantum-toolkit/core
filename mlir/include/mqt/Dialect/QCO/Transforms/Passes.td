@@ -566,10 +566,15 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     many constraints per remaining site. A separate budget bounds
     propagation beyond immediate neighbors. If the search runs out of
     assignments, the greedy layout can complete a partial embedding.
-    A bipartite target cannot contain an odd cycle. If all program qubits
-    form one odd cycle, the mapper can try a cycle with one fewer vertex
-    and place the last wire next to it. This leaves one interaction at
-    distance two.
+    A bipartite target cannot contain an odd cycle. For straight-line
+    circuits with such a cycle, the mapper can embed positions instead
+    of wires. It scans the interactions in order. When an edge would
+    close a triangle, it exchanges two occupants on an existing edge
+    so the other edge can serve the interaction. If the resulting graph
+    fits, the mapper scores this route alongside the other starts.
+    If all program qubits form one odd cycle, the mapper can also try
+    a cycle with one fewer vertex and place the last wire next to it.
+    This leaves one interaction at distance two.
     A complete embedding skips trials when scoring SWAPs or when only one
     distinct layout remains. When comparing layouts by native cost, the mapper
     scores a complete embedding in one forward traversal. On a target with
@@ -590,24 +595,23 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     to enough neighbors to fit the program. It considers more distant
     sites as the interaction weight grows.
 
-    The `ntrials` option sets the number of starting layouts to generate.
+    The `ntrials` option limits the number of starting layouts.
     The primary trial starts from an embedding, a greedy layout or the
-    identity. If a slot remains, the mapper tries the identity and fills
-    the remaining slots with seeded random layouts.
-    A distinct embedding can replace the last random start. When no embedding
-    fills that slot, the mapper tries up to four exchanges
-    in the greedy layout. A budget of one million pair and neighbor visits
-    limits the number of complete exchange sweeps.
-    Each exchange reduces the sum of interaction frequencies times site
-    distances and may move a qubit to an unused site. A distinct improved
-    layout replaces the last distinct random start.
-    It refines each distinct starting layout once. Each trial performs up to
-    `niterations` rounds of forward and backward routing, stopping when
-    a forward traversal needs no SWAPs or a round returns to its starting
-    layout. If the entry block has no two-qubit gates and its only control
-    flow is `scf.for`, a forward traversal suffices. Each loop restores its
-    incoming layout. With zero rounds the mapper compares the starting
-    layouts directly.
+    identity. If a slot remains, the mapper tries the identity.
+
+    With at least three trials, the mapper can also try another embedding
+    or up to four exchanges in the greedy layout. Each exchange reduces
+    the sum of interaction frequencies times site distances and may move
+    a qubit to an unused site. A budget of one million pair and neighbor
+    visits limits the number of complete exchange sweeps. Seeded random
+    layouts fill the remaining slots.
+
+    Each distinct start gets up to `niterations` rounds of forward and
+    backward routing. A trial stops when a forward traversal needs no
+    SWAPs or a round returns to its starting layout. If the entry block
+    has no two-qubit gates and its only control flow is `scf.for`, a
+    forward traversal suffices. Each loop restores its incoming layout.
+    With zero rounds the mapper compares the starting layouts directly.
 
     Each trial refines its layout independently. Its last forward traversal
     can stop once the cost exceeds its best score. The mapper excludes
@@ -636,10 +640,11 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     allows both ends to move in parallel after their pending runs.
 
     If the primary trial loses, the mapper also tries the full layer
-    from the next best distinct placement. The mapper tries a second
-    pair search from the other end of the ready list, with decay 0.8
-    and twice the fusion weight in the forward pass. If this changes
-    the placement, it tries a longer window. Wide circuits can also try
+    from the next best distinct placement. A second pair strategy starts
+    at the other end of the ready list with decay 0.8 and doubles the
+    fusion weight in the forward pass. It tries a longer window if the
+    placement changes. A trial with planned exchanges starts with this
+    strategy. The winner tries the other strategy. Wide circuits can try
     this window directly. It counts up to one additional interaction
     per program qubit and weights layers by `1 / (1 + i)`. The other
     layer and window searches use equal weights.

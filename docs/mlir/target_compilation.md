@@ -809,6 +809,14 @@ its inverse, with no other two-qubit interactions. The mapper places the rest of
 the circuit first and uses the tree only if every interaction fits on an
 adjacent pair. The same rule works with all CNOTs reversed.
 
+On a bipartite device, three wires cannot all be neighbors. They can still meet
+in sequence. For example, positions $a$–$b$–$c$ support the first two
+interactions $ab$ and $bc$. Exchanging the occupants of $a$ and $b$ lets the
+original partners $a$ and $c$ meet on the second edge. The mapper can build this
+graph of positions in circuit order, favoring exchanges that keep more future
+partners adjacent. When it finds an embedding, it replays the exchanges as a
+candidate within the existing trial limit.
+
 A few conflicting pairs can prevent placement of an entire circuit. For example,
 adding a diagonal to a square creates triangles that cannot fit a square grid.
 The mapper can leave conflicting pairs to the router and place the rest. It can
@@ -892,11 +900,13 @@ the full layer and the fixed window from the winning placement. If the primary
 trial loses, the mapper also tries the full layer from the next best distinct
 placement. A placement that works well for one pair can be worse for several
 ready pairs. The mapper also tries the other end of the ready list with slower
-decay to give later interactions more weight. The mapper ranks refinements by
-estimated native two-qubit count, then two-qubit depth. An extra SWAP can reduce
-the count if it fuses with a neighboring gate. For straight-line circuits the
-compiler carries distinct routes within the same two-SWAP margin through native
-synthesis, since cleanup can reverse their estimated order.
+decay to give later interactions more weight. A trial with planned exchanges
+starts with that longer view. The winner tries the other strategy. The mapper
+ranks refinements by estimated native two-qubit count, then two-qubit depth. An
+extra SWAP can reduce the count if it fuses with a neighboring gate. For
+straight-line circuits the compiler carries distinct routes within the same
+two-SWAP margin through native synthesis, since cleanup can reverse their
+estimated order.
 
 For straight-line circuits the mapper also tries a forward route from a compact
 placement. It orders active wires and hardware sites with Cuthill–McKee and maps
