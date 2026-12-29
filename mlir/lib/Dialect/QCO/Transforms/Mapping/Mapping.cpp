@@ -79,6 +79,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <iterator>
 #include <limits>
 #include <memory>
@@ -1031,7 +1032,6 @@ private:
         previous->superseded = true;
       }
       previous = node;
-      ++used;
 
       // Score each child in the parent's row. The front sites always
       // come from the child, so only the displaced spectator needs restoring.
@@ -1050,12 +1050,13 @@ private:
         row[label] = to;
       }
       const auto priority = searchPriority(cost, alpha, standalone, remaining);
-      queue.push({.node = node, .priority = priority});
+      queue.emplace(priority, used);
+      ++used;
     }
 
     [[nodiscard]] Node* pop() {
       while (!queue.empty()) {
-        Node* node = queue.top().node;
+        auto* node = &nodes[queue.top().second];
         queue.pop();
 
         // Descendants can still refer to the replaced path.
@@ -1085,16 +1086,9 @@ private:
     size_t used = 0;
     size_t budget;
 
-    struct Entry {
-      Node* node;
-      float priority;
-      bool operator<(const Entry& other) const {
-        return priority > other.priority;
-      }
-    };
-
-    // Heap comparisons only need the priority, not the layout.
-    llvm::PriorityQueue<Entry> queue;
+    // Break priority ties by insertion order using the node index.
+    using Entry = std::pair<float, size_t>;
+    llvm::PriorityQueue<Entry, std::vector<Entry>, std::greater<>> queue;
 
     bool isEqual(const Node* a, const Node* b) {
       if (a->layoutHash != b->layoutHash || a->front != b->front) {
