@@ -2042,8 +2042,7 @@ private:
                         env.sites(trial)};
     };
     auto* winner = std::ranges::min_element(trials, {}, rank);
-    if (winner->route.swaps.empty() || !refineWinner || trials.size() == 1 ||
-        winner->score->first == std::numeric_limits<size_t>::max()) {
+    if (winner->route.swaps.empty() || !refineWinner || trials.size() == 1) {
       return std::move(*winner);
     }
 
@@ -2917,7 +2916,7 @@ private:
           if constexpr (Direction == WireDirection::Forward) {
             llvm::append_range(path.swaps, swaps);
             path.ends.push_back(path.swaps.size());
-          } else if (state.costs && !env.plan.hasControlFlow()) {
+          } else if (!env.plan.hasControlFlow()) {
             llvm::append_range(path.swaps, swaps);
           }
         }

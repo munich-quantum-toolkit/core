@@ -865,10 +865,9 @@ across commuting gates, can change the final count.
 Trials share numeric gate matrices and compute Weyl coordinates on demand. They
 also share gate costs when these are independent of the routing edge. Each trial
 evaluates fusion and refines its layout independently. A backward traversal can
-find a cheaper route as well as a new layout. For straight-line circuits with
-native estimates, the mapper replays promising SWAP sequences in forward order
-before comparing them. This accounts for gates that become executable earlier in
-that direction.
+find a cheaper route as well as a new layout. For straight-line circuits, the
+mapper replays promising SWAP sequences in forward order before comparing them.
+This accounts for gates that become executable earlier in that direction.
 
 The first starting layout is the primary one. It can be an embedding, a greedy
 placement or the identity. Ties favor this trial. For other ties the mapper
@@ -892,8 +891,8 @@ If several layouts compete and the winner still needs SWAPs, the mapper can
 refine it under the same round limit. It can choose which ready pair to bring
 together first, considering SWAP count, distances to later partners and the
 estimated depth at which the pair can meet. It applies the same strategy inside
-branches and loops, counting each body once. This requires a native cost
-estimate, nonzero lookahead, refinement rounds and search storage.
+branches and loops, counting each body once. This requires nonzero lookahead,
+refinement rounds and search storage.
 
 A fixed window can omit some ready pairs on wide circuits. The mapper tries both
 the full layer and the fixed window from the winning placement. If the primary
@@ -905,9 +904,10 @@ The mapper also tries the other end of the ready list with slower decay to give
 later interactions more weight. A trial with planned exchanges starts with that
 longer view. The winner tries the other strategy. The mapper ranks refinements
 by estimated native two-qubit count, then two-qubit depth. An extra SWAP can
-reduce the count if it fuses with a neighboring gate. For straight-line circuits
-the compiler carries distinct routes within the same two-SWAP margin through
-native synthesis, since cleanup can reverse their estimated order.
+reduce the count if it fuses with a neighboring gate. Without native estimates,
+the mapper compares SWAP counts. For straight-line circuits the compiler carries
+distinct routes within the same two-SWAP margin through native synthesis, since
+cleanup can reverse their estimated order.
 
 For straight-line circuits the mapper also tries a forward route from a compact
 placement. It orders active wires and hardware sites with Cuthill–McKee and maps

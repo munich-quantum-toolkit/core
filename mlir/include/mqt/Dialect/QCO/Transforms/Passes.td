@@ -613,21 +613,19 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     forward traversal suffices. Each loop restores its incoming layout.
     With zero rounds the mapper compares the starting layouts directly.
 
-    Each trial refines its layout independently. Its last forward traversal
-    can stop once the cost exceeds its best score. The mapper excludes
-    gates that can still fuse and keeps ties for further refinement.
-    A backward traversal can also find a better route. On straight-line
-    programs with native scores, the mapper can reverse its SWAP sequence.
-    It scores the result in forward order, releasing ready gates after
-    each SWAP, before replacing the incumbent.
+    The last forward traversal can stop once the cost exceeds the best
+    score in that trial. This comparison excludes gates that can still
+    fuse. On straight-line programs the mapper can also reverse the SWAP
+    sequence of a promising backward traversal. It scores the result in
+    forward order, releasing ready gates after each SWAP.
 
     The mapper records the SWAPs found by each search and replays the
     winning searches in traversal order across all regions. It reconciles
     branch layouts and restores loop layouts at the same boundaries.
     If several layouts were scored and the winner still needs SWAPs, the
     mapper can refine it for up to `niterations` rounds. It uses the same
-    strategy in nested regions and counts each body once. This requires a
-    native cost estimate, nonzero lookahead and search storage.
+    strategy in nested regions and counts each body once. Refinement
+    requires nonzero lookahead and search storage.
 
     Layer refinement can choose any ready pair. It considers the ready
     layer and up to `nlookahead` later interactions, with at most one more
@@ -671,9 +669,9 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     native comparison unless the plan saves more than two SWAPs and more
     than their estimated two-qubit cost against the previous winner.
 
-    All refinements rank routes by estimated native two-qubit count, then
-    by estimated two-qubit depth. A route can use more SWAPs if fusion
-    reduces its native cost.
+    Refinements rank routes by estimated native two-qubit count, then by
+    estimated two-qubit depth. A route can use more SWAPs if fusion
+    reduces its native cost. Without native estimates, fewer SWAPs win.
 
     The default is two refinement rounds. The default trial count is the
     number of logical CPUs available to LLVM, with a minimum of eight.

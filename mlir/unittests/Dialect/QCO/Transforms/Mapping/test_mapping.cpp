@@ -2816,6 +2816,14 @@ static OwningOpRef<ModuleOp> makeRoutingBasisProgram(
   });
 }
 
+TEST_F(MappingPassFixture, RefineWithoutNativeCosts) {
+  const auto line = getLineTarget(4);
+  // The triangle forces one exchange. A second one is avoidable.
+  auto program = makeRoutingBasisProgram(context.get(), false, false, 1,
+                                         {{1, 2}, {3, 2}, {3, 1}, {0, 3}}, 4);
+  checkRouteCost(*program, line, MappingPassOptions{.ntrials = 2, .seed = 42});
+}
+
 TEST_F(MappingPassFixture, RetainImprovementAtRepeatedEndLayout) {
   const auto line = getLineTarget(3);
   // The triangle needs at least one SWAP. The return traversal places
