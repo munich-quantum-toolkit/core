@@ -22,6 +22,7 @@
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
+#include "mqt/Support/ControlFlow.h"
 
 #include "jeff/Conversion/JeffToNative/JeffToNative.h"
 #include "jeff/IR/JeffDialect.h"
@@ -481,23 +482,36 @@ static Type getClassicalStorageType(Type type, const TypeConverter* converter) {
                                                                     : Type{};
 }
 
-/// Earlier element reads and static length queries need no snapshot.
+/// Earlier reads and static length queries need no snapshot.
 ///
-/// Other users may keep old array contents live after the update.
+/// Follow the array through region arguments and results. A read of a
+/// forwarded value must also precede the update.
 static bool needsArrayCopy(OpOperand& operand) {
   auto* update = operand.getOwner();
-  return llvm::any_of(operand.get().getUses(), [&](OpOperand& use) {
-    if (&use == &operand) {
-      return false;
+  llvm::SmallSetVector<Value, 8> pending;
+  pending.insert(operand.get());
+  for (size_t i = 0; i < pending.size(); ++i) {
+    for (auto& use : pending[i].getUses()) {
+      auto* user = use.getOwner();
+      if (&use == &operand ||
+          isa<jeff::IntArrayLengthOp, jeff::FloatArrayLengthOp>(user)) {
+        continue;
+      }
+      auto* ancestor = update->getBlock()->findAncestorOpInBlock(*user);
+      if (ancestor == nullptr || !ancestor->isBeforeInBlock(update)) {
+        return true;
+      }
+      if (isa<jeff::IntArrayGetIndexOp, jeff::FloatArrayGetIndexOp>(user)) {
+        continue;
+      }
+      auto successors = mqt::forwardedSuccessors(use);
+      if (successors.empty()) {
+        return true;
+      }
+      pending.insert_range(successors);
     }
-    auto* user = use.getOwner();
-    if (isa<jeff::IntArrayLengthOp, jeff::FloatArrayLengthOp>(user)) {
-      return false;
-    }
-    auto* ancestor = update->getBlock()->findAncestorOpInBlock(*user);
-    return !isa<jeff::IntArrayGetIndexOp, jeff::FloatArrayGetIndexOp>(user) ||
-           ancestor == nullptr || !ancestor->isBeforeInBlock(update);
-  });
+  }
+  return false;
 }
 
 /// Recreate an immutable initializer instead of copying its mutable storage.

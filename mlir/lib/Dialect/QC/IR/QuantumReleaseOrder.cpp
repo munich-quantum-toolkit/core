@@ -10,6 +10,7 @@
 
 #include "mqt/Dialect/QC/IR/QCDialect.h"
 #include "mqt/Dialect/QC/IR/QCOps.h"
+#include "mqt/Support/ControlFlow.h"
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
@@ -118,41 +119,6 @@ static RegionBranchOpInterface getRegionBranch(Value value) {
 static bool isForwarded(Value value) {
   return isCFGArgument(dyn_cast<BlockArgument>(value)) ||
          getRegionBranch(value);
-}
-
-// Follow the operand on its own edge. Different arms can yield different
-// references to the same result.
-static SmallVector<Value, 1> forwardedSuccessors(OpOperand& operand) {
-  auto* user = operand.getOwner();
-  if (auto branch = dyn_cast<BranchOpInterface>(user)) {
-    if (auto arg =
-            branch.getSuccessorBlockArgument(operand.getOperandNumber())) {
-      return {*arg};
-    }
-    return {};
-  }
-  auto branch = dyn_cast<RegionBranchOpInterface>(user);
-  auto point = RegionBranchPoint::parent();
-  if (auto terminator = dyn_cast<RegionBranchTerminatorOpInterface>(user)) {
-    branch = dyn_cast_or_null<RegionBranchOpInterface>(user->getParentOp());
-    point = terminator;
-  }
-  SmallVector<Value, 1> values;
-  if (branch) {
-    SmallVector<RegionSuccessor> successors;
-    branch.getSuccessorRegions(point, successors);
-    for (auto dest : successors) {
-      auto operands = branch.getSuccessorOperands(point, dest);
-      if (!operands.empty()) {
-        auto offset =
-            operand.getOperandNumber() - operands.getBeginOperandIndex();
-        if (offset < operands.size()) {
-          values.push_back(branch.getSuccessorInputs(dest)[offset]);
-        }
-      }
-    }
-  }
-  return values;
 }
 
 static void getForwardedInputs(Value value, SmallVectorImpl<Value>& inputs) {
@@ -314,7 +280,7 @@ const ReferenceBuffer* ReleaseAnalysis::getBuffer(Value storage) {
         }
       } else if (user->getNumRegions() != 0 ||
                  user->hasTrait<OpTrait::IsTerminator>()) {
-        for (auto successor : forwardedSuccessors(use)) {
+        for (auto successor : mlir::mqt::forwardedSuccessors(use)) {
           if (getStorageSource(successor) != storage) {
             buffer.ambiguousForwarding = true;
           } else if (visited.insert(successor).second) {
@@ -531,7 +497,7 @@ static LogicalResult verifyQuantumRelease(Operation* operation, Value reference,
       }
       if (user->getNumRegions() != 0 ||
           user->hasTrait<OpTrait::IsTerminator>()) {
-        for (auto successor : forwardedSuccessors(use)) {
+        for (auto successor : mlir::mqt::forwardedSuccessors(use)) {
           if (auto argument = dyn_cast<BlockArgument>(successor);
               isCFGArgument(argument)) {
             if (analysis.getForwardedSource(argument) ||
