@@ -31,23 +31,24 @@ def compile_benchmarks() -> None:
     devices = qdmi.Session()
     heron = CompilerTarget.from_device(devices.get_device("mqt.sc.ibm.heron"))
     emerald = CompilerTarget.from_device(devices.get_device("mqt.sc.iqm.emerald"))
+    sites = 100
     gate = CompilerTarget.OperationCapability
-    ring = CompilerTarget(
-        100,
-        connectivity=CompilerTarget.Connectivity([(i, (i + 1) % 100) for i in range(100)]),
-        native_operations=CompilerTarget.NativeOperations([
-            gate("rz", 1, 1),
-            gate("sx", 1, 0),
-            gate("x", 1, 0),
-            gate("ecr", 2, 0),
-            gate("measure", 1, 0),
-        ]),
+
+    def target(connectivity: CompilerTarget.Connectivity, *gates: CompilerTarget.OperationCapability) -> CompilerTarget:
+        return CompilerTarget(
+            sites,
+            connectivity=connectivity,
+            native_operations=CompilerTarget.NativeOperations([*gates, gate("measure", 1, 0)]),
+        )
+
+    # Use the native gates and angle bounds reported by Braket for AQT and IonQ.
+    complete = CompilerTarget.Connectivity.all_to_all()
+    aqt = target(complete, gate("prx", 1, 2), gate("rz", 1, 1), gate("xx", 2, 1))
+    ionq = target(complete, gate("gpi", 1, 1), gate("gpi2", 1, 1), gate("zz", 2, 1, parameter_bounds=[(0, np.pi / 2)]))
+    ring = target(
+        CompilerTarget.Connectivity([(i, (i + 1) % sites) for i in range(sites)]), gate("u", 1, 3), gate("cz", 2, 0)
     )
-    complete = CompilerTarget(
-        100,
-        connectivity=CompilerTarget.Connectivity.all_to_all(),
-        native_operations=CompilerTarget.NativeOperations([gate("u", 1, 3), gate("cx", 2, 0), gate("measure", 1, 0)]),
-    )
+
     routing = bench.routing.Routing(heron, depth=36, swaps=5)
     qft = bench.qft.QFT(bench.qft.Options(qubits=80, period_exponent=13))
     adder = bench.ripple_carry_adder.RippleCarryAdder(
@@ -61,19 +62,17 @@ def compile_benchmarks() -> None:
     options = mlir.CompilationOptions(seed=42)
     compile_program(routing.generate(), target=heron, output=OutputFormat.OPENQASM3, options=options)
     compile_program(qft.generate(), target=heron, output=OutputFormat.QIR_BASE, options=options).to_bitcode()
-    compile_program(adder.generate(), target=ring, output=OutputFormat.OPENQASM3, options=options)
+    compile_program(adder.generate(), target=ring, output=OutputFormat.OPENQASM2, options=options)
+    compile_program(adder.generate(), target=aqt, output=OutputFormat.OPENQASM3, options=options)
     if find_spec("qiskit") is not None:
+        # OpenQASM 2 resolves the dynamic qubit indices before Qiskit export.
         circuit = compile_program(max_cut.to_openqasm2(copy=True), output=OutputFormat.QISKIT)
         compile_program(circuit, target=heron, output=OutputFormat.QPY, options=options)
 
-    compile_program(max_cut, target=complete, output=OutputFormat.OPENQASM2, options=options)
+    compile_program(max_cut, target=ionq, output=OutputFormat.OPENQASM3, options=options)
     compile_program(vqe, target=emerald, output=OutputFormat.IQM_JSON, options=options)
 
-    device = qdmi.open_ddsim_device(100)
-    compiled = compile_program(adder.generate(), target=device)
-    job = mlir.submit_program(compiled, target=device, num_shots=1024, seed=42)
-    job.wait()
-    counts = compiled.decode_counts(job.get_counts(), 1024)
+    counts = mlir.sample(adder.generate(), target=qdmi.open_ddsim_device(sites), shots=1024, seed=42)
     assert counts == {adder.expected_result: 1024}
 
     # The console script compiles in the extension and simulates in the native executable.
@@ -134,15 +133,20 @@ def verify_benchmarks() -> None:
         (128, VerificationMethod.ZX),
     ):
         hopping = bench.hopping.Hopping([(i, i + 1) for i in range(width - 1)])
-        before = compile_program(hopping.generate(), output=OutputFormat.QCO)
+        before = hopping.generate().to_qco()
         after = compile_program(before, target=hopping.target, output=OutputFormat.QCO_OPTIMIZED, copy=True)
         result = before.verify(after, method=method)
         assert result.verdict == mlir.VerificationVerdict.EQUIVALENT, result.verdict
+
     qft = bench.qft.QFT(bench.qft.Options(qubits=40, period_exponent=9))
-    source = qft.generate().to_openqasm2()
-    optimized = compile_program(source, output=OutputFormat.QCO_OPTIMIZED)
-    result = mlir.verify(
-        source, optimized, method=VerificationMethod.ZX, relation=mlir.VerificationRelation.TERMINAL_PROBABILITIES
+    # Flatten the QFT loops once for both verifiers.
+    source = compile_program(qft.generate().to_openqasm2(), output=OutputFormat.QCO)
+    optimized = compile_program(source, output=OutputFormat.QCO_OPTIMIZED, copy=True)
+    relation = mlir.VerificationRelation.TERMINAL_PROBABILITIES
+    result = source.verify(optimized, method=VerificationMethod.ZX, relation=relation)
+    assert result.verdict == mlir.VerificationVerdict.EQUIVALENT, result.verdict
+    result = source.verify(
+        optimized, method=VerificationMethod.ALTERNATING, relation=relation, zero_inputs=range(qft.options.qubits)
     )
     assert result.verdict == mlir.VerificationVerdict.EQUIVALENT, result.verdict
 
