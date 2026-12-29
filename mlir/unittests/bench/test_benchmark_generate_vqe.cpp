@@ -8,6 +8,7 @@
  * Licensed under the MIT License
  */
 
+#include "bench/Evaluation.hpp"
 #include "bench/VQE.hpp"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
@@ -25,6 +26,13 @@
 namespace mqt::bench {
 
 using ::mqt::test::value;
+
+template <>
+void test::expectReference(const VQE& benchmark, const Counts& counts) {
+  // For one qubit, the rotations add. Enumerating two X shots per shift
+  // gives this mean after three sweeps at depth two.
+  EXPECT_NEAR(value(benchmark.evaluate(counts)).meanEnergy, -0.9675407, 0.055);
+}
 
 TEST(GenerateProgramTest, SamplesVQEAfterJeffRoundTrip) {
   const auto benchmark = value(VQE::create({.qubits = 2, .trainingShots = 2}));

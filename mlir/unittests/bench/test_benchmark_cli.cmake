@@ -43,8 +43,8 @@ endif()
 
 run_success("benchmark listing" list_output "${CLI}" bench list)
 string(JSON benchmark_count LENGTH "${list_output}" benchmarks)
-if(benchmark_count EQUAL 0)
-  message(FATAL_ERROR "list returned no benchmarks")
+if(NOT benchmark_count EQUAL 28)
+  message(FATAL_ERROR "list returned ${benchmark_count} benchmarks instead of 28")
 endif()
 
 run_success("multiplexer description" describe_output "${CLI}" bench describe multiplexer)
