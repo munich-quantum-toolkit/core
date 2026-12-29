@@ -820,6 +820,14 @@ and each other loop body contributes once. These weights guide placement without
 predicting execution frequencies. If the search runs out of budget, the mapper
 can complete a partial placement greedily.
 
+For each program qubit, greedy placement minimizes the weighted distance to its
+partners that already have a site. To break ties, it sums distances from each
+candidate site to the other sites. It caps these distances one hop beyond the
+smallest radius that fits the program. This reduces the influence of distant
+links on short circuits. For a program with $n$ qubits and total interaction
+weight $W$ on $H$ sites, the cap grows by $\lfloor W / \max(H, n^2) \rfloor$
+hops. Longer routes can then make use of more of the device.
+
 The mapper records the operations on each program wire once. Layout trials and
 final SWAP insertion use the same records, including the gates before, inside
 and after a branch or loop. Lookahead stops at each control-flow operation that

@@ -2024,10 +2024,18 @@ private:
     const DistanceMatrix distances(env);
     SmallVector<std::pair<size_t, size_t>> siteRank;
     siteRank.reserve(nhardware);
+    // Break ties within the smallest neighborhood that fits the program.
+    // Repeated interactions can take the route farther from its start.
+    const size_t extra = totalWeight / std::max(nhardware, nprogram * nprogram);
+    const auto last = std::max<size_t>(1, nprogram) - 1;
+    SmallVector<uint32_t> row;
     for (size_t hw = 0; hw < nhardware; ++hw) {
+      row.assign(env.hops.slice(hw * nhardware, nhardware));
+      std::ranges::nth_element(row, row.begin() + last);
+      const size_t limit = row[last] + 1 + extra;
       size_t centrality = 0;
-      for (size_t other = 0; other < nhardware; ++other) {
-        centrality += distances(hw, other);
+      for (const auto distance : row) {
+        centrality += std::min<size_t>(distance, limit);
       }
       siteRank.emplace_back(centrality, nhardware - env.neighbors[hw].size());
     }

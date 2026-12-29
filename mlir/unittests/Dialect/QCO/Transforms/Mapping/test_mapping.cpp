@@ -372,13 +372,14 @@ protected:
     return runMapping(moduleOp, options);
   }
 
-  static void checkTriangleRoute(ModuleOp moduleOp, const CompilerTarget& line,
+  static void checkTriangleRoute(ModuleOp moduleOp,
+                                 const CompilerTarget& target,
                                  const MappingPassOptions& options) {
     const auto expected = qco::sample(getEntryPoint(moduleOp), 1, 42);
     ASSERT_TRUE(succeeded(expected));
-    ASSERT_TRUE(succeeded(runMapping(moduleOp, line, options)));
+    ASSERT_TRUE(succeeded(runMapping(moduleOp, target, options)));
     EXPECT_TRUE(succeeded(verifyLinearity(moduleOp)));
-    EXPECT_TRUE(isExecutable(getEntryPoint(moduleOp), line));
+    EXPECT_TRUE(isExecutable(getEntryPoint(moduleOp), target));
     size_t swaps = 0;
     moduleOp.walk([&](SWAPOp) { ++swaps; });
     EXPECT_EQ(swaps, 1U);
@@ -2824,6 +2825,32 @@ TEST_F(MappingPassFixture, RetainImprovementAtRepeatedEndLayout) {
                            .ntrials = 1,
                            .searchMemoryLimit = 0,
                        });
+  }
+}
+
+TEST_F(MappingPassFixture, AccountForRepeatedInteractionsOnLongArm) {
+  const auto target = llvm::cantFail(CompilerTarget::create(
+      7,
+      Connectivity::fromCouplings(
+          {{0, 1}, {0, 2}, {0, 3}, {3, 4}, {4, 5}, {5, 6}}),
+      NativeOperations::unrestricted()));
+  // The long arm shifts the center away from the junction. Favor the
+  // junction for the short circuit and keep the repeated pair together
+  // for the long one. One SWAP suffices to close the triangle in both.
+  for (const size_t repeats : {0U, 16U}) {
+    SmallVector<std::pair<size_t, size_t>> gates{
+        {0, 3},
+        {0, 1},
+        {1, 2},
+        {0, 2},
+    };
+    for (size_t i = 0; i < repeats; ++i) {
+      gates.append({{1, 2}, {2, 1}});
+    }
+    auto moduleOp =
+        makeRoutingBasisProgram(context.get(), false, false, 1U, gates, 4);
+    checkTriangleRoute(*moduleOp, target,
+                       MappingPassOptions{.niterations = 0, .ntrials = 1});
   }
 }
 
