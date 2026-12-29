@@ -94,7 +94,9 @@ FailureOr<double> checkDenseUnitary(llvm::ArrayRef<std::complex<double>> values,
       values.size() % dimension != 0) {
     return failure();
   }
-  double error = 0.;
+  // The Gram defect is Hermitian. Its maximum absolute row sum bounds
+  // its spectral norm, and each off-diagonal entry contributes to two rows.
+  SmallVector<double, 4> rowSums(dimension, 0.);
   for (size_t lhsColumn = 0; lhsColumn < dimension; ++lhsColumn) {
     for (size_t rhsColumn = lhsColumn; rhsColumn < dimension; ++rhsColumn) {
       std::complex<double> innerProduct{};
@@ -108,10 +110,13 @@ FailureOr<double> checkDenseUnitary(llvm::ArrayRef<std::complex<double>> values,
       if (!std::isfinite(deviation) || deviation > DENSE_UNITARY_TOLERANCE) {
         return failure();
       }
-      error = std::max(error, deviation);
+      rowSums[lhsColumn] += deviation;
+      if (lhsColumn != rhsColumn) {
+        rowSums[rhsColumn] += deviation;
+      }
     }
   }
-  return error;
+  return std::ranges::max(rowSums);
 }
 
 bool isExactIdentityMatrix(ElementsAttr matrixAttr) {

@@ -388,7 +388,7 @@ struct Comparison {
         // 3e before using unitarity for an inverse or discarding outputs.
         if ((automatic && !circuit.pending.empty()) || readout || sampling ||
             (alternating && !gate.targets.empty())) {
-          uncertainty += 3. * static_cast<double>(dimension) * *defect;
+          uncertainty += 3. * *defect;
           if (!automatic && uncertainty > NUMERICAL_GUARD / 2.) {
             return interrupt();
           }
