@@ -49,6 +49,8 @@ add_library(
     XAS.cpp)
 target_link_libraries(
   MQTBenchmarkPrograms
-  PUBLIC MQT::CoreBench MLIRQCProgramBuilder MLIRArithDialect MLIRMathDialect MLIRTensorDialect
-  PRIVATE MQTCompilerTarget MLIRBufferizationDialect MLIRMemRefDialect)
+  PUBLIC MQT::CoreBench MLIRQCProgramBuilder
+  PRIVATE
+    MQTCompilerTarget MLIRArithDialect MLIRBufferizationDialect MLIRMathDialect MLIRMemRefDialect
+    MLIRTensorDialect)
 mqt_mlir_target_use_project_options(MQTBenchmarkPrograms)
