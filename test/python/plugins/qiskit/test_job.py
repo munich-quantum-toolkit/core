@@ -116,7 +116,7 @@ def test_batch_order_and_repeated_reads(recording_backend: RecordingBackend, *, 
         handle.get_counts.return_value = {f"{index:02b}": 4}
         handle.check.side_effect = [Job.Status.DONE]
         handle.wait.side_effect = lambda: (events.append("wait"), True)[1]
-    result = job.result()
+    result = job.result(max_workers=8)
     assert events.count("wait") == 3
     assert events.count("id") == 1
     assert [result.get_counts(circuit.name) for circuit in circuits] == [{"00": 4}, {"01": 4}, {"10": 4}]

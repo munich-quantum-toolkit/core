@@ -181,7 +181,7 @@ def test_tracker_cannot_submit_pending_shot_copy(ddsim_device: partial[QDMIDevic
     job = device.last_job
     assert job is not None
     job.submit()
-    assert job.result() == ({"1": 2}, {"1": 3})
+    assert job.result(max_workers=8) == ({"1": 2}, {"1": 3})
     assert device.submitted_jobs == 2
 
 

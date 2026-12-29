@@ -194,6 +194,9 @@ a circuit with classical bits, the adapter derives counts from the individual
 samples. A circuit with no classical bits returns empty counts and, when
 requested, an empty memory list.
 
+For batches split across several jobs, see
+[concurrent result collection](driver.md#concurrent-result-collection).
+
 Results use Qiskit's classical-bit order (`clbits[0]` on the right), preserving
 leading zeros and correlations across registers. When concatenating the
 registers gives exactly `circuit.clbits`, spaces separate registers in counts
