@@ -629,13 +629,13 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     strategy in nested regions and counts each body once. Refinement
     requires nonzero lookahead and search storage.
 
-    Layer refinement can choose any ready pair. It considers the ready
-    layer and up to `nlookahead` later interactions, with at most one more
-    interaction than there are program qubits. Window refinement can
-    instead omit ready pairs beyond the fixed window. Both account for
-    the cost of moving different pairs. A SWAP can shorten two ready
-    interactions by one hop each, so the mapper charges `2 * alpha` per
-    SWAP. When comparing pairs with native estimates it adds a quarter
+    Layer refinement scores the ready layer and up to `nlookahead` later
+    interactions, with at most one more interaction than there are program
+    qubits. Window refinement can omit ready pairs beyond the fixed window.
+    Both choose among the first `1 + 2 * nlookahead` ready pairs.
+    A SWAP can shorten two ready interactions by one hop each, so
+    the mapper charges `2 * alpha` per SWAP. When comparing pairs
+    with native estimates it adds a quarter
     of their earliest estimated meeting time in SWAPs. This estimate
     allows both ends to move in parallel after their pending runs.
 

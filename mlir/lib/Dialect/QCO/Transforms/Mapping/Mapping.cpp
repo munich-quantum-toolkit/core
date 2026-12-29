@@ -2956,9 +2956,13 @@ private:
         }
         ahead.preview<Direction>(live, state, env, limit);
         ArrayRef<QubitIndexPair> window = ahead.lookahead.window;
-        const auto ready = state.focus == Focus::Pair
-                               ? size_t{1}
-                               : std::min(window.size(), live.deferred.size());
+        // A later interaction can touch two different ready pairs. Limit
+        // the candidates to that scale but still score the whole window.
+        const auto count = std::min(window.size(), live.deferred.size());
+        const auto extra = state.focus == Focus::Pair
+                               ? 0
+                               : std::min(count, nlookahead.getValue());
+        const auto ready = std::min(count, 1 + 2 * extra);
         const auto swaps = search(window, ready, state, arena, env,
                                   Direction == WireDirection::Forward);
         insertSWAPs<Mode>(swaps, state, arena, rewriter);

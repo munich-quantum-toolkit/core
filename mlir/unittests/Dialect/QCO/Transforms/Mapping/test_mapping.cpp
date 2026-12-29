@@ -3828,16 +3828,13 @@ TEST_F(MappingPassFixture, LookaheadAllocationFollowsCircuitSize) {
            size_t{4294967295ULL},
            std::numeric_limits<size_t>::max(),
        }) {
-    QCOProgramBuilder builder(context.get());
-    auto [control, targetQubit] =
-        builder.cx(builder.allocQubit(), builder.allocQubit());
-    builder.sink(control);
-    builder.sink(targetQubit);
-    auto moduleOp = builder.finalize();
-
-    ASSERT_TRUE(succeeded(
-        runMapping(*moduleOp, target,
-                   MappingPassOptions{.nlookahead = lookahead, .ntrials = 1})));
+    // A triangle prevents an adjacent embedding from skipping the search.
+    auto moduleOp = makeRoutingBasisProgram(
+        context.get(), false, false, 1, {{0, 1}, {2, 3}, {1, 2}, {0, 2}}, 4);
+    ASSERT_TRUE(succeeded(runMapping(*moduleOp, target,
+                                     MappingPassOptions{.nlookahead = lookahead,
+                                                        .ntrials = 2,
+                                                        .seed = 42})));
     EXPECT_TRUE(succeeded(verify(*moduleOp)));
     EXPECT_TRUE(isExecutable(getEntryPoint(*moduleOp), target));
   }

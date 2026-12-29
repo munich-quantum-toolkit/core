@@ -897,10 +897,12 @@ branches and loops, counting each body once. This requires nonzero lookahead,
 refinement rounds and search storage.
 
 A fixed window can omit some ready pairs on wide circuits. The mapper tries both
-the full layer and the fixed window from the winning placement. If the primary
-trial loses, it tries the full layer from the next best distinct placement with
-less weight on later interactions. This gives the two placements different
-trade-offs between immediate and future partners.
+the full layer and the fixed window from the winning placement. It compares
+routes for the first ready pair and up to two more per lookahead step. All
+interactions in the window contribute to each score. If the primary trial loses,
+it tries the full layer from the next best distinct placement with less weight
+on later interactions. This gives the two placements different trade-offs
+between immediate and future partners.
 
 The mapper also tries the other end of the ready list with slower decay to give
 later interactions more weight. A trial with planned exchanges starts with that
