@@ -809,6 +809,12 @@ its inverse, with no other two-qubit interactions. The mapper places the rest of
 the circuit first and uses the tree only if every interaction fits on an
 adjacent pair. The same rule works with all CNOTs reversed.
 
+On a bipartite device, three program qubits cannot all be neighbors. For a
+straight-line circuit, the mapper can try to fit the interactions in sequence.
+On a line $a$–$b$–$c$, the first two pairs $ab$ and $bc$ can interact directly.
+Exchanging the occupants of $a$ and $b$ lets the third pair $ac$ use the second
+edge. This gives the mapper a starting layout. The router chooses the SWAPs.
+
 A few conflicting pairs can prevent placement of an entire circuit. For example,
 adding a diagonal to a square creates triangles that cannot fit a square grid.
 The mapper can leave conflicting pairs to the router and place the rest. It can
@@ -835,6 +841,18 @@ carries qubits. A barrier releases its wires together when the last one arrives.
 After each search the mapper retries blocked interactions and keeps track of
 wires waiting for their partners.
 
+To bring two qubits together, the mapper compares every shortest path between
+them and every edge on which they could meet. Each SWAP also moves a qubit in
+the opposite direction. The mapper accounts for both movements when it scores
+distances to future partners. It computes the cheapest approach from each end
+once per site, even when many shortest paths pass through that site. With
+uniform native SWAP costs it also considers fusion at either end of the path.
+When two routes cost the same, the mapper favors a single SWAP. For longer
+routes it compares how many SWAP layers the qubits need to meet, starting when
+the first qubit becomes available. On a four-site line, for example, the two end
+qubits can each move one step toward the middle in parallel. If one qubit still
+has gates to finish, its partner can cover more of the distance.
+
 The mapper prefers layouts for which it can estimate the native two-qubit gate
 count. It ranks them by that count and then by estimated depth. It ranks the
 remaining layouts by the number of inserted SWAPs. Routing and synthesis use the
@@ -844,12 +862,17 @@ across commuting gates, can change the final count.
 
 Trials share numeric gate matrices and compute Weyl coordinates on demand. They
 also share gate costs when these are independent of the routing edge. Each trial
-evaluates fusion and refines its layout independently.
+evaluates fusion and refines its layout independently. A backward traversal can
+find a cheaper route as well as a new layout. For straight-line circuits, the
+mapper replays promising SWAP sequences in forward order before comparing them.
+This accounts for gates that become executable earlier in that direction.
 
 The first starting layout is the primary one. It can be an embedding, a greedy
-placement or the identity. Ties favor this trial. For other ties the mapper
-compares the refined site assignments in program qubit order. Reordering the
-other starts leaves the ranking unchanged.
+placement or the identity. For a separate identity trial, the mapper uses
+register order if it puts more two-qubit gates on adjacent sites than the order
+of first use. Ties favor the primary trial. For other ties the mapper compares
+the refined site assignments in program qubit order. Reordering the other starts
+leaves the ranking unchanged.
 
 The mapper saves the SWAP sequences found by each trial and replays the winner
 without repeating the searches. The extra storage scales with the wire records
@@ -865,21 +888,23 @@ When the entry block has no two-qubit gates and its only control flow is
 layout unchanged.
 
 If several layouts compete and the winner still needs SWAPs, the mapper can
-refine it under the same round limit. It favors moves that bring ready pairs
-closer together and uses later interactions to break ties. It applies the same
-strategy inside branches and loops, counting each body once. This requires a
-native cost estimate, nonzero lookahead, refinement rounds and search storage.
+refine it under the same round limit. It can choose which ready pair to bring
+together first, considering SWAP count, distances to later partners and the
+estimated depth at which the pair can meet. It applies the same strategy inside
+branches and loops, counting each body once. This requires nonzero lookahead and
+at least one refinement round.
 
-A fixed window can omit some ready pairs on wide circuits. The mapper tries both
-the full layer and the fixed window from the winning placement. If the primary
-trial loses, the mapper also tries the full layer from the next best distinct
-placement. A placement that works well for one pair can be worse for several
-ready pairs. The mapper also tries a decay factor of 0.85 to give later
-interactions more weight. The mapper ranks refinements by estimated native
-two-qubit count, then two-qubit depth. An extra SWAP can reduce the count if it
-fuses with a neighboring gate. For straight-line circuits the compiler carries
-distinct routes within the same two-SWAP margin through native synthesis, since
-cleanup can reverse their estimated order.
+The mapper considers the full ready layer from the winning placement and the
+next best distinct placement. It compares routes for the first ready pair and up
+to `lookahead` more pairs. All interactions in the preview contribute to the
+score. The second placement gives more weight to earlier interactions.
+
+Another refinement starts at the other end of the ready list. It gives later
+interactions more weight and doubles the weight of fusion in the forward pass.
+An extra SWAP can reduce the gate count if it fuses with a neighboring gate. For
+straight-line circuits the compiler carries distinct routes within the same
+two-SWAP margin through native synthesis, since cleanup can reverse their
+estimated order.
 
 For straight-line circuits the mapper also tries a forward route from a compact
 placement. It orders active wires and hardware sites with Cuthill–McKee and maps
@@ -891,7 +916,7 @@ disjoint pairs together, even with spare sites. It groups successive
 interactions on the same pair. A straight-line circuit needs at least three
 layers with at least half the program qubits paired on average. The mapper tries
 up to four initial orders within the trial limit. It skips this search if the
-estimated storage exceeds the search budget or 32 MiB.
+estimated storage exceeds 32 MiB.
 
 The mapper averages positions across neighboring layers for 32 sweeps, then
 assigns adjacent sites to pairs. Four more sweeps update these discrete
@@ -907,9 +932,9 @@ the previous winner.
 
 By default, the trial limit is the number of logical CPUs available to LLVM,
 with a minimum of eight. Duplicate starting layouts are discarded. Set
-`MappingOptions.trials` and `CompilationOptions.seed` for reproducible choices.
-`MappingOptions.search_memory_limit` bounds node storage for each routing
-search. See {doc}`QCO` for details.
+`MappingOptions.trials` and `CompilationOptions.seed` to repeat the search on
+the same build and machine. Floating-point rounding can change close scores
+across builds.
 
 ### Custom pass sequences
 
@@ -921,10 +946,10 @@ Omitting it, or passing `None`, keeps the stored environment.
 
 `mqt-compile-for-target` runs the complete target compilation for the stored
 environment as one pass, just as `compile_for_target` does. Its `trials`,
-`iterations`, `lookahead`, and `search-memory-limit` options correspond to
-`MappingOptions`. Use `mqt-compile-for-target{preserve-unitary=true}` to retain
-relative phases at readout. The default compiler pipeline uses this pass, so a
-crash reproducer saved during target compilation replays with
+`iterations`, and `lookahead` options correspond to `MappingOptions`. Use
+`mqt-compile-for-target{preserve-unitary=true}` to retain relative phases at
+readout. The default compiler pipeline uses this pass, so a crash reproducer
+saved during target compilation replays with
 `mqt-core compile <reproducer> --run-reproducer`.
 
 To compare pass orders, prepare the source once and compile independent copies.
