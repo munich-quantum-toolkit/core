@@ -68,21 +68,14 @@ struct VQEAnsatzOptions {
     return rotation == VQERotation::RYRZ ? 2 : 1;
   }
 
-  /// Qubit and depth fields shared by the VQE and VQE ansatz benchmarks.
-  template <class Options>
-  static constexpr std::tuple DIMENSIONS{
-      integer("qubits", &Options::qubits, 1, MAX_PARAMETERS / 2),
-      integer("depth", &Options::depth, 1, MAX_PARAMETERS - 1,
+  static constexpr std::tuple FIELDS{
+      integer("qubits", &VQEAnsatzOptions::qubits, 1, MAX_PARAMETERS / 2),
+      integer("depth", &VQEAnsatzOptions::depth, 1, MAX_PARAMETERS - 1,
               Presence::Optional),
+      choice("rotation", &VQEAnsatzOptions::rotation, VQE_ROTATIONS),
+      choice("entanglement", &VQEAnsatzOptions::entanglement,
+             VQE_ENTANGLEMENTS),
   };
-
-  static constexpr auto FIELDS = std::tuple_cat(
-      DIMENSIONS<VQEAnsatzOptions>,
-      std::tuple{
-          choice("rotation", &VQEAnsatzOptions::rotation, VQE_ROTATIONS),
-          choice("entanglement", &VQEAnsatzOptions::entanglement,
-                 VQE_ENTANGLEMENTS),
-      });
 };
 
 /// A validated VQE ansatz benchmark.

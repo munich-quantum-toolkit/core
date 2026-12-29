@@ -36,14 +36,16 @@ struct VQEOptions {
   /// Shots per measurement basis and parameter shift.
   size_t trainingShots = 1;
 
-  static constexpr auto FIELDS = std::tuple_cat(
-      VQEAnsatzOptions::DIMENSIONS<VQEOptions>,
-      std::tuple{
-          integer("sweeps", &VQEOptions::sweeps, 1,
-                  std::numeric_limits<int64_t>::max(), Presence::Optional),
-          integer("training_shots", &VQEOptions::trainingShots, 1,
-                  std::numeric_limits<int64_t>::max(), Presence::Optional),
-      });
+  static constexpr std::tuple FIELDS{
+      integer("qubits", &VQEOptions::qubits, 1,
+              VQEAnsatzOptions::MAX_PARAMETERS / 2),
+      integer("depth", &VQEOptions::depth, 1,
+              VQEAnsatzOptions::MAX_PARAMETERS - 1, Presence::Optional),
+      integer("sweeps", &VQEOptions::sweeps, 1,
+              std::numeric_limits<int64_t>::max(), Presence::Optional),
+      integer("training_shots", &VQEOptions::trainingShots, 1,
+              std::numeric_limits<int64_t>::max(), Presence::Optional),
+  };
 };
 
 /// Energy estimate from independent VQE runs.
