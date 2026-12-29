@@ -2021,11 +2021,11 @@ and nested modules.)pb")
       .def_rw("lookahead", &mlir::MappingOptions::lookahead,
               "Additional two-qubit gates considered during routing; zero "
               "disables lookahead.")
-      .def_rw(
-          "search_memory_limit", &mlir::MappingOptions::searchMemoryLimit,
-          R"pb(Estimated search storage in bytes per concurrent routing trial.
+      .def_rw("search_memory_limit", &mlir::MappingOptions::searchMemoryLimit,
+              R"pb(Estimated byte budget per shortest-path comparison.
 
-Zero follows one shortest path. Container overhead, caches, and IR are extra.)pb");
+If the site labels, traversal order and window contacts exceed the budget,
+the mapper follows one shortest path. Zero always selects this fallback.)pb");
 
   nb::class_<mlir::CompilationOptions>(m, "CompilationOptions",
                                        R"pb(Shared compiler controls.

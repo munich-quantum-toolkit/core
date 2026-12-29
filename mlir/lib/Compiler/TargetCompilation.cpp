@@ -739,7 +739,8 @@ private:
       llvm::cl::init(MappingOptions{}.lookahead)};
   Option<size_t> searchMemoryLimit{
       *this, "search-memory-limit",
-      llvm::cl::desc("Estimated search storage in bytes per routing decision"),
+      llvm::cl::desc("Estimated byte budget per shortest-path comparison "
+                     "(zero follows one shortest path)"),
       llvm::cl::init(MappingOptions{}.searchMemoryLimit)};
 };
 

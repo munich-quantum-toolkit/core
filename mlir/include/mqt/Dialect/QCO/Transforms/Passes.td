@@ -535,16 +535,13 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     prepends the SWAP to the suffix in circuit order. This local score
     does not predict the full cost after synthesis.
 
-    The `search-memory-limit` option bounds the estimated bytes for
-    site labels, traversal order and window contacts per search
-    (256 MiB by default). If they do not fit, the mapper follows one
-    shortest path for the leading pair without comparing alternatives.
-    Zero always selects this fallback. Container overhead, the traversal
-    frontier and the route itself need additional space.
-    Each concurrent trial reuses this bounded storage across its
-    searches and releases it when the trial finishes. Final SWAP insertion uses
-    separate storage after the trials finish. Target distance caches, wire
-    layouts, and native-cost tracking use additional memory. Concurrent trials
+    The `search-memory-limit` option sets an estimated byte budget per
+    shortest-path comparison (256 MiB by default). If the site labels,
+    traversal order and window contacts exceed the budget, the mapper
+    follows one shortest path for the leading pair. Zero always selects
+    this fallback. Each trial reuses its own buffers. Container overhead,
+    the traversal frontier, routes, distance caches, layouts and native
+    cost tracking use additional memory. Concurrent trials
     share two-qubit matrices and compute Weyl coordinates on demand.
     They can reuse gate costs when every routing edge has the same cost.
     For repeated traversals the mapper saves numeric single-qubit matrices
@@ -566,13 +563,13 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     many constraints per remaining site. A separate budget bounds
     propagation beyond immediate neighbors. If the search runs out of
     assignments, the greedy layout can complete a partial embedding.
-    A bipartite target cannot contain an odd cycle. For straight-line
-    circuits with such a cycle, the mapper can embed positions instead
-    of wires. It scans the interactions in order. When an edge would
-    close a triangle, it exchanges two occupants on an existing edge
-    so the other edge can serve the interaction. If the resulting graph
-    fits, the mapper scores this route alongside the other starts.
-    If all program qubits form one odd cycle, the mapper can also try
+    A bipartite target cannot contain an odd cycle. For a straight-line
+    circuit the mapper can try to embed positions instead of wires.
+    When an interaction would close a triangle, the mapper exchanges
+    two occupants to reuse an edge. It favors the exchange that keeps
+    more future partners adjacent. For zero net gain, it prefers the
+    edge used less recently. Only the starting layout is retained.
+    If all program qubits form one odd cycle, the mapper can try
     a cycle with one fewer vertex and place the last wire next to it.
     This leaves one interaction at distance two.
     A complete embedding skips trials when scoring SWAPs or when only one
@@ -632,25 +629,24 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     Layer refinement scores the ready layer and up to `nlookahead` later
     interactions, with at most one more interaction than there are program
     qubits. Window refinement can omit ready pairs beyond the fixed window.
-    Both choose among the first `1 + 2 * nlookahead` ready pairs.
+    Both choose among the first `1 + nlookahead` ready pairs.
     A SWAP can shorten two ready interactions by one hop each, so
     the mapper charges `2 * alpha` per SWAP. When comparing pairs
     with native estimates it adds a quarter
     of their earliest estimated meeting time in SWAPs. This estimate
     allows both ends to move in parallel after their pending runs.
 
-    If the primary trial loses, the mapper also tries the full layer
-    from the next best distinct placement. Here it weights layer `i` by
-    `1 / (1 + i)` to favor nearer interactions. The full layer and fixed
-    window at the winning placement use equal weights.
+    At the winning placement the full layer uses equal weights.
+    The mapper also tries the full layer from the next best distinct
+    placement. Here it weights layer `i` by `1 / (1 + i)` to favor
+    nearer interactions.
 
-    A second pair strategy starts at the other end of the ready list
-    with decay 0.8 and doubles the fusion weight in the forward pass.
-    It tries a longer window if the placement changes. A trial with
-    planned exchanges starts with this strategy. The winner tries the
-    other strategy. Wide circuits can try the longer window directly.
-    It counts up to one additional interaction per program qubit with
-    the same layer weights as the second placement.
+    A second pair refinement starts at the other end of the ready list,
+    uses decay 0.8 and doubles the fusion weight in the forward pass.
+    It tries a longer window if the placement changes. Wide circuits
+    can try the longer window directly. This window includes up to one
+    additional interaction per program qubit and uses the same layer
+    weights as the second placement.
 
     For straight-line target compilation the mapper can also try one
     forward route from a compact placement. It orders the interaction
@@ -678,7 +674,7 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     The default is two refinement rounds. The default trial count is the
     number of logical CPUs available to LLVM, with a minimum of eight.
     Disabling multithreading runs the same trials sequentially. Set both
-    `ntrials` and `seed` for reproducible choices across machines.
+    `ntrials` and `seed` to repeat the search on the same build and machine.
 
     For a target with a usable native entangler basis, the pass scores candidate layouts with a read-only
     forward traversal of original gates and virtual SWAPs. The estimate shares
@@ -711,8 +707,9 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
   let options =
       [Option<"nlookahead", "nlookahead", "std::size_t", "20",
               "The number of lookahead steps.">,
-       Option<"alpha", "alpha", "float", "1.0F",
-              "Weight of SWAP costs. Must be finite and > 0.">,
+       Option<
+           "alpha", "alpha", "float", "1.0F",
+           "Weight of SWAP costs and fusion savings. Must be finite and > 0.">,
        Option<"lambda", "lambda", "float", "0.5F",
               "Weight decay per dependency layer. Must lie in [0, 1].">,
        Option<"niterations", "niterations", "std::size_t", "2",
@@ -728,7 +725,7 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
               "A seed used for randomization.">,
        Option<"searchMemoryLimit", "search-memory-limit", "size_t",
               "256UL * 1024 * 1024",
-              "Estimated search storage in bytes per trial. "
+              "Estimated byte budget per shortest-path comparison. "
               "Zero follows one shortest path.">];
   let statistics = [Statistic<"numSwaps", "num-inserted-swaps",
                               "The number of inserted SWAPs">];

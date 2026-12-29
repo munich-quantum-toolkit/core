@@ -1477,16 +1477,16 @@ private:
     }
   };
 
-  /// Embed the sequence of interactions on a bipartite target.
+  /// Embed positions instead of wires when a triangle cannot fit.
   ///
-  /// Build edges between positions instead of qubits. When a new edge
-  /// would close a triangle, exchange two occupants on an existing edge.
-  /// The requested pair then fits the other edge of the triangle.
-  static std::optional<Trial>
-  embedTrajectory(const Environment& env, Recorder& program, size_t& budget) {
+  /// Exchanging two neighbors lets the third interaction reuse an edge.
+  /// Only the starting layout survives. Routing chooses its own SWAPs.
+  static std::optional<SmallVector<size_t>>
+  embedPositions(const Environment& env, const Recorder& program,
+                 size_t& budget) {
     auto occupants = Layout<QubitIndex>::identity(env.numProgramQubits);
     InteractionGraph graph(env.numProgramQubits);
-    Route path;
+    auto counts = program.weights;
     const auto edge = [&](size_t a, size_t b) {
       return std::ranges::find(graph[a], b, &Interaction::neighbor);
     };
@@ -1500,22 +1500,21 @@ private:
           continue;
         }
         const auto z = occupants.getProgramIndex(link.neighbor);
-        score += (program.weights.lookup(std::minmax(y, z)) != 0) -
-                 (program.weights.lookup(std::minmax(x, z)) != 0);
+        score += (counts.lookup(std::minmax(y, z)) != 0) -
+                 (counts.lookup(std::minmax(x, z)) != 0);
       }
       return score;
     };
+    bool exchanged = false;
     for (const auto [i, pair] : llvm::enumerate(program.contacts)) {
       const auto [u, v] = pair;
       auto [a, b] = occupants.getHardwareIndices(u, v);
-      // Placement copied the frequencies. Use the remaining counts here.
-      auto& remaining = program.weights[std::minmax(u, v)];
+      auto& remaining = counts[std::minmax(u, v)];
       if (remaining > 0) {
         --remaining;
       }
       if (edge(a, b) == graph[a].end()) {
-        // Prefer the exchange that covers more future pairs. Break ties
-        // by moving along the edge used less recently.
+        // Use recency to break ties between exchanges with zero net gain.
         std::optional<QubitIndexPair> cross;
         std::pair<int, size_t> best;
         for (const auto& [c, last] : graph[a]) {
@@ -1525,7 +1524,8 @@ private:
           }
           for (const auto site : {a, b}) {
             const auto time = site == a ? last : other->weight;
-            const std::pair rank{-gain(site, c) - gain(c, site), time};
+            const auto delta = gain(site, c) + gain(c, site);
+            const std::pair rank{-delta, delta == 0 ? time : 0};
             if (!cross || rank < best) {
               best = rank;
               cross.emplace(site, c);
@@ -1533,7 +1533,7 @@ private:
           }
         }
         if (cross) {
-          path.swaps.push_back(*cross);
+          exchanged = true;
           occupants.swap(cross->first, cross->second);
           std::tie(a, b) = occupants.getHardwareIndices(u, v);
         } else {
@@ -1545,31 +1545,17 @@ private:
           graph[b].emplace_back(a, 0);
         }
       }
+      // One-based last use keeps every edge above the embedding cutoff of zero.
       edge(a, b)->weight = edge(b, a)->weight = i + 1;
     }
-    if (path.swaps.empty()) {
-      return std::nullopt;
-    }
-    const auto sites = findTopologyLayout(graph, env.target, budget);
-    if (!sites) {
-      return std::nullopt;
-    }
-    SmallVector<QubitIndex> mapping(sites->begin(), sites->end());
-    for (auto& [a, b] : path.swaps) {
-      std::tie(a, b) = std::minmax(mapping[a], mapping[b]);
-    }
-    return Trial{
-        Layout<QubitIndex>::fromMapping(mapping),
-        false,
-        std::nullopt,
-        std::move(path),
-    };
+    return exchanged ? findTopologyLayout(graph, env.target, budget)
+                     : std::nullopt;
   }
 
   /// Share the placement budget across exact and partial embeddings.
   [[nodiscard]] static std::optional<Trial>
   embedInteractions(const Environment& env, const InteractionGraph& graph,
-                    Recorder& recorder, size_t cutoff, size_t maxOmitted,
+                    const Recorder& recorder, size_t cutoff, size_t maxOmitted,
                     SmallVectorImpl<size_t>& partial, ParityFan* fan) {
     const auto& target = env.target;
     constexpr size_t budget = 100'000;
@@ -1583,14 +1569,14 @@ private:
                           isBipartite(target.numSites(), [&](size_t site) {
                             return env.neighbors[site];
                           });
+    std::optional<SmallVector<size_t>> vertices;
     if (oddCycle && maxOmitted != 0 && !env.plan.hasControlFlow()) {
-      if (auto solution = embedTrajectory(env, recorder, remaining)) {
-        return solution;
-      }
+      vertices = embedPositions(env, recorder, remaining);
     }
-    // The solver can also place a single odd cycle with one missing edge.
-    auto vertices =
-        findTopologyLayout(graph, target, remaining, 0, oddCycle, &partial);
+    if (!vertices) {
+      vertices =
+          findTopologyLayout(graph, target, remaining, 0, oddCycle, &partial);
+    }
     bool adjacent = vertices.has_value() && !oddCycle;
     if (!vertices && maxOmitted != 0 && remaining >= graph.size()) {
       // A site cannot host more partners than its degree. On a bipartite
@@ -1699,15 +1685,10 @@ private:
     }
     // Reserve trial storage before borrowing the layout permutations.
     trials.reserve(ntrials);
-    DenseMap<ArrayRef<QubitIndex>, Trial*> starts;
+    DenseSet<ArrayRef<QubitIndex>> starts;
     const auto addStart = [&](Trial start) {
       auto& trial = trials.emplace_back(std::move(start));
-      const auto [it, inserted] = starts.try_emplace(env.sites(trial), &trial);
-      if (!inserted) {
-        // A planned route can improve an existing start.
-        if (!trial.route.swaps.empty()) {
-          it->second->route = std::move(trial.route);
-        }
+      if (!starts.insert(env.sites(trial)).second) {
         trials.pop_back();
       }
     };
@@ -1724,8 +1705,8 @@ private:
   }
 
   /// Generate at most two structured starts for the routing trials.
-  [[nodiscard]] InitialLayouts generateInitialLayouts(Environment& env,
-                                                      Recorder& recorder) {
+  [[nodiscard]] InitialLayouts
+  generateInitialLayouts(Environment& env, const Recorder& recorder) {
     const auto& weights = recorder.weights;
     bool rankAdjacent = env.canScoreNative() && !recorder.canSkipRanking;
 
@@ -1988,9 +1969,7 @@ private:
       return std::move(trials.front());
     }
     env.prepareNativeCosts(func, trials.size() > 1 || niterations != 0);
-    const auto* planned = llvm::find_if(
-        trials, [](const Trial& t) { return !t.route.swaps.empty(); });
-    if (trials.size() == 1 && niterations == 0 && planned == trials.end()) {
+    if (trials.size() == 1 && niterations == 0) {
       return std::move(trials.front());
     }
 
@@ -2069,21 +2048,8 @@ private:
     };
     const bool refineWinner =
         niterations != 0 && nlookahead != 0 && searchMemoryLimit != 0;
-    const auto refineExtended = [&](Trial& trial) {
-      const auto start = trial.layout;
-      refine(trial, Focus::Pair, niterations, /*extended=*/true);
-      if (refineWinner && trial.layout != start) {
-        refine(trial, Focus::Window, niterations, /*extended=*/true);
-      }
-    };
     parallelForEach(&getContext(), trials, [&](Trial& trial) {
-      // Give a placement inferred from the whole circuit the longer view.
-      if (&trial == planned) {
-        scorePlan(trial, env);
-        refineExtended(trial);
-      } else {
-        refine(trial, Focus::Pair, niterations);
-      }
+      refine(trial, Focus::Pair, niterations);
     });
 
     // Prefer the primary layout on ties, then compare the refined placements.
@@ -2098,18 +2064,16 @@ private:
 
     // Different starts can converge on the same placement.
     Trial* runnerUp = nullptr;
-    if (winner != trials.begin()) {
-      for (auto& trial : trials) {
-        if (env.sites(trial) != env.sites(*winner) &&
-            (runnerUp == nullptr || rank(trial) < rank(*runnerUp))) {
-          runnerUp = &trial;
-        }
+    for (auto& trial : trials) {
+      if (env.sites(trial) != env.sites(*winner) &&
+          (runnerUp == nullptr || rank(trial) < rank(*runnerUp))) {
+        runnerUp = &trial;
       }
     }
     auto best = std::move(*winner);
 
     const bool wide = env.numProgramQubits > nlookahead;
-    const size_t count = (wide ? 4U : 3U) + (graph->empty() ? 0U : 1U);
+    const size_t count = (wide ? 3U : 2U) + (graph->empty() ? 0U : 1U);
     runners.assign(env.plan.hasControlFlow() ? 2 * count : count,
                    Trial{best.layout, false, best.score});
     auto windows = MutableArrayRef(runners).drop_front(count);
@@ -2129,14 +2093,11 @@ private:
       if (i == 0) {
         refine(trial, Focus::Layer, niterations);
       } else if (i == 1) {
-        refine(trial, Focus::Window, 0);
-      } else if (i == 2) {
-        if (winner == planned) {
-          refine(trial, Focus::Pair, niterations);
-        } else {
-          refineExtended(trial);
+        refine(trial, Focus::Pair, niterations, /*extended=*/true);
+        if (trial.layout != best.layout) {
+          refine(trial, Focus::Window, niterations, /*extended=*/true);
         }
-      } else if (i == 3 && wide) {
+      } else if (i == 2 && wide) {
         refine(trial, Focus::Window, niterations, /*extended=*/true);
       } else {
         compactLayout(trial.layout, *graph, env.target);
@@ -2446,7 +2407,8 @@ private:
     labels.assign(size, Label{});
     // Resize once so links into the window stay valid for the whole search.
     arena.contacts.resize_for_overwrite(pairs.size());
-    const double decay = state.extended ? 0.8F : lambda.getValue();
+    constexpr double extendedDecay = 0.8;
+    const double decay = state.extended ? extendedDecay : lambda.getValue();
     for (auto [pair, ends] : llvm::zip_equal(pairs, arena.contacts)) {
       const auto [u, v] = sites(pair);
       auto& a = labels[u];
@@ -2476,15 +2438,19 @@ private:
     const DistanceMatrix distance(env);
     const auto price = env.nativeSwapCost.value_or(1);
     const auto scale = static_cast<double>(price);
-    // The longer forward pair search gives double weight to fusion.
-    const auto credit =
-        static_cast<double>(alpha.getValue()) / scale *
-        (state.extended && state.focus == Focus::Pair && forward ? 4. : 2.);
+    // A SWAP can save one hop on each of two ready interactions.
+    constexpr double hopsPerSwap = 2;
+    constexpr double forwardFusionBoost = 2;
+    const double swapWeight = hopsPerSwap * alpha.getValue();
+    const bool extendedPair = state.extended && state.focus == Focus::Pair;
+    const double credit =
+        swapWeight * (extendedPair && forward ? forwardFusionBoost : 1) / scale;
     auto& order = arena.order;
     std::pair<double, size_t> best{Label::INF, 0};
     for (const auto pair : pairs.take_front(ready)) {
       const auto [s, t] = sites(pair);
       const auto length = distance(s, t);
+      assert(length > 1 && "adjacent pairs should have executed before search");
       const auto closer = [&](QubitIndex u, QubitIndex v) {
         return distance(v, t) < distance(u, t);
       };
@@ -2538,15 +2504,15 @@ private:
         }
       }
 
-      // A SWAP can save one hop on each of two ready interactions.
       const auto steps = static_cast<double>(length - 1);
-      auto movement = 2 * steps * alpha.getValue();
+      auto movement = steps * swapWeight;
       const auto left = state.costs ? state.costs->estimatedDepth(s) : 0;
       const auto right = state.costs ? state.costs->estimatedDepth(t) : 0;
       if (ready > 1 && state.costs) {
         const auto x = static_cast<double>(left) / scale;
         const auto y = static_cast<double>(right) / scale;
-        movement += 0.25 * std::max({x, y, (x + y + steps) / 2});
+        constexpr double meetingWeight = 0.25;
+        movement += meetingWeight * std::max({x, y, (x + y + steps) / 2});
       }
       std::optional<QubitIndexPair> meeting;
       for (const auto u : llvm::reverse(order)) {
@@ -2956,15 +2922,14 @@ private:
         }
         ahead.preview<Direction>(live, state, env, limit);
         ArrayRef<QubitIndexPair> window = ahead.lookahead.window;
-        // A later interaction can touch two different ready pairs. Limit
-        // the candidates to that scale but still score the whole window.
+        // A larger preview can guide the choice without adding more candidates.
         const auto count = std::min(window.size(), live.deferred.size());
-        const auto extra = state.focus == Focus::Pair
-                               ? 0
-                               : std::min(count, nlookahead.getValue());
-        const auto ready = std::min(count, 1 + 2 * extra);
+        const auto ready = state.focus == Focus::Pair
+                               ? 1
+                               : 1 + std::min(count - 1, nlookahead.getValue());
         const auto swaps = search(window, ready, state, arena, env,
                                   Direction == WireDirection::Forward);
+        assert(!swaps.empty() && "a blocked pair must make progress");
         insertSWAPs<Mode>(swaps, state, arena, rewriter);
         if constexpr (Mode == RoutingMode::Cold) {
           if constexpr (Direction == WireDirection::Forward) {

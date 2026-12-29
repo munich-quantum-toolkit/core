@@ -797,9 +797,10 @@ class MappingOptions:
     def lookahead(self, arg: int, /) -> None: ...
     @property
     def search_memory_limit(self) -> int:
-        """Estimated search storage in bytes per concurrent routing trial.
+        """Estimated byte budget per shortest-path comparison.
 
-        Zero follows one shortest path. Container overhead, caches, and IR are extra.
+        If the site labels, traversal order and window contacts exceed the budget,
+        the mapper follows one shortest path. Zero always selects this fallback.
         """
 
     @search_memory_limit.setter

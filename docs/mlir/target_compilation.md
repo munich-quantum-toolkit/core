@@ -809,13 +809,11 @@ its inverse, with no other two-qubit interactions. The mapper places the rest of
 the circuit first and uses the tree only if every interaction fits on an
 adjacent pair. The same rule works with all CNOTs reversed.
 
-On a bipartite device, three wires cannot all be neighbors. They can still meet
-in sequence. For example, positions $a$–$b$–$c$ support the first two
-interactions $ab$ and $bc$. Exchanging the occupants of $a$ and $b$ lets the
-original partners $a$ and $c$ meet on the second edge. The mapper can build this
-graph of positions in circuit order, favoring exchanges that keep more future
-partners adjacent. When it finds an embedding, it replays the exchanges as a
-candidate within the existing trial limit.
+On a bipartite device, three program qubits cannot all be neighbors. For a
+straight-line circuit, the mapper can try to fit the interactions in sequence.
+On a line $a$–$b$–$c$, the first two pairs $ab$ and $bc$ can interact directly.
+Exchanging the occupants of $a$ and $b$ lets the third pair $ac$ use the second
+edge. This gives the mapper a starting layout. The router chooses the SWAPs.
 
 A few conflicting pairs can prevent placement of an entire circuit. For example,
 adding a diagonal to a square creates triangles that cannot fit a square grid.
@@ -896,22 +894,17 @@ estimated depth at which the pair can meet. It applies the same strategy inside
 branches and loops, counting each body once. This requires nonzero lookahead,
 refinement rounds and search storage.
 
-A fixed window can omit some ready pairs on wide circuits. The mapper tries both
-the full layer and the fixed window from the winning placement. It compares
-routes for the first ready pair and up to two more per lookahead step. All
-interactions in the window contribute to each score. If the primary trial loses,
-it tries the full layer from the next best distinct placement with less weight
-on later interactions. This gives the two placements different trade-offs
-between immediate and future partners.
+The mapper considers the full ready layer from the winning placement and the
+next best distinct placement. It compares routes for the first ready pair and up
+to `lookahead` more pairs. All interactions in the preview contribute to the
+score. The second placement gives more weight to earlier interactions.
 
-The mapper also tries the other end of the ready list with slower decay to give
-later interactions more weight. A trial with planned exchanges starts with that
-longer view. The winner tries the other strategy. The mapper ranks refinements
-by estimated native two-qubit count, then two-qubit depth. An extra SWAP can
-reduce the count if it fuses with a neighboring gate. Without native estimates,
-the mapper compares SWAP counts. For straight-line circuits the compiler carries
-distinct routes within the same two-SWAP margin through native synthesis, since
-cleanup can reverse their estimated order.
+Another refinement starts at the other end of the ready list. It gives later
+interactions more weight and doubles the weight of fusion in the forward pass.
+An extra SWAP can reduce the gate count if it fuses with a neighboring gate. For
+straight-line circuits the compiler carries distinct routes within the same
+two-SWAP margin through native synthesis, since cleanup can reverse their
+estimated order.
 
 For straight-line circuits the mapper also tries a forward route from a compact
 placement. It orders active wires and hardware sites with Cuthill–McKee and maps
@@ -939,10 +932,14 @@ the previous winner.
 
 By default, the trial limit is the number of logical CPUs available to LLVM,
 with a minimum of eight. Duplicate starting layouts are discarded. Set
-`MappingOptions.trials` and `CompilationOptions.seed` for reproducible choices.
-`MappingOptions.search_memory_limit` limits the storage for comparing shortest
-paths in each trial. With a zero budget the mapper follows a single shortest
-path. See {doc}`QCO` for details.
+`MappingOptions.trials` and `CompilationOptions.seed` to repeat the search on
+the same build and machine. Floating-point rounding can change close scores
+across builds.
+
+`MappingOptions.search_memory_limit` sets an estimated byte budget per
+shortest-path comparison. If the site labels, traversal order and window
+contacts exceed the budget, the mapper follows one shortest path. Zero always
+selects this fallback. See {doc}`QCO` for details.
 
 ### Custom pass sequences
 
