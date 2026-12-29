@@ -47,79 +47,61 @@ if(LINUX)
   return()
 endif()
 
-# Use matching Clang, LLD and compiler-rt. The raw profile format changes between LLVM releases.
+# LLVM publishes host archives for different patch releases. Keep each compiler
+# with its own LLD, profile runtime and llvm-profdata to read its raw profiles.
 set(clang "${CMAKE_BINARY_DIR}/clang")
 if(APPLE)
-  set(CMAKE_C_COMPILER "${clang}/bin/clang")
-  set(CMAKE_CXX_COMPILER "${clang}/bin/clang++")
-  # LLVM uses libtool to archive bitcode on macOS.
-  set(CMAKE_LIBTOOL "${clang}/bin/llvm-libtool-darwin")
   set(version 23.1.5)
-  set(triple arm64-apple-darwin)
-  set(zstd_hash 090aa293e461bec2c3631a0f9d7c5bec2552c15076e191af255077a5c3de7e63)
   set(package "LLVM-${version}-macOS-ARM64")
   set(hash 503de30ef90311e0b143623801b19af2250adac6d69faed65ad0051170202e3b)
+  string(REGEX MATCH "^[0-9]+" major "${version}")
   set(files
-      bin/llvm-profdata
       bin/clang
-      bin/clang-23
+      bin/clang-${major}
       bin/clang++
       bin/lld
       bin/ld64.lld
       bin/llvm-libtool-darwin
       bin/llvm-ar
       bin/llvm-ranlib
-      lib/clang/23/lib/darwin)
+      bin/llvm-profdata)
+  set(CMAKE_C_COMPILER "${clang}/bin/clang")
+  set(CMAKE_CXX_COMPILER "${clang}/bin/clang++")
+  # LLVM uses libtool to archive bitcode on macOS.
+  set(CMAKE_LIBTOOL "${clang}/bin/llvm-libtool-darwin")
 elseif(WIN32)
-  set(CMAKE_C_COMPILER "${clang}/bin/clang-cl.exe")
-  set(CMAKE_CXX_COMPILER "${CMAKE_C_COMPILER}")
   set(version 23.1.7)
   if(CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "^(ARM64|arm64|aarch64)$")
     set(arch aarch64)
-    set(zstd_hash 6fb8ebe02c47e7b7cb72417351ea8e05cbf18f97589846e1929745d42753c9bd)
     set(hash 2e4f02678e1c895e9fcc86b2da544fb35b3622d8b2dc46a591b54980ed462d7b)
   else()
     set(arch x86_64)
-    set(zstd_hash 41f015a3fa2c8fdb13b8cff75045faa2b6c129197403e3606c80bd1c93070fc4)
     set(hash 525654af41500b4ead89a02f1657d23fc1351ffb3950a936155fd19bf77c5322)
   endif()
-  set(triple "${arch}-pc-windows-msvc")
-  set(package "clang+llvm-${version}-${triple}")
-  set(files
-      bin/llvm-profdata.exe bin/clang-cl.exe bin/lld-link.exe bin/llvm-lib.exe
-      lib/clang/23/lib/windows/clang_rt.builtins-${arch}.lib
-      lib/clang/23/lib/windows/clang_rt.profile-${arch}.lib)
+  set(package "clang+llvm-${version}-${arch}-pc-windows-msvc")
+  set(files bin/clang-cl.exe bin/lld-link.exe bin/llvm-lib.exe bin/llvm-profdata.exe)
+  set(CMAKE_C_COMPILER "${clang}/bin/clang-cl.exe")
+  set(CMAKE_CXX_COMPILER "${CMAKE_C_COMPILER}")
 endif()
 
 if(EXISTS "${clang}/.${hash}")
   return()
 endif()
 # LLVM's archives use a larger Zstandard window than libarchive allows.
-fetchcontent_declare(
-  zstd
-  URL
-    https://github.com/munich-quantum-software/portable-mlir-toolchain/releases/download/2026.12.29/zstd-1.6.0_${triple}.tar.gz
-  URL_HASH "SHA256=${zstd_hash}")
+find_program(zstd NAMES zstd REQUIRED)
 fetchcontent_declare(
   compiler
   URL "${releases}/llvmorg-${version}/${package}.tar.zst"
   URL_HASH "SHA256=${hash}"
   DOWNLOAD_NO_EXTRACT TRUE)
-fetchcontent_makeavailable(zstd compiler)
-list(APPEND files lib/clang/23/include)
+fetchcontent_makeavailable(compiler)
+list(APPEND files lib/clang)
 list(TRANSFORM files PREPEND "${package}/")
+file(REMOVE_RECURSE "${clang}")
 file(MAKE_DIRECTORY "${clang}")
 execute_process(
-  COMMAND
-    "${zstd_SOURCE_DIR}/zstd${CMAKE_EXECUTABLE_SUFFIX}" -dc --long=31
-    "${compiler_SOURCE_DIR}/${package}.tar.zst"
-  COMMAND
-    "${tar}"
-    -xf
-    -
-    -C
-    "${clang}"
-    --strip-components=1
-    ${files}
+  COMMAND "${zstd}" -dc --long=31 "${compiler_SOURCE_DIR}/${package}.tar.zst"
+  COMMAND "${tar}" -xf - --strip-components=1 ${files}
+  WORKING_DIRECTORY "${clang}"
   COMMAND_ERROR_IS_FATAL ANY)
 file(TOUCH "${clang}/.${hash}")

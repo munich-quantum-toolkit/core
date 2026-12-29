@@ -282,8 +282,9 @@ Ordinary source builds use the prebuilt SDK and skip PGO. When you run
 cibuildwheel, it downloads the pinned LLVM sources and host tools. For each
 Python ABI it builds an instrumented wheel, runs the training programs in
 `scripts/pgo/train.py` and rebuilds the wheel with the resulting profile. Only
-the optimized wheel enters repair and testing. On Windows, use sccache 0.20 or
-newer so clang-cl recompiles when the profile changes.
+the optimized wheel enters repair and testing. On macOS and Windows, install
+`zstd` to unpack the compiler. On Windows, use sccache 0.20 or newer so clang-cl
+recompiles when the profile changes.
 
 For Windows development, run `cmake --preset windows-clang` in an x64 or ARM64
 Visual Studio 2026 developer shell with Clang and the MSVC 14.52 or newer C++

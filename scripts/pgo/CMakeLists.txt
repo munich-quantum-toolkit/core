@@ -7,7 +7,7 @@
 # Licensed under the MIT License
 
 cmake_minimum_required(VERSION 3.29...4.5)
-project(MQTCoreWheel LANGUAGES NONE)
+project(MQTCorePGO LANGUAGES NONE)
 
 # Choose the compiler before CMake probes it.
 include(Tools.cmake)
