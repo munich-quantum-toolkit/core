@@ -10,10 +10,11 @@
 
 from __future__ import annotations
 
-__lazy_modules__ = {"contextlib", "numbers", "operator"}
+__lazy_modules__ = {"concurrent.futures", "contextlib", "numbers", "operator"}
 
 import operator
 from abc import ABC, abstractmethod
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from enum import StrEnum
@@ -23,7 +24,7 @@ from typing import TYPE_CHECKING, Generic, Self, SupportsIndex, TypeVar
 from mqt.core.qdmi import Job
 
 if TYPE_CHECKING:
-    from collections.abc import Hashable, Iterator, Sequence
+    from collections.abc import Collection, Hashable, Iterator, Sequence
 
 __all__ = ["Batch", "BatchEntry", "FailureStage", "JobAttempt", "JobFailure"]
 
@@ -328,56 +329,59 @@ class Batch(ABC, Generic[_Result]):
     def _status_pending(self, index: int) -> bool:
         return index in self._retry_program_status or self._entries[index].attempts[-1].job_status not in _TERMINAL
 
-    def _refresh(self, indices: Sequence[int], *, wait: bool = False) -> Iterator[list[int]]:
+    def _job_groups(self, indices: Sequence[int]) -> Collection[list[int]]:
         groups: dict[int, list[int]] = {}
         for index in indices:
-            entry = self._entries[index]
-            if entry.attempts and (handle := entry.attempts[-1].handle) is not None:
-                groups.setdefault(id(handle), []).append(index)
-        for job_id, group in groups.items():
-            pending = [i for i in group if self._status_pending(i)]
-            if not pending:
-                yield group
+            attempts = self._entries[index].attempts
+            if not attempts:
                 continue
-            handle = self._entries[pending[0]].attempts[-1].handle
-            assert handle is not None
-            aggregate = self._finished_jobs.get(job_id)
-            if aggregate is None:
-                stage = FailureStage.WAIT if wait else FailureStage.STATUS
-                try:
-                    if wait and not handle.wait():
-                        msg = "Timed out waiting for the QDMI job."
-                        raise TimeoutError(msg)  # ruff:ignore[raise-within-try] Record timeouts with other wait failures.
-                    stage = FailureStage.STATUS
-                    aggregate = handle.check()
-                except BaseException as exc:
-                    for index in pending:
-                        attempt = self._entries[index].attempts[-1]
-                        self._set_attempt(index, replace(attempt, status=None))
-                        self._record_failure(index, stage, exc)
-                    if not isinstance(exc, Exception):
-                        raise
-                    yield group
-                    continue
-                if aggregate in _TERMINAL and self._entries[pending[0]].attempts[-1].program_count > 1:
-                    self._finished_jobs[job_id] = aggregate
-            # Resolve individual outcomes before attributing an aggregate failure.
-            for index in pending:
-                attempt = self._entries[index].attempts[-1]
-                try:
-                    status = aggregate
-                    if attempt.program_count > 1 and aggregate in {Job.Status.FAILED, Job.Status.CANCELED}:
-                        status = handle.get_program_status(attempt.program_index)
-                except BaseException as exc:
-                    self._retry_program_status.add(index)
-                    self._set_attempt(index, replace(attempt, status=None, job_status=aggregate))
-                    self._record_failure(index, FailureStage.STATUS, exc)
-                    if not isinstance(exc, Exception):
-                        raise
-                else:
-                    self._retry_program_status.discard(index)
-                    self._set_attempt(index, replace(attempt, status=status, job_status=aggregate))
-            yield group
+            attempt = attempts[-1]
+            if attempt.handle is not None and attempt.result is None:
+                groups.setdefault(id(attempt.handle), []).append(index)
+        return groups.values()
+
+    def _refresh_group(self, group: list[int], *, wait: bool = False) -> None:
+        pending = [i for i in group if self._status_pending(i)]
+        if not pending:
+            return
+        handle = self._entries[pending[0]].attempts[-1].handle
+        assert handle is not None
+        job_id = id(handle)
+        aggregate = self._finished_jobs.get(job_id)
+        if aggregate is None:
+            stage = FailureStage.WAIT if wait else FailureStage.STATUS
+            try:
+                if wait and not handle.wait():
+                    msg = "Timed out waiting for the QDMI job."
+                    raise TimeoutError(msg)  # ruff:ignore[raise-within-try] Record timeouts with other wait failures.
+                stage = FailureStage.STATUS
+                aggregate = handle.check()
+            except BaseException as exc:
+                for index in pending:
+                    attempt = self._entries[index].attempts[-1]
+                    self._set_attempt(index, replace(attempt, status=None))
+                    self._record_failure(index, stage, exc)
+                if not isinstance(exc, Exception):
+                    raise
+                return
+            if aggregate in _TERMINAL and self._entries[pending[0]].attempts[-1].program_count > 1:
+                self._finished_jobs[job_id] = aggregate
+        # Resolve individual outcomes before attributing an aggregate failure.
+        for index in pending:
+            attempt = self._entries[index].attempts[-1]
+            try:
+                status = aggregate
+                if attempt.program_count > 1 and aggregate in {Job.Status.FAILED, Job.Status.CANCELED}:
+                    status = handle.get_program_status(attempt.program_index)
+            except BaseException as exc:
+                self._retry_program_status.add(index)
+                self._set_attempt(index, replace(attempt, status=None, job_status=aggregate))
+                self._record_failure(index, FailureStage.STATUS, exc)
+                if not isinstance(exc, Exception):
+                    raise
+            else:
+                self._retry_program_status.discard(index)
+                self._set_attempt(index, replace(attempt, status=status, job_status=aggregate))
 
     def _statuses(self) -> tuple[Job.Status | None, ...]:
         """Query each shared job once and return ordered per-entry outcomes.
@@ -388,41 +392,63 @@ class Batch(ABC, Generic[_Result]):
             None for untouched entries or unknown program outcomes.
 
         """
-        for group in self._refresh(range(len(self._entries))):
+        for group in self._job_groups(range(len(self._entries))):
+            self._refresh_group(group)
             for index in group:
                 attempt = self._entries[index].attempts[-1]
                 if attempt.status is None and self._status_pending(index) and attempt.failures:
                     raise attempt.failures[-1].cause
         return tuple(entry.attempts[-1].status if entry.attempts else None for entry in self._entries)
 
-    def collect(self) -> tuple[BatchEntry[_Result], ...]:
+    @staticmethod
+    def _validate_max_workers(max_workers: int) -> None:
+        if isinstance(max_workers, bool) or not isinstance(max_workers, Integral) or max_workers < 1:
+            msg = "max_workers must be a positive integer."
+            raise ValueError(msg)
+
+    def collect(self, *, max_workers: int = 1) -> tuple[BatchEntry[_Result], ...]:
         """Collect existing attempts without replacements or aggregate failure.
+
+        Args:
+            max_workers: Limit concurrent jobs. Use more than one only if the
+                device supports concurrent calls on distinct jobs in one session.
 
         Returns:
             Ordered entry snapshots, including every recorded failure.
         """
-        self._collect(range(len(self._entries)))
+        self._validate_max_workers(max_workers)
+        self._collect(range(len(self._entries)), max_workers)
         return self.entries
 
-    def _collect(self, indices: Sequence[int]) -> None:
-        for group in self._refresh(indices, wait=True):
-            for index in group:
-                entry = self._entries[index]
-                attempt = entry.attempts[-1]
-                if entry.result is not None or self._terminal_failure(attempt) or attempt.status is None:
-                    continue
-                if attempt.status != Job.Status.DONE:
-                    msg = f"QDMI program did not complete successfully: {attempt.status.name}."
-                    self._record_failure(index, FailureStage.EXECUTION, RuntimeError(msg))
-                    continue
-                assert attempt.handle is not None
-                try:
-                    result = self._readout(index, attempt.handle, attempt.program_index)
-                    self._set_attempt(index, replace(attempt, result=result))
-                except BaseException as exc:
-                    self._record_failure(index, FailureStage.RESULT, exc)
-                    if not isinstance(exc, Exception):
-                        raise
+    def _collect(self, indices: Sequence[int], max_workers: int) -> None:
+        groups = self._job_groups(indices)
+        if max_workers == 1 or len(groups) < 2:
+            for group in groups:
+                self._collect_group(group)
+            return
+        # Keep all calls on a shared handle on the same worker.
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            for _ in pool.map(self._collect_group, groups):
+                pass
+
+    def _collect_group(self, group: list[int]) -> None:
+        self._refresh_group(group, wait=True)
+        for index in group:
+            attempt = self._entries[index].attempts[-1]
+            if self._terminal_failure(attempt) or attempt.status is None:
+                continue
+            if attempt.status != Job.Status.DONE:
+                msg = f"QDMI program did not complete successfully: {attempt.status.name}."
+                self._record_failure(index, FailureStage.EXECUTION, RuntimeError(msg))
+                continue
+            assert attempt.handle is not None
+            try:
+                result = self._readout(index, attempt.handle, attempt.program_index)
+                self._set_attempt(index, replace(attempt, result=result))
+            except BaseException as exc:
+                self._record_failure(index, FailureStage.RESULT, exc)
+                if not isinstance(exc, Exception):
+                    raise
 
     @staticmethod
     def _terminal_failure(attempt: JobAttempt[_Result]) -> bool:
@@ -432,9 +458,9 @@ class Batch(ABC, Generic[_Result]):
             and attempt.failures[-1].stage is FailureStage.EXECUTION
         )
 
-    def _complete(self) -> None:
+    def _complete(self, max_workers: int) -> None:
         """Collect and replace confirmed failures within each entry's lifetime budget."""
-        self._collect(range(len(self._entries)))
+        self._collect(range(len(self._entries)), max_workers)
         while not self._cancelled:
             retry = [
                 index
@@ -447,7 +473,7 @@ class Batch(ABC, Generic[_Result]):
             if not retry:
                 break
             self._submit_entries(retry, automatic=True)
-            self._collect(retry)
+            self._collect(retry, max_workers)
         missing = [index for index, entry in enumerate(self._entries) if entry.result is None]
         if missing:
             shown = missing[:10]
@@ -511,8 +537,8 @@ class Batch(ABC, Generic[_Result]):
         if any(not self._entries[index].attempts for index in selected):
             msg = "Selected entries have not been attempted; use submit() for their first submission."
             raise ValueError(msg)
-        for _ in self._refresh(selected):
-            pass
+        for group in self._job_groups(selected):
+            self._refresh_group(group)
         for index in selected:
             attempt = self._entries[index].attempts[-1]
             status = attempt.status

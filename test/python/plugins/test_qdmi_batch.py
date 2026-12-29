@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 from dataclasses import FrozenInstanceError
+from threading import Barrier, get_ident
 from typing import TYPE_CHECKING, cast
 from unittest.mock import Mock
 
@@ -37,9 +38,9 @@ class StringBatch(Batch[str]):
 
     _execution_error = _submission_error
 
-    def result(self) -> None:
+    def result(self, *, max_workers: int = 1) -> None:
         """Run automatic recovery and raise any remaining error."""
-        self._complete()
+        self._complete(max_workers)
 
 
 class BatchFixture(StringBatch):
@@ -123,13 +124,19 @@ def test_retry_allowance_survives_collection_and_manual_replacements(max_retries
 
 def test_collect_first_and_retry_only_failed_entries() -> None:
     """Collect siblings before replacement and reuse successful results."""
-    fixture = BatchFixture()
-    fixture.submit()
-    fixture.jobs[0].check.return_value = Job.Status.FAILED
-    fixture.collect()
+    fixture = BatchFixture(native=True)
+    fixture.submit([0, 1])
+    fixture.submit([2])
+    shared, other = fixture.jobs
+    shared.check.return_value = Job.Status.FAILED
+    shared.get_program_status.side_effect = [Job.Status.FAILED, Job.Status.DONE]
+    fixture.collect(max_workers=8)
+    shared.wait.assert_called_once()
+    other.wait.assert_called_once()
+    shared.get_shots.assert_called_once_with(1)
     assert fixture.submitted == [0, 1, 2]
     assert [entry.result for entry in fixture.entries] == [None, "1", "2"]
-    fixture.result()
+    fixture.result(max_workers=8)
     fixture.result()
     assert fixture.submitted == [0, 1, 2, 0]
     assert [entry.result for entry in fixture.entries] == ["0", "1", "2"]
@@ -520,6 +527,35 @@ class LimitedDevice(StringBatch):
         job.wait.return_value = True
         job.get_shots.side_effect = lambda program_index=0: [str(indices[program_index])]
         return cast("Job", job)
+
+
+def test_concurrent_collection_groups_by_job() -> None:
+    """Overlap eight jobs at a time while reading each job on a single worker."""
+    barrier = Barrier(8, timeout=5)
+    workers: dict[int, int] = {}
+
+    class ConcurrentDevice(LimitedDevice):
+        @override
+        def _readout(self, index: int, job: Job, program_index: int) -> str:
+            if program_index == 0:
+                workers[id(job)] = get_ident()
+                barrier.wait()
+            assert workers[id(job)] == get_ident()
+            return super()._readout(index, job, program_index)
+
+    device = ConcurrentDevice(32, 1, 2)
+    device.submit()
+    entries = device.collect(max_workers=8)
+    assert [entry.result for entry in entries] == [str(i) for i in range(32)]
+    assert len(workers) == 16
+    assert len(set(workers.values())) == 8
+
+
+@pytest.mark.parametrize("workers", [0, -1, True, 1.5])
+def test_invalid_worker_limit(workers: int) -> None:
+    """Reject invalid worker limits even for an empty collection."""
+    with pytest.raises(ValueError, match="max_workers"):
+        BatchFixture().collect(max_workers=workers)
 
 
 @pytest.mark.parametrize(
