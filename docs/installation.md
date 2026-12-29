@@ -578,8 +578,9 @@ version manifest. The wheel's
 ### Automatic installation
 
 The first configure downloads the SDK into `_deps/llvm-<version>-<assertions>`
-inside the build directory. Subsequent configures reuse that installation. These
-CMake settings control the fallback:
+inside the build directory. CMake reuses it while the LLVM version, assertion
+mode and pinned `setup-mlir` revision match. A new installer revision can select
+a rebuilt SDK for the same LLVM version.
 
 | Setting                      | Default         | Effect                                               |
 | ---------------------------- | --------------- | ---------------------------------------------------- |
@@ -611,11 +612,11 @@ a compatible SDK supplied by the user with automatic installation disabled. A
 compiler compatible with the SDK is still required.
 
 To disable LLVM/MLIR downloads, including for offline builds, set
-`-DMQT_CORE_AUTO_INSTALL_MLIR=OFF`. A completed SDK installation in the build
-directory can still be reused; otherwise, make an SDK available as shown below.
-Other build dependencies must also be available offline. For manual SDK
-installation or a custom LLVM/MLIR build, follow the [`setup-mlir`] or
-[`portable-mlir-toolchain`] instructions.
+`-DMQT_CORE_AUTO_INSTALL_MLIR=OFF`. CMake can still reuse a matching SDK in the
+build directory. To reuse an older download without a recorded installer
+revision, set `MLIR_DIR` as shown below. Other build dependencies must also be
+available offline. For manual SDK installation or a custom LLVM/MLIR build,
+follow the [`setup-mlir`] or [`portable-mlir-toolchain`] instructions.
 
 ### Making MLIR Available to the Build
 
