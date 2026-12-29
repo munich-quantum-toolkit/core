@@ -2734,7 +2734,7 @@ TEST(JeffRoundTripRegressionTest, RejectsLoopLocalArrayResults) {
   }
 }
 
-TEST(JeffRoundTripRegressionTest, AcceptsArrayLengthAfterSwitchUpdate) {
+TEST(JeffRoundTripRegressionTest, ReusesArrayAcrossForwardingAndLengthQueries) {
   MLIRContext context;
   context.loadDialect<cbit::CBitDialect, arith::ArithDialect, func::FuncDialect,
                       memref::MemRefDialect, qco::QCODialect,
@@ -2743,36 +2743,39 @@ TEST(JeffRoundTripRegressionTest, AcceptsArrayLengthAfterSwitchUpdate) {
     SCOPED_TRACE(floating);
     const auto* type = floating ? "f64" : "i1";
     // A float tensor result would preserve value semantics instead of memrefs.
-    const auto* results = floating ? "i32" : "tensor<1xi1>, i32";
+    const auto* results = floating ? "i32" : "tensor<2xi1>, i32";
     auto program = parseSourceString<ModuleOp>(
         llvm::formatv(R"mlir(
     module attributes {{jeff.entrypoint = 0 : ui16, jeff.strings = ["main"]} {{
       func.func @main(%select: i1) -> ({2}) {{
-        %size = jeff.int_const32(1) : i32
+        %size = jeff.int_const32(2) : i32
         %index = jeff.int_const32(0) : i32
-        %value = {3} : {0}
-        %old = {4} : tensor<1x{0}>
-        %result = jeff.switch (%select, %old, %index, %value)
-            : (i1, tensor<1x{0}>, i32, {0}) -> (tensor<1x{0}>)
-        case 0 args(%array, %idx, %element) {{
-          jeff.yield %array : tensor<1x{0}>
+        %old = {3} : tensor<2x{0}>
+        %result = jeff.switch (%select, %old, %index)
+            : (i1, tensor<2x{0}>, i32) -> (tensor<2x{0}>)
+        case 0 args(%array, %idx) {{
+          jeff.yield %array : tensor<2x{0}>
         }
-        case 1 args(%array, %idx, %element) {{
-          %new = jeff.{1}_array_set_index(%idx) %array %element
-              : i32, tensor<1x{0}>, {0} -> tensor<1x{0}>
-          jeff.yield %new : tensor<1x{0}>
+        case 1 args(%array, %idx) {{
+          %one = jeff.int_const32(1) : i32
+          %forwarded = jeff.for %i = %idx to %one step %one args(%a = %array)
+              -> (tensor<2x{0}>) : i32 {{
+            jeff.yield %a : tensor<2x{0}>
+          }
+          %before = jeff.{1}_array_get_index(%one) %array : i32, tensor<2x{0}> -> {0}
+          %new = jeff.{1}_array_set_index(%idx) %forwarded %before
+              : i32, tensor<2x{0}>, {0} -> tensor<2x{0}>
+          jeff.yield %new : tensor<2x{0}>
         }
-        default args(%array, %idx, %element) {{
-          jeff.yield %array : tensor<1x{0}>
+        default args(%array, %idx) {{
+          jeff.yield %array : tensor<2x{0}>
         }
-        %length = jeff.{1}_array_length %old : tensor<1x{0}> -> i32
-        return {5}%length : {2}
+        %length = jeff.{1}_array_length %old : tensor<2x{0}> -> i32
+        return {4}%length : {2}
       }
     })mlir",
                       type, floating ? "float" : "int", results,
-                      floating ? "jeff.float_const64(1.0)"
-                               : "jeff.int_const1(true)",
-                      floating ? "jeff.float_array_const64([0.0])"
+                      floating ? "jeff.float_array_const64([0.0, 1.0])"
                                : "jeff.int_array_zero(%size)",
                       floating ? "" : "%result, ")
             .str(),

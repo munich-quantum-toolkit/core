@@ -136,27 +136,10 @@ static void getForwardedInputs(Value value, SmallVectorImpl<Value>& inputs) {
   auto branch = getRegionBranch(value);
   auto dest = arg ? RegionSuccessor(arg.getParentRegion())
                   : RegionSuccessor(branch.getOperation());
-  auto forwarded = branch.getSuccessorInputs(dest);
-  if (forwarded.empty()) {
-    return;
+  if (auto index = mlir::mqt::getForwardedIndex(
+          value, branch.getSuccessorInputs(dest))) {
+    branch.getPredecessorValues(dest, static_cast<int>(*index), inputs);
   }
-  // SCF forwards a contiguous slice. The induction variable of scf.for
-  // precedes its carried inputs. Other operations may select arbitrary inputs.
-  auto number = [](Value input) {
-    if (auto result = dyn_cast<OpResult>(input)) {
-      return result.getResultNumber();
-    }
-    return cast<BlockArgument>(input).getArgNumber();
-  };
-  auto index = number(value) - number(forwarded.front());
-  if (index >= forwarded.size() || forwarded[index] != value) {
-    auto found = llvm::find(forwarded, value);
-    if (found == forwarded.end()) {
-      return;
-    }
-    index = static_cast<unsigned>(found - forwarded.begin());
-  }
-  branch.getPredecessorValues(dest, static_cast<int>(index), inputs);
 }
 
 // Trace control-flow results and block arguments to a single SSA source.
