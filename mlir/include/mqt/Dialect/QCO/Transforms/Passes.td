@@ -535,14 +535,9 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     prepends the SWAP to the suffix in circuit order. This local score
     does not predict the full cost after synthesis.
 
-    The `search-memory-limit` option sets an estimated byte budget per
-    shortest-path comparison (256 MiB by default). If the site labels,
-    traversal order and window contacts exceed the budget, the mapper
-    follows one shortest path for the leading pair. Zero always selects
-    this fallback. Each trial reuses its own buffers. Container overhead,
-    the traversal frontier, routes, distance caches, layouts and native
-    cost tracking use additional memory. Concurrent trials
-    share two-qubit matrices and compute Weyl coordinates on demand.
+    The shortest-path search reuses space proportional to the number of
+    sites and interactions in the preview. Trials share two-qubit matrices
+    and compute Weyl coordinates on demand.
     They can reuse gate costs when every routing edge has the same cost.
     For repeated traversals the mapper saves numeric single-qubit matrices
     with the wire records. Each trial tracks fusion in its own layout.
@@ -624,7 +619,7 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     If several layouts were scored and the winner still needs SWAPs, the
     mapper can refine it for up to `niterations` rounds. It uses the same
     strategy in nested regions and counts each body once. Refinement
-    requires nonzero lookahead and search storage.
+    requires nonzero lookahead.
 
     Layer refinement scores the ready layer and up to `nlookahead` later
     interactions, with at most one more interaction than there are program
@@ -661,8 +656,8 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     neighboring layers, assigns adjacent sites and exchanges neighboring
     groups to reduce crossings. Odd-even transposition sort moves wires
     between layouts. The mapper skips this plan if the estimated storage
-    exceeds the search budget or 32 MiB. The plan must improve the
-    estimated two-qubit count or depth without increasing the other.
+    exceeds 32 MiB. The plan must improve the estimated two-qubit count
+    or depth without increasing the other.
     When the plan wins, target compilation keeps the previous routes for
     native comparison unless the plan saves more than two SWAPs and more
     than their estimated two-qubit cost against the previous winner.
@@ -722,11 +717,7 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
            "the available logical CPU count, with a minimum of 8. "
            "Must be > 0.">,
        Option<"seed", "seed", "std::size_t", "42",
-              "A seed used for randomization.">,
-       Option<"searchMemoryLimit", "search-memory-limit", "size_t",
-              "256UL * 1024 * 1024",
-              "Estimated byte budget per shortest-path comparison. "
-              "Zero follows one shortest path.">];
+              "A seed used for randomization.">];
   let statistics = [Statistic<"numSwaps", "num-inserted-swaps",
                               "The number of inserted SWAPs">];
 }

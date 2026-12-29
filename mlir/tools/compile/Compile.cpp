@@ -313,12 +313,6 @@ int mqtCoreRunCompiler(int argc, char** argv) {
       llvm::cl::desc("Additional two-qubit gates considered "
                      "during routing (zero disables lookahead)"),
       llvm::cl::init(MappingOptions{}.lookahead), llvm::cl::cat(category));
-  llvm::cl::opt<size_t> mappingSearchMemoryLimit(
-      "mapping-search-memory-limit",
-      llvm::cl::desc("Estimated byte budget per shortest-path comparison "
-                     "(zero follows one shortest path)"),
-      llvm::cl::init(MappingOptions{}.searchMemoryLimit),
-      llvm::cl::cat(category));
 
   llvm::cl::opt<bool> preserveUnitary(
       "preserve-unitary",
@@ -377,8 +371,7 @@ int mqtCoreRunCompiler(int argc, char** argv) {
     const bool hasTarget = !qdmiDevice.empty() || hasExplicitTarget;
     if ((mappingTrials.getNumOccurrences() != 0 ||
          mappingIterations.getNumOccurrences() != 0 ||
-         mappingLookahead.getNumOccurrences() != 0 ||
-         mappingSearchMemoryLimit.getNumOccurrences() != 0) &&
+         mappingLookahead.getNumOccurrences() != 0) &&
         !hasTarget) {
       return llvm::createStringError(
           "Mapping controls require --qdmi-device or --target.");
@@ -402,7 +395,6 @@ int mqtCoreRunCompiler(int argc, char** argv) {
                               : std::optional<size_t>{mappingTrials.getValue()},
                 .iterations = mappingIterations,
                 .lookahead = mappingLookahead,
-                .searchMemoryLimit = mappingSearchMemoryLimit,
             },
         .verify = verifyCompilation,
         .verificationTolerance =

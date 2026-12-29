@@ -115,7 +115,6 @@ TEST_F(CompilerPipelineTest, TargetPipelineForwardsMappingControls) {
                .trials = 3,
                .iterations = 1,
                .lookahead = 0,
-               .searchMemoryLimit = 1024,
            },
        }) {
     auto qc = QCProgram::fromOpenQASMString(
@@ -148,9 +147,6 @@ TEST_F(CompilerPipelineTest, TargetPipelineForwardsMappingControls) {
         pipeline.find("niterations=" + std::to_string(options.iterations)),
         std::string::npos);
     EXPECT_NE(pipeline.find("nlookahead=" + std::to_string(options.lookahead)),
-              std::string::npos);
-    EXPECT_NE(pipeline.find("search-memory-limit=" +
-                            std::to_string(options.searchMemoryLimit)),
               std::string::npos);
   }
 }

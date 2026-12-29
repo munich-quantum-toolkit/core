@@ -2007,11 +2007,10 @@ and nested modules.)pb")
 
   nb::class_<mlir::MappingOptions>(m, "MappingOptions",
                                    "Native mapping controls.")
-      .def(nb::init<std::optional<size_t>, size_t, size_t, size_t>(),
-           nb::kw_only(), "trials"_a = nb::none(),
+      .def(nb::init<std::optional<size_t>, size_t, size_t>(), nb::kw_only(),
+           "trials"_a = nb::none(),
            "iterations"_a = mlir::MappingOptions{}.iterations,
-           "lookahead"_a = mlir::MappingOptions{}.lookahead,
-           "search_memory_limit"_a = mlir::MappingOptions{}.searchMemoryLimit)
+           "lookahead"_a = mlir::MappingOptions{}.lookahead)
       .def_rw("trials", &mlir::MappingOptions::trials,
               "Positive trial count; None uses the available logical CPU "
               "count, with a minimum of 8.")
@@ -2020,12 +2019,7 @@ and nested modules.)pb")
               "directly.")
       .def_rw("lookahead", &mlir::MappingOptions::lookahead,
               "Additional two-qubit gates considered during routing; zero "
-              "disables lookahead.")
-      .def_rw("search_memory_limit", &mlir::MappingOptions::searchMemoryLimit,
-              R"pb(Estimated byte budget per shortest-path comparison.
-
-If the site labels, traversal order and window contacts exceed the budget,
-the mapper follows one shortest path. Zero always selects this fallback.)pb");
+              "disables lookahead.");
 
   nb::class_<mlir::CompilationOptions>(m, "CompilationOptions",
                                        R"pb(Shared compiler controls.

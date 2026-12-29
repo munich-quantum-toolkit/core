@@ -891,8 +891,8 @@ If several layouts compete and the winner still needs SWAPs, the mapper can
 refine it under the same round limit. It can choose which ready pair to bring
 together first, considering SWAP count, distances to later partners and the
 estimated depth at which the pair can meet. It applies the same strategy inside
-branches and loops, counting each body once. This requires nonzero lookahead,
-refinement rounds and search storage.
+branches and loops, counting each body once. This requires nonzero lookahead and
+at least one refinement round.
 
 The mapper considers the full ready layer from the winning placement and the
 next best distinct placement. It compares routes for the first ready pair and up
@@ -916,7 +916,7 @@ disjoint pairs together, even with spare sites. It groups successive
 interactions on the same pair. A straight-line circuit needs at least three
 layers with at least half the program qubits paired on average. The mapper tries
 up to four initial orders within the trial limit. It skips this search if the
-estimated storage exceeds the search budget or 32 MiB.
+estimated storage exceeds 32 MiB.
 
 The mapper averages positions across neighboring layers for 32 sweeps, then
 assigns adjacent sites to pairs. Four more sweeps update these discrete
@@ -936,11 +936,6 @@ with a minimum of eight. Duplicate starting layouts are discarded. Set
 the same build and machine. Floating-point rounding can change close scores
 across builds.
 
-`MappingOptions.search_memory_limit` sets an estimated byte budget per
-shortest-path comparison. If the site labels, traversal order and window
-contacts exceed the budget, the mapper follows one shortest path. Zero always
-selects this fallback. See {doc}`QCO` for details.
-
 ### Custom pass sequences
 
 Pass a `target_environment` to
@@ -951,10 +946,10 @@ Omitting it, or passing `None`, keeps the stored environment.
 
 `mqt-compile-for-target` runs the complete target compilation for the stored
 environment as one pass, just as `compile_for_target` does. Its `trials`,
-`iterations`, `lookahead`, and `search-memory-limit` options correspond to
-`MappingOptions`. Use `mqt-compile-for-target{preserve-unitary=true}` to retain
-relative phases at readout. The default compiler pipeline uses this pass, so a
-crash reproducer saved during target compilation replays with
+`iterations`, and `lookahead` options correspond to `MappingOptions`. Use
+`mqt-compile-for-target{preserve-unitary=true}` to retain relative phases at
+readout. The default compiler pipeline uses this pass, so a crash reproducer
+saved during target compilation replays with
 `mqt-core compile <reproducer> --run-reproducer`.
 
 To compare pass orders, prepare the source once and compile independent copies.

@@ -27,11 +27,6 @@ struct MappingOptions {
   /// Additional two-qubit gates considered during routing; zero disables
   /// lookahead.
   size_t lookahead = 20;
-  /// Estimated byte budget per shortest-path comparison.
-  ///
-  /// If the site labels, traversal order and window contacts exceed the
-  /// budget, follow one shortest path. Zero always selects this fallback.
-  size_t searchMemoryLimit = 256UL * 1024 * 1024;
 };
 
 /// Options shared by compilation entry points.

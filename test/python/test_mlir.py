@@ -898,9 +898,7 @@ out = measure q;
         connectivity=CompilerTarget.Connectivity([(0, 1), (1, 2), (2, 3)]),
         native_operations=CompilerTarget.NativeOperations.unrestricted(),
     )
-    options = CompilationOptions(
-        seed=7, mapping=MappingOptions(trials=3, iterations=2, lookahead=5, search_memory_limit=1024)
-    )
+    options = CompilationOptions(seed=7, mapping=MappingOptions(trials=3, iterations=2, lookahead=5))
     program = QCProgram.from_openqasm_str(source).to_qco()
     program.compile_for_target(_test_target_environment(target), options=options)
     assert sample(program, shots=1) == {"1101": 1}
@@ -908,7 +906,6 @@ out = measure q;
     assert options.mapping.trials == 3
     assert options.mapping.iterations == 2
     assert options.mapping.lookahead == 5
-    assert options.mapping.search_memory_limit == 1024
 
 
 @pytest.mark.parametrize("output_kind", ["typed", "default", "device", "submit"])

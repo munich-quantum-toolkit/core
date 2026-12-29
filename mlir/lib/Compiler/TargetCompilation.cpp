@@ -508,7 +508,6 @@ public:
     }
     iterations = mapping.iterations;
     lookahead = mapping.lookahead;
-    searchMemoryLimit = mapping.searchMemoryLimit;
   }
 
   [[nodiscard]] StringRef getArgument() const override {
@@ -737,11 +736,6 @@ private:
       *this, "lookahead",
       llvm::cl::desc("Additional two-qubit gates considered during routing"),
       llvm::cl::init(MappingOptions{}.lookahead)};
-  Option<size_t> searchMemoryLimit{
-      *this, "search-memory-limit",
-      llvm::cl::desc("Estimated byte budget per shortest-path comparison "
-                     "(zero follows one shortest path)"),
-      llvm::cl::init(MappingOptions{}.searchMemoryLimit)};
 };
 
 class PrepareStagedTargetCompilationPass final
@@ -1403,7 +1397,6 @@ LogicalResult CompileForTargetPass::lowerCandidates(Search& search,
     options.ntrials = circuits.direct ? 1 : trials.getValue();
     options.niterations = iterations;
     options.nlookahead = lookahead;
-    options.searchMemoryLimit = searchMemoryLimit;
     if (route.plan == Plan::Input && prioritizeRewrite) {
       // Score two starts without backward refinement.
       options.ntrials = 2;

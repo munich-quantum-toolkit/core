@@ -858,8 +858,8 @@ private:
     /// Resume at the blocked pairs in arrival order. In the extended
     /// pair trial, also explore the other end of the ready list.
     template <WireDirection Direction>
-    void preview(const Traversal& live, RoutingState& state,
-                 const Environment& env, size_t limit) {
+    ArrayRef<QubitIndexPair> preview(const Traversal& live, RoutingState& state,
+                                     const Environment& env, size_t limit) {
       lookahead.window.clear();
       active = live.deferred;
       if (state.extended && state.focus == Focus::Pair) {
@@ -870,7 +870,7 @@ private:
           lookahead.window.emplace_back(
               std::minmax(q, live.positions[q]->other));
         }
-        return;
+        return lookahead.window;
       }
       positions = live.positions;
       pending = live.pending;
@@ -878,6 +878,7 @@ private:
       deferred.clear();
       lookahead.partner.assign(pending.size(), Step::NO_PARTNER);
       walk<Direction, RoutingMode::Lookahead>(state, env, limit);
+      return lookahead.window;
     }
 
     template <WireDirection Direction, RoutingMode Mode>
@@ -2046,8 +2047,6 @@ private:
         }
       }
     };
-    const bool refineWinner =
-        niterations != 0 && nlookahead != 0 && searchMemoryLimit != 0;
     parallelForEach(&getContext(), trials, [&](Trial& trial) {
       refine(trial, Focus::Pair, niterations);
     });
@@ -2058,7 +2057,8 @@ private:
                         env.sites(trial)};
     };
     auto* winner = std::ranges::min_element(trials, {}, rank);
-    if (winner->route.swaps.empty() || !refineWinner || trials.size() == 1) {
+    if (winner->route.swaps.empty() || trials.size() == 1 || niterations == 0 ||
+        nlookahead == 0) {
       return std::move(*winner);
     }
 
@@ -2330,14 +2330,13 @@ private:
 
     // A transition needs at most width squared comparisons and half as
     // many SWAPs. Keep space for the incumbent and the current candidate.
-    const auto budget =
-        std::min<size_t>(searchMemoryLimit, size_t{32} * 1024 * 1024);
     const auto bytesPerLayer =
         sizeof(Window) + sizeof(SmallVector<QubitIndex>) +
         sizeof(SmallVector<double>) +
         width * (sizeof(double) + sizeof(QubitIndex) + sizeof(QubitIndexPair)) +
         sizeof(QubitIndexPair) * width * width;
-    const auto maxLayers = budget / bytesPerLayer;
+    constexpr auto maxBytes = size_t{32} * 1024 * 1024;
+    const auto maxLayers = maxBytes / bytesPerLayer;
     if (maxLayers < 3) {
       return std::nullopt;
     }
@@ -2389,22 +2388,8 @@ private:
     const auto sites = [&](QubitIndexPair pair) {
       return state.layout.getHardwareIndices(pair.first, pair.second);
     };
-    Window swaps;
-    constexpr auto perSite = sizeof(Label) + sizeof(QubitIndex);
-    const auto bytes = searchMemoryLimit.getValue();
-    const auto size = state.layout.size();
-    if (size > bytes / perSite ||
-        pairs.size() > (bytes - size * perSite) / (2 * sizeof(Contact))) {
-      const auto [s, t] = sites(pairs.front());
-      const auto path = env.target.shortestPathBetween(s, t);
-      for (size_t i = 0; i + 2 < path.size(); ++i) {
-        swaps.push_back(std::minmax(path[i], path[i + 1]));
-      }
-      return swaps;
-    }
-
     auto& labels = arena.labels;
-    labels.assign(size, Label{});
+    labels.assign(state.layout.size(), Label{});
     // Resize once so links into the window stay valid for the whole search.
     arena.contacts.resize_for_overwrite(pairs.size());
     constexpr double extendedDecay = 0.8;
@@ -2446,6 +2431,7 @@ private:
     const double credit =
         swapWeight * (extendedPair && forward ? forwardFusionBoost : 1) / scale;
     auto& order = arena.order;
+    Window swaps;
     std::pair<double, size_t> best{Label::INF, 0};
     for (const auto pair : pairs.take_front(ready)) {
       const auto [s, t] = sites(pair);
@@ -2912,21 +2898,20 @@ private:
         const auto swaps = ArrayRef(path.swaps).slice(begin, end - begin);
         insertSWAPs<Mode>(swaps, state, arena, rewriter);
       } else {
-        auto& ahead = arena.ahead;
+        const auto extra = live.deferred.size() - 1;
         size_t limit = nlookahead;
         if (state.focus == Focus::Layer) {
-          const size_t extra = live.deferred.size() - 1;
           limit = extra + std::min<size_t>(limit, env.numProgramQubits - extra);
         } else if (state.focus == Focus::Window && state.extended) {
           limit = env.numProgramQubits;
         }
-        ahead.preview<Direction>(live, state, env, limit);
-        ArrayRef<QubitIndexPair> window = ahead.lookahead.window;
+        const auto window =
+            arena.ahead.preview<Direction>(live, state, env, limit);
         // A larger preview can guide the choice without adding more candidates.
-        const auto count = std::min(window.size(), live.deferred.size());
         const auto ready = state.focus == Focus::Pair
                                ? 1
-                               : 1 + std::min(count - 1, nlookahead.getValue());
+                               : 1 + std::min(extra, nlookahead.getValue());
+        assert(ready <= window.size());
         const auto swaps = search(window, ready, state, arena, env,
                                   Direction == WireDirection::Forward);
         assert(!swaps.empty() && "a blocked pair must make progress");
