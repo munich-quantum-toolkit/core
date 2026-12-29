@@ -11,7 +11,7 @@ cmake_minimum_required(VERSION 3.29...4.5)
 project(
   mqt-core
   LANGUAGES C CXX
-  VERSION 4.3.1
+  VERSION 4.4.0
   DESCRIPTION "MQT Core - The Backbone of the Munich Quantum Toolkit")
 
 set(PROJECT_VERSION_PRERELEASE ".dev0")
