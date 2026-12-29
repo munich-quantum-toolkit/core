@@ -25,12 +25,8 @@ from tempfile import TemporaryDirectory
 def main() -> None:
     """Let cibuildwheel build and repair only the final, profile-guided wheel."""
     os.chdir(Path(__file__).resolve().parents[2])
-    tools = Path("build/toolchain")
-    cmake = os.environ.get("CMAKE_EXECUTABLE", "cmake")
-    subprocess.run([cmake, "-S", "scripts/pgo/tools", "-B", tools, "-G", "Ninja"], check=True)
-    subprocess.run([cmake, "--build", tools], check=True)
-
-    profile = tools / "wheel.profdata"
+    build = Path("build/pgo")
+    profile = build / "wheel.profdata"
     profile.unlink(missing_ok=True)
     with TemporaryDirectory() as output:
         subprocess.run(
@@ -72,7 +68,7 @@ def main() -> None:
             env={**os.environ, "LLVM_PROFILE_FILE": str(raw / "%p-%m.profraw")},
         )
         # Use the compiler's reader for compressed profiles on Windows and macOS.
-        profdata = tools / ("sdk" if sys.platform == "linux" else "clang") / "bin/llvm-profdata"
+        profdata = build / ("sdk" if sys.platform == "linux" else "clang") / "bin/llvm-profdata"
         subprocess.run([profdata, "merge", raw, "-o", profile], check=True)
 
 

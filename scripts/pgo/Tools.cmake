@@ -6,11 +6,8 @@
 #
 # Licensed under the MIT License
 
-cmake_minimum_required(VERSION 3.29...4.5)
-project(MQTCorePGOTools NONE)
-
 # Use the SDK's uninstrumented generators in both builds.
-include(../../../cmake/InstallMLIR.cmake)
+include(../../cmake/InstallMLIR.cmake)
 set(sdk "${CMAKE_BINARY_DIR}/sdk")
 mqt_install_mlir("${sdk}" OFF)
 
@@ -25,24 +22,15 @@ include(FetchContent)
 set(releases https://github.com/llvm/llvm-project/releases/download)
 set(version "${MQT_CORE_MLIR_VERSION}")
 set(package "llvm-project-${version}.src")
-set(src "${CMAKE_BINARY_DIR}/src")
 # The Windows runner cannot create the symlinks in mlgo-utils.
 set(projects cmake libc llvm mlir third-party)
-if(LINUX)
-  file(GLOB runtime "${sdk}/lib/linux/libclang_rt.profile-*.a")
-  if(NOT EXISTS "${sdk}/bin/ld.lld" OR NOT runtime)
-    # shortcut: remove this bootstrap once setup-mlir pins an SDK with LLD and compiler-rt.
-    list(APPEND projects lld libunwind/include runtimes compiler-rt)
-    set(bootstrap ON)
-  endif()
-endif()
 list(TRANSFORM projects PREPEND "${package}/")
 fetchcontent_declare(
   llvm_source
   URL "${releases}/llvmorg-${version}/${package}.tar.xz"
   URL_HASH SHA256=3c29e3e3f31b01df916fabbbf3590bb1901e6e88f96daa1891f9722a33916433
   DOWNLOAD_NO_EXTRACT TRUE
-  SOURCE_DIR "${src}"
+  SOURCE_DIR "${CMAKE_BINARY_DIR}/src"
   PATCH_COMMAND
     "${tar}"
     -xf
@@ -55,38 +43,20 @@ fetchcontent_declare(
 fetchcontent_makeavailable(llvm_source)
 
 if(LINUX)
-  # PyPA's static Clang lacks compiler-rt's profile runtime and its LLD crashes during LTO.
-  if(bootstrap)
-    include(ExternalProject)
-    set(flags "-DLLVM_DIR=${sdk}/lib/cmake/llvm" "-DCMAKE_INSTALL_PREFIX=${sdk}"
-        -DCMAKE_BUILD_TYPE=Release -DLLVM_INCLUDE_TESTS=OFF)
-    externalproject_add(
-      linker
-      SOURCE_DIR "${src}/lld"
-      CMAKE_ARGS ${flags} -DLLVM_USE_SYMLINKS=ON
-      BUILD_COMMAND ""
-      INSTALL_COMMAND "${CMAKE_COMMAND}" --build . --target install-lld)
-    execute_process(
-      COMMAND "${sdk}/bin/llvm-config" --host-target
-      OUTPUT_VARIABLE triple OUTPUT_STRIP_TRAILING_WHITESPACE
-      COMMAND_ERROR_IS_FATAL ANY)
-    externalproject_add(
-      runtime
-      SOURCE_DIR "${src}/runtimes"
-      CMAKE_ARGS
-        ${flags} -DLLVM_ENABLE_RUNTIMES=compiler-rt -DCMAKE_C_COMPILER_TARGET=${triple}
-        -DCOMPILER_RT_DEFAULT_TARGET_ONLY=ON -DCOMPILER_RT_BUILD_PROFILE_ROCM=OFF
-      BUILD_COMMAND ""
-      INSTALL_COMMAND "${CMAKE_COMMAND}" --build . --target install-profile)
-  endif()
+  # manylinux supplies Clang. The SDK supplies LLD, llvm-profdata and the profile runtime.
   return()
 endif()
 
 # Use matching Clang, LLD and compiler-rt. The raw profile format changes between LLVM releases.
+set(clang "${CMAKE_BINARY_DIR}/clang")
 if(APPLE)
+  set(CMAKE_C_COMPILER "${clang}/bin/clang")
+  set(CMAKE_CXX_COMPILER "${clang}/bin/clang++")
+  # LLVM uses libtool to archive bitcode on macOS.
+  set(CMAKE_LIBTOOL "${clang}/bin/llvm-libtool-darwin")
   set(version 23.1.5)
   set(triple arm64-apple-darwin)
-  set(zstd_hash 2f82089fdfa8940b0571a23d6a37a8dfa5e49faec37604bc74bbc3ab5f0054e7)
+  set(zstd_hash 090aa293e461bec2c3631a0f9d7c5bec2552c15076e191af255077a5c3de7e63)
   set(package "LLVM-${version}-macOS-ARM64")
   set(hash 503de30ef90311e0b143623801b19af2250adac6d69faed65ad0051170202e3b)
   set(files
@@ -101,14 +71,16 @@ if(APPLE)
       bin/llvm-ranlib
       lib/clang/23/lib/darwin)
 elseif(WIN32)
+  set(CMAKE_C_COMPILER "${clang}/bin/clang-cl.exe")
+  set(CMAKE_CXX_COMPILER "${CMAKE_C_COMPILER}")
   set(version 23.1.7)
   if(CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "^(ARM64|arm64|aarch64)$")
     set(arch aarch64)
-    set(zstd_hash bf882a055b8dd80ded21fac2cac3a3040dd056717adad3c89755d1d95c19a7a8)
+    set(zstd_hash 6fb8ebe02c47e7b7cb72417351ea8e05cbf18f97589846e1929745d42753c9bd)
     set(hash 2e4f02678e1c895e9fcc86b2da544fb35b3622d8b2dc46a591b54980ed462d7b)
   else()
     set(arch x86_64)
-    set(zstd_hash aff8c4a329f5b52f5f5205a913157e36d8e14946132c02ae0e2afb9a7172bfbd)
+    set(zstd_hash 41f015a3fa2c8fdb13b8cff75045faa2b6c129197403e3606c80bd1c93070fc4)
     set(hash 525654af41500b4ead89a02f1657d23fc1351ffb3950a936155fd19bf77c5322)
   endif()
   set(triple "${arch}-pc-windows-msvc")
@@ -119,7 +91,6 @@ elseif(WIN32)
       lib/clang/23/lib/windows/clang_rt.profile-${arch}.lib)
 endif()
 
-set(clang "${CMAKE_BINARY_DIR}/clang")
 if(EXISTS "${clang}/.${hash}")
   return()
 endif()
@@ -127,7 +98,7 @@ endif()
 fetchcontent_declare(
   zstd
   URL
-    https://github.com/munich-quantum-software/portable-mlir-toolchain/releases/download/2026.12.21/zstd-1.6.0_${triple}.tar.gz
+    https://github.com/munich-quantum-software/portable-mlir-toolchain/releases/download/2026.12.29/zstd-1.6.0_${triple}.tar.gz
   URL_HASH "SHA256=${zstd_hash}")
 fetchcontent_declare(
   compiler

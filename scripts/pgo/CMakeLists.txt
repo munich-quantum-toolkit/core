@@ -7,20 +7,12 @@
 # Licensed under the MIT License
 
 cmake_minimum_required(VERSION 3.29...4.5)
-# LLD can order the final binaries using the temporal profile.
+project(MQTCoreWheel LANGUAGES NONE)
+
+# Choose the compiler before CMake probes it.
+include(Tools.cmake)
 set(CMAKE_LINKER_TYPE LLD)
-get_filename_component(tools "${CMAKE_BINARY_DIR}/../toolchain" ABSOLUTE)
-set(sdk "${tools}/sdk")
-if(CMAKE_HOST_WIN32)
-  set(CMAKE_C_COMPILER "${tools}/clang/bin/clang-cl.exe")
-  set(CMAKE_CXX_COMPILER "${CMAKE_C_COMPILER}")
-elseif(CMAKE_HOST_APPLE)
-  set(CMAKE_C_COMPILER "${tools}/clang/bin/clang")
-  set(CMAKE_CXX_COMPILER "${tools}/clang/bin/clang++")
-  # LLVM uses libtool to archive bitcode on macOS.
-  set(CMAKE_LIBTOOL "${tools}/clang/bin/llvm-libtool-darwin")
-endif()
-project(MQTCoreWheel LANGUAGES C CXX)
+enable_language(C CXX)
 
 if(LINUX)
   # CMake's feature checks must also link with the SDK's profile runtime.
@@ -37,7 +29,7 @@ if(LLVM_BUILD_INSTRUMENTED)
   unset(LLVM_PROFDATA_FILE CACHE)
   add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:-ftemporal-profile;-fprofile-update=atomic>")
 else()
-  set(LLVM_PROFDATA_FILE "${tools}/wheel.profdata" CACHE FILEPATH "" FORCE)
+  set(LLVM_PROFDATA_FILE "${CMAKE_BINARY_DIR}/wheel.profdata" CACHE FILEPATH "" FORCE)
   if(NOT EXISTS "${LLVM_PROFDATA_FILE}")
     message(FATAL_ERROR "Run scripts/pgo/prepare.py before building a release wheel")
   endif()
@@ -74,7 +66,7 @@ endforeach()
 
 # Limit the build to the static libraries the wheel actually uses.
 set(CMAKE_UNITY_BUILD OFF)
-add_subdirectory("${tools}/src/llvm" llvm EXCLUDE_FROM_ALL)
+add_subdirectory("${llvm_source_SOURCE_DIR}/llvm" llvm EXCLUDE_FROM_ALL)
 
 # LLVM and MLIR share an install prefix but export their build-tree packages separately.
 set(LLVM_INSTALL_PREFIX "${CMAKE_INSTALL_PREFIX}")
