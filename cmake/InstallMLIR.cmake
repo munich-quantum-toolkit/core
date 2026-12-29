@@ -15,7 +15,7 @@ function(mqt_install_mlir prefix assertions)
     message(FATAL_ERROR "Automatic LLVM/MLIR setup supports native builds only. Set MLIR_DIR.")
   endif()
   # A new setup-mlir manifest can select a rebuilt SDK for the same LLVM version.
-  set(setup_mlir_revision 5b120b8f6731c52c56f4aec985ff1aee99f4ee3c)
+  set(setup_mlir_revision 65f055e2cceb6ddd5d2a2325b7b6d48cadd13dbb)
   set(stamp "${prefix}/.complete-${setup_mlir_revision}-${MQT_CORE_MLIR_VERSION}-${assertions}")
   if(EXISTS "${stamp}")
     return()
@@ -28,7 +28,7 @@ function(mqt_install_mlir prefix assertions)
   fetchcontent_declare(
     setup_mlir
     URL https://github.com/munich-quantum-software/setup-mlir/archive/${setup_mlir_revision}.tar.gz
-    URL_HASH SHA256=e5a0f736ee7715be4ad325a51005d6c1ce09bf963de3b7d6c7a802025c9418cd)
+    URL_HASH SHA256=83b078cc7a2355b9132b50017abcbd047ab18aadc7b3218cfc6d8619f28227cf)
   fetchcontent_makeavailable(setup_mlir)
   set(installer "${setup_mlir_SOURCE_DIR}/installation/setup-mlir")
   set(staging "${prefix}.tmp")
