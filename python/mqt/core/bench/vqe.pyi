@@ -55,7 +55,7 @@ class VQE:
 
     For each angle, the program compares energy estimates at shifts of
     :math:`\\pm\\pi/2` using ``training_shots`` samples per basis and shift.
-    In sweep :math:`s`, starting at zero, it steps by :math:`\\pi/(4(s+1))`
+    In sweep :math:`k`, starting at zero, it steps by :math:`\\pi/(4(k+1))`
     toward the lower estimate. Ties leave the angle unchanged.
 
     The final outcome contains fresh Z and X measurements in that order,

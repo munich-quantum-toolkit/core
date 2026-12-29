@@ -1127,7 +1127,7 @@ H=-\sum_{i=0}^{n-2} Z_i Z_{i+1}-\sum_{i=0}^{n-1} X_i.
 
 Set `qubits` to the chain length $n$. The program uses the default
 [VQE ansatz](#vqe-ansatz) with $R_y$ rotations and $d$ linear CNOT layers. Set
-`depth` to $d$, `sweeps` to the number of passes $S$ over the $p=n(d+1)$ angles,
+`depth` to $d$, `sweeps` to the number of passes $s$ over the $p=n(d+1)$ angles,
 and `training_shots` to the number of samples $b$ per basis and shift. All four
 parameters must be positive. The last three default to one.
 
@@ -1139,12 +1139,12 @@ shift, it estimates all $ZZ$ terms from Z measurements and all $X$ terms from
 separate preparations measured after Hadamard gates. Half the difference between
 the two energies estimates the parameter-shift gradient
 {cite:p}`schuldEvaluatingAnalyticGradients2019,swekeStochasticGradientDescent2020`.
-In sweep $s$, starting at zero, the angle moves by $\pi/(4(s+1))$ toward the
+In sweep $k$, where $0\le k<s$, the angle moves by $\pi/(4(k+1))$ toward the
 lower estimate. Ties leave it unchanged. Each update takes effect before the
 next angle.
 
 Each shot of {py:func}`~mqt.core.mlir.sample` repeats the entire optimization. A
-run uses $4pSb+2$ preparations on the same $n$ qubits. Only the two fresh
+run uses $4psb+2$ preparations on the same $n$ qubits. Only the two fresh
 samples at the final angles appear in `result`. The left half contains the Z
 measurements and the right half the X measurements, each with qubit zero
 rightmost. If $c$ counts adjacent changes in the Z bits and $w$ counts ones in
