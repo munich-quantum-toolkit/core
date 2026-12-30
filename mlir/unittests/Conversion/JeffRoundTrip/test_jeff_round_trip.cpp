@@ -1839,9 +1839,10 @@ TEST_F(JeffRoundTripTest, MovesLoopBodyWithoutCarriedValues) {
   ASSERT_TRUE(succeeded(verify(*program)));
   auto loops = program->lookupSymbol<func::FuncOp>("main").getOps<scf::ForOp>();
   ASSERT_TRUE(llvm::hasSingleElement(loops));
-  EXPECT_TRUE((*loops.begin()).getInitArgs().empty());
-  EXPECT_TRUE(llvm::hasSingleElement(
-      (*loops.begin()).getBody()->getOps<qco::MeasureOp>()));
+  auto loop = *loops.begin();
+  EXPECT_TRUE(loop.getInitArgs().empty());
+  EXPECT_TRUE(loop.getInductionVar().use_empty());
+  EXPECT_TRUE(llvm::hasSingleElement(loop.getBody()->getOps<qco::MeasureOp>()));
 }
 
 TEST(JeffRoundTripRegressionTest, PreservesConstantBitArrayInLoop) {

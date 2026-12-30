@@ -380,10 +380,8 @@ static Value toIndex(Location loc, Value value,
                      ConversionPatternRewriter& rewriter) {
   if (auto castOp = value.getDefiningOp<arith::IndexCastOp>()) {
     const auto input = castOp.getIn();
-    const auto blockArgument = dyn_cast<BlockArgument>(input);
     if (isa<IndexType>(input.getType()) && value.getType().isInteger(32) &&
-        blockArgument && blockArgument.getArgNumber() == 0 &&
-        isa<scf::ForOp>(blockArgument.getOwner()->getParentOp())) {
+        scf::getForInductionVarOwner(input)) {
       return input;
     }
   }
@@ -1738,6 +1736,13 @@ protected:
          failed(qco::normalizeQuantumReturns(moduleOp)))) {
       return signalPassFailure();
     }
+    // After conversion, loops used only for indexing no longer need the
+    // cast of their induction variable back to i32.
+    moduleOp.walk([](arith::IndexCastOp cast) {
+      if (cast->use_empty()) {
+        cast.erase();
+      }
+    });
     moduleOp->removeAttr("jeff.entrypoint");
     moduleOp->removeAttr("jeff.strings");
     moduleOp->removeAttr("jeff.tool");
