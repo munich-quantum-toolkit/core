@@ -64,6 +64,7 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/JSON.h"
+#include "llvm/Support/SaveAndRestore.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -370,8 +371,9 @@ static LogicalResult importQubitOp(IRRewriter& rewriter, Operation* op) {
   return success();
 }
 
-/// Reuse an SCF induction variable directly for indexing. Its bounds came
-/// from i32, so the round trip through i32 would preserve the value.
+/// Reuse the induction variable of an imported `jeff.for` for indexing.
+///
+/// The loop bounds fit in i32, so converting through i32 preserves the value.
 static Value toIndex(Location loc, Value value,
                      ConversionPatternRewriter& rewriter) {
   if (auto cast = value.getDefiningOp<UnrealizedConversionCastOp>();
@@ -1331,10 +1333,14 @@ struct ConvertJeffSwitchOpToQCO final : OpConversionPattern<jeff::SwitchOp> {
   }
 };
 
-/// Capture unchanged classical inputs directly. Quantum wires remain explicit
-/// even when the body forwards them unchanged.
+/// Capture unchanged classical inputs directly.
+///
+/// Quantum wires remain explicit even when the body forwards them unchanged.
 struct ConvertJeffForOpToQCO final : OpConversionPattern<jeff::ForOp> {
-  using OpConversionPattern::OpConversionPattern;
+  ConvertJeffForOpToQCO(TypeConverter& converter, MLIRContext* context,
+                        Value& inductionVar)
+      : OpConversionPattern(converter, context), inductionVar_(inductionVar) {}
+  Value& inductionVar_;
 
   LogicalResult
   matchAndRewrite(jeff::ForOp op, OpAdaptor adaptor,
@@ -1379,6 +1385,7 @@ struct ConvertJeffForOpToQCO final : OpConversionPattern<jeff::ForOp> {
           if (arg.use_empty()) {
             inputs.front() = iv;
           } else if (arg.getType().isInteger(32)) {
+            llvm::SaveAndRestore guard(inductionVar_, iv);
             inputs.front() = rewriter.getRemappedValue(iv);
           } else {
             inputs.front() =
@@ -1689,11 +1696,17 @@ protected:
     target.addDynamicallyLegalOp<func::CallOp, func::ReturnOp>(
         [&](Operation* op) { return typeConverter.isLegal(op); });
 
-    // Only the loop pattern requests an i32 view of a new SCF index.
-    // MLIR materializes it only if integer uses remain after conversion.
+    // Only the new induction variable needs an i32 view. Loop-carried
+    // indices retain their type, even if they come from an enclosing loop.
+    Value inductionVar;
     TypeConverter loopConverter = typeConverter;
     loopConverter.addConversion(
-        [context](IndexType) { return IntegerType::get(context, 32); });
+        [&inductionVar, context](Value value) -> std::optional<Type> {
+          if (value != inductionVar) {
+            return std::nullopt;
+          }
+          return IntegerType::get(context, 32);
+        });
     loopConverter.addTargetMaterialization(
         [](OpBuilder& builder, IntegerType type, ValueRange inputs,
            Location loc) -> Value {
@@ -1702,7 +1715,7 @@ protected:
           }
           return arith::IndexCastOp::create(builder, loc, type, inputs.front());
         });
-    patterns.add<ConvertJeffForOpToQCO>(loopConverter, context);
+    patterns.add<ConvertJeffForOpToQCO>(loopConverter, context, inductionVar);
     jeff::populateJeffToNativeConversionPatterns(patterns);
     populateFunctionOpInterfaceTypeConversionPattern<func::FuncOp>(
         patterns, typeConverter);
