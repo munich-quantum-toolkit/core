@@ -275,20 +275,15 @@ RotationParameter normalizeRotationParameter(OpBuilder& builder, Location loc,
       .getValue();
 }
 
-// Keep any result already in [-2π, 2π], such as the reduction itself.
-static bool isBoundedAngle(Value value) {
-  constexpr double limit = 2. * std::numbers::pi;
-  const auto bounds = mqt::knownFloatBounds(value);
-  return bounds && -limit <= bounds->first && bounds->second <= limit;
-}
-
 mqt::FloatExpression normalizeRotationParameter(mqt::FloatExpression angle) {
   if (const auto value = mqt::valueToDouble(angle.getValue())) {
     return mqt::FloatExpression::constant(
         angle.getBuilder(), angle.getLoc(),
         normalizeConstantRotationAngle(*value));
   }
-  if (isBoundedAngle(angle.getValue())) {
+  constexpr double limit = 2. * std::numbers::pi;
+  if (auto bounds = mqt::knownFloatBounds(angle.getValue());
+      bounds && -limit <= bounds->first && bounds->second <= limit) {
     return angle;
   }
   auto& builder = angle.getBuilder();

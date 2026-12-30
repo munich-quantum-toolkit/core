@@ -27,6 +27,7 @@
 #include "mlir/Support/LogicalResult.h"
 
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallVector.h"
 
 #include <algorithm>
 #include <cassert>
@@ -65,43 +66,48 @@ std::optional<std::pair<double, double>> knownFloatBounds(Value value) {
   if (!value.getType().isF64()) {
     return std::nullopt;
   }
+  // Peel a single chain and replay it in order to preserve rounding.
+  SmallVector<std::pair<Operation*, double>, 4> transforms;
   auto* op = value.getDefiningOp();
+  while (isa_and_present<math::AbsFOp, arith::NegFOp, arith::MulFOp,
+                         arith::AddFOp>(op)) {
+    value = op->getOperand(0);
+    std::optional<double> factor = -1.;
+    if (op->getNumOperands() == 2) {
+      auto rhs = op->getOperand(1);
+      factor = valueToDouble(rhs);
+      if (!factor) {
+        factor = valueToDouble(value);
+        value = rhs;
+      }
+    }
+    if (!factor || !std::isfinite(*factor)) {
+      return std::nullopt;
+    }
+    transforms.emplace_back(op, *factor);
+    op = value.getDefiningOp();
+  }
+  std::pair<double, double> bounds;
   if (isa_and_present<math::AtanOp, math::AsinOp>(op)) {
-    return std::pair{-std::numbers::pi / 2., std::numbers::pi / 2.};
+    bounds = {-std::numbers::pi / 2., std::numbers::pi / 2.};
+  } else if (isa_and_present<math::SinOp, math::CosOp>(op)) {
+    bounds = {-1., 1.};
+  } else if (isa_and_present<math::AcosOp>(op)) {
+    bounds = {0., std::numbers::pi};
+  } else {
+    return std::nullopt;
   }
-  if (isa_and_present<math::SinOp, math::CosOp>(op)) {
-    return std::pair{-1., 1.};
-  }
-  if (isa_and_present<math::AcosOp>(op)) {
-    return std::pair{0., std::numbers::pi};
-  }
-  if (auto absolute = dyn_cast_if_present<math::AbsFOp>(op)) {
-    auto bounds = knownFloatBounds(absolute.getOperand());
-    if (bounds) {
-      const auto [lower, upper] = *bounds;
+  for (auto [op, constant] : llvm::reverse(transforms)) {
+    const auto [lower, upper] = bounds;
+    if (isa<math::AbsFOp>(op)) {
       bounds = {std::max({0., lower, -upper}), std::max(-lower, upper)};
-    }
-    return bounds;
-  }
-  // Rounding is monotonic, so exact bounds stay valid after scaling or shifting
-  // by a constant.
-  if (isa_and_present<arith::MulFOp, arith::AddFOp>(op)) {
-    for (const unsigned i : {1U, 0U}) {
-      const auto constant = valueToDouble(op->getOperand(i));
-      if (!constant || !std::isfinite(*constant)) {
-        continue;
-      }
-      auto bounds = knownFloatBounds(op->getOperand(1 - i));
-      if (bounds && isa<arith::AddFOp>(op)) {
-        bounds = {bounds->first + *constant, bounds->second + *constant};
-      } else if (bounds) {
-        bounds = std::minmax(
-            {bounds->first * *constant, bounds->second * *constant});
-      }
-      return bounds;
+    } else if (isa<arith::AddFOp>(op)) {
+      bounds = {lower + constant, upper + constant};
+    } else {
+      bounds = std::minmax({lower * constant, upper * constant});
     }
   }
-  return std::nullopt;
+  return bounds;
 }
 
 std::optional<double>

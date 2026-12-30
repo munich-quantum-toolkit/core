@@ -564,24 +564,6 @@ static FailureOr<SiteMap> collectStaticSites(Operation* root, bool indexed,
                                  : std::move(sites);
 }
 
-/// Visit gates with their sites, or without any for a bare gate set.
-static LogicalResult walkPlaced(ModuleOp moduleOp, const CompilerTarget& target,
-                                bool indexed, PlacementCheck visit) {
-  if (target.hasDeviceConstraints()) {
-    return collectStaticSites(moduleOp, indexed, visit, /*retain=*/false);
-  }
-  return failure(moduleOp
-                     .walk<WalkOrder::PreOrder>([&](Operation* operation) {
-                       if (failed(visit(operation, {}))) {
-                         return WalkResult::interrupt();
-                       }
-                       return isa<UnitaryOpInterface>(operation)
-                                  ? WalkResult::skip()
-                                  : WalkResult::advance();
-                     })
-                     .wasInterrupted());
-}
-
 static bool isOperandSwapInvariant(UnitaryOpInterface unitary) {
   Operation* operation = unitary.getOperation();
   if (isa<SWAPOp, iSWAPOp, RXXOp, RYYOp, RZZOp, XXMinusYYOp>(operation)) {
@@ -2393,9 +2375,10 @@ static LogicalResult transferIntoCleanAncillas(ModuleOp moduleOp,
   return success();
 }
 
-/// Move the angles of a native gate into the bounds of its capability.
+/// Wrap native angles after synthesis, before checking the reported bounds.
 static void wrapAngles(OpBuilder& builder, UnitaryOpInterface gate,
-                       const CompilerTarget::OperationCapability& capability) {
+                       const CompilerTarget::OperationCapability& capability,
+                       decomposition::SynthesisPhases& phases, bool keepPhase) {
   using mqt::FloatExpression;
   constexpr double pi = std::numbers::pi;
   auto loc = gate.getLoc();
@@ -2403,62 +2386,72 @@ static void wrapAngles(OpBuilder& builder, UnitaryOpInterface gate,
   const auto scalar = [&](double value) {
     return FloatExpression::constant(builder, loc, value);
   };
-  // Reduce modulo 2*pi to the period around `center`.
-  const auto reduce = [&](FloatExpression angle, double center) {
-    if (const auto value = mqt::valueToConstantDouble(angle.getValue())) {
-      return scalar(center + mqt::reduceAngle(*value - center, 2. * pi));
-    }
-    if (center == 0.) {
-      return (angle * scalar(.5)).tan().atan() * scalar(2.);
-    }
-    // Shifting a large angle would lose digits, so reduce it first.
-    const auto shifted =
-        decomposition::normalizeRotationParameter(angle) - scalar(center);
-    return (shifted * scalar(.5)).tan().atan() * scalar(2.) + scalar(center);
-  };
-  SmallVector<FloatExpression, 3> angles;
-  for (auto parameter : gate.getParameters()) {
-    angles.emplace_back(builder, loc, parameter);
-  }
-  for (auto [i, angle] : llvm::enumerate(angles)) {
-    if (capability.acceptsRange(i, angle.getValue())) {
+  // R(-t,p) = R(t,p+pi) and U(-t,p,l) = U(t,p+pi,l+pi).
+  std::optional<FloatExpression> shift;
+  auto parameters = gate.getParameters();
+  for (auto [i, value] : llvm::enumerate(parameters)) {
+    if (!shift && parameters.size() > 1 && capability.acceptsRange(i, value)) {
       continue;
     }
-    const auto [lower, upper] = *capability.parameterBounds()[i];
-    const bool foldSign = upper - lower < 2. * pi;
-    // Stay as close to zero as the bounds allow.
-    const double center =
-        foldSign ? 0. : std::min(std::max(0., lower + pi), upper - pi);
-    const auto input = angle;
-    angle = reduce(input, center);
-    if (i == 0 && !isa<POp>(gate)) {
-      // Each full turn removed from a rotation contributes a minus sign.
-      const auto turns =
-          decomposition::normalizeRotationParameter(input) - angle;
-      decomposition::emitGPhaseIfNeeded(builder, loc,
-                                        (turns * scalar(.5)).getValue());
+    auto& operand = gate->getOpOperand(parameters.getBeginOperandIndex() + i);
+    FloatExpression input(builder, loc, value);
+    // Reduce before adding offsets that would disappear for large inputs.
+    if (shift) {
+      input = decomposition::normalizeRotationParameter(input) + *shift;
     }
-    if (foldSign) {
-      // R(-t, p) = R(t, p + pi) and U(-t, p, l) = U(t, p + pi, l - pi). The
-      // shift jumps from pi to 0 at t = 0, where its value does not matter.
-      // Unlike `select`, all exporters support this arithmetic.
-      const auto half = angle * scalar(.5);
-      const auto quarter = scalar(pi / 2.);
-      const auto shift = (half + quarter).tan().atan() - half + quarter;
-      angle = angle.abs();
-      angles[1] = angles[1] + shift;
-      if (angles.size() == 3) {
-        angles[2] = angles[2] - shift;
+    const auto bounds = capability.parameterBounds()[i];
+    if (!bounds) {
+      operand.set(input.getValue());
+      continue;
+    }
+    const auto [lo, hi] = *bounds;
+    const bool fold = hi - lo < 2. * pi;
+    const double sign = hi < pi ? -1. : 1.;
+    const bool phase = keepPhase && i == 0 && !isa<POp>(gate);
+    const double center = fold ? 0. : std::min(std::max(0., lo + pi), hi - pi);
+    // Keep the phase local even for distant intervals.
+    const double offset = mqt::reduceAngle(center, 4. * pi);
+    if (const auto constant = mqt::valueToDouble(input.getValue())) {
+      const double relative = mqt::reduceAngle(*constant, 4. * pi) - offset;
+      double principal = mqt::normalizeAngle(relative);
+      if (phase) {
+        decomposition::emitGPhaseIfNeeded(builder, loc,
+                                          (relative - principal) * .5, &phases);
       }
+      if (fold && sign * principal < 0.) {
+        principal = -principal;
+        shift = scalar(pi);
+      }
+      operand.set(scalar(std::clamp(center + principal, lo, hi)).getValue());
+      continue;
     }
-    // Rounding can leave a constant just outside its bounds.
-    if (const auto value = mqt::valueToConstantDouble(angle.getValue())) {
-      angle = scalar(std::clamp(*value, lower, upper));
+    if (!shift && lo <= -2. * pi && hi >= 2. * pi) {
+      operand.set(decomposition::normalizeRotationParameter(input).getValue());
+      continue;
     }
-  }
-  const auto first = gate.getParameters().getBeginOperandIndex();
-  for (const auto& [i, angle] : llvm::enumerate(angles)) {
-    gate->setOperand(first + i, angle.getValue());
+    if (!shift && (phase || center != 0.)) {
+      input = decomposition::normalizeRotationParameter(input);
+    }
+    auto relative = offset == 0. ? input : input - scalar(offset);
+    auto wrapped = (relative * scalar(.5)).tan().atan() * scalar(2.);
+    if (phase) {
+      GPhaseOp::create(builder, loc,
+                       ((relative - wrapped) * scalar(.5)).getValue());
+    }
+    if (center != 0.) {
+      // Anchor at an endpoint when center +/- pi rounds out of range.
+      wrapped = center - pi >= lo && center + pi <= hi
+                    ? wrapped + scalar(center)
+                    : wrapped + scalar(std::copysign(pi, center)) +
+                          scalar(center > 0. ? lo : hi);
+    } else if (fold) {
+      // atan(tan(x)) jumps by pi. At zero the axis does not matter.
+      const auto half = wrapped * scalar(sign * .5);
+      const auto quarter = scalar(pi / 2.);
+      shift = (half + quarter).tan().atan() - half + quarter;
+      wrapped = sign < 0. ? -wrapped.abs() : wrapped.abs();
+    }
+    operand.set(wrapped.getValue());
   }
 }
 
@@ -2703,8 +2696,9 @@ protected:
     if (targetBasis) {
       mqt::normalizeGlobalPhases(moduleOp, rewriter, dropGlobalPhases);
     }
-    decomposition::SynthesisPhases phases(
-        dropGlobalPhases ? mqt::getEntryPoint(moduleOp) : nullptr);
+    auto entryToDrop =
+        dropGlobalPhases ? mqt::getEntryPoint(moduleOp) : nullptr;
+    decomposition::SynthesisPhases phases(entryToDrop);
     auto* emissionListener = cleanup_ ? nullptr : &listener;
     rewriter.setListener(emissionListener);
     // Rewrite users before producers so each unvisited operation retains its
@@ -2808,18 +2802,26 @@ protected:
       }
     }
     // Earlier steps treat bounds that cover every angle as absent.
-    if (target.wrapsAngles() &&
-        failed(walkPlaced(moduleOp, target, indexed,
-                          [&](Operation* op, ArrayRef<SiteId> placement) {
-                            if (const auto* capability = target.findWrapping(
-                                    op, knownSites(placement))) {
-                              wrapAngles(rewriter, cast<UnitaryOpInterface>(op),
-                                         *capability);
-                            }
-                            return success();
-                          }))) {
-      signalPassFailure();
-      return;
+    if (target.wrapsAngles()) {
+      const auto wrap = [&](Operation* op, ArrayRef<SiteId> sites) {
+        const CompilerTarget::OperationCapability* capability = nullptr;
+        if (!target.conforms(op, knownSites(sites), &capability) &&
+            capability) {
+          wrapAngles(rewriter, cast<UnitaryOpInterface>(op), *capability,
+                     phases, op->getParentOp() != entryToDrop);
+        }
+        return success();
+      };
+      if (!needsSites) {
+        moduleOp.walk<WalkOrder::PreOrder>([&](UnitaryOpInterface gate) {
+          static_cast<void>(wrap(gate, {}));
+          return WalkResult::skip();
+        });
+      } else if (failed(collectStaticSites(moduleOp, indexed, wrap,
+                                           /*retain=*/false))) {
+        return signalPassFailure();
+      }
+      phases.flush(rewriter);
     }
     if (targetBasis || target.wrapsAngles()) {
       mqt::normalizeGlobalPhases(moduleOp, rewriter, dropGlobalPhases);
@@ -2868,10 +2870,7 @@ protected:
                    : staticOp.emitError()
                          << "target does not contain static site " << site;
       }
-      if (const auto sites = knownSites(placement);
-          (sites ? target.supports(operation, *sites)
-                 : target.supports(operation)) &&
-          target.findWrapping(operation, sites) == nullptr) {
+      if (target.conforms(operation, knownSites(placement))) {
         return success();
       }
       auto gate = dyn_cast<UnitaryOpInterface>(operation);
@@ -2890,7 +2889,19 @@ protected:
              << "' with arity " << arity << " and " << parameterCount
              << " parameter(s)";
     };
-    if (failed(walkPlaced(moduleOp, target, indexed, verify))) {
+    if (target.hasDeviceConstraints()
+            ? failed(collectStaticSites(moduleOp, indexed, verify,
+                                        /*retain=*/false))
+            : moduleOp
+                  .walk<WalkOrder::PreOrder>([&](Operation* operation) {
+                    if (failed(verify(operation, {}))) {
+                      return WalkResult::interrupt();
+                    }
+                    return isa<UnitaryOpInterface>(operation)
+                               ? WalkResult::skip()
+                               : WalkResult::advance();
+                  })
+                  .wasInterrupted()) {
       signalPassFailure();
     }
   }

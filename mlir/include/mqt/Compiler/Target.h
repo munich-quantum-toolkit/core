@@ -268,11 +268,8 @@ public:
     [[nodiscard]] bool acceptsRange(size_t index,
                                     const mqt::FloatParameter& parameter) const;
 
-    /// Whether a parameter admits every angle, if needed after wrapping it.
-    ///
-    /// A rotation angle needs an interval of length 2*pi. The first angle of
-    /// `r` and `u` only needs [0, pi] because its sign can move to the others.
-    [[nodiscard]] bool coversAngle(size_t index) const;
+    /// Can synthesis satisfy the bounds by wrapping this angle?
+    [[nodiscard]] bool canWrap(size_t index) const;
 
     /// Return all supported ordered placements, or empty for general support.
     [[nodiscard]] llvm::ArrayRef<SiteTuple> siteTuples() const noexcept;
@@ -615,19 +612,18 @@ public:
   /// Return whether a QCO operation is supported without knowing its sites.
   ///
   /// Angles that only need wrapping count as supported. Native synthesis wraps
-  /// them last; see findWrapping.
+  /// them before checking conformance.
   [[nodiscard]] bool supports(::mlir::Operation* operation) const;
 
   /// Return whether a QCO operation is supported on ordered target sites.
   [[nodiscard]] bool supports(::mlir::Operation* operation,
                               llvm::ArrayRef<SiteId> sites) const;
 
-  /// Find the capability whose bounds require wrapping an operation's angles.
-  ///
-  /// Return null if the angles already fit or the operation is unsupported.
-  [[nodiscard]] const OperationCapability*
-  findWrapping(::mlir::Operation* operation,
-               std::optional<llvm::ArrayRef<SiteId>> sites) const;
+  /// Check native support, optionally recording a fallback for angle wrapping.
+  [[nodiscard]] bool
+  conforms(::mlir::Operation* operation,
+           std::optional<llvm::ArrayRef<SiteId>> sites,
+           const OperationCapability** fallback = nullptr) const;
 
   /// Whether some capability can require wrapping angles.
   [[nodiscard]] bool wrapsAngles() const noexcept;
@@ -706,10 +702,6 @@ private:
              Connectivity connectivity, NativeOperations nativeOperations,
              std::optional<DurationUnit> durationUnit, std::optional<double> dt,
              bool deviceConstraints = true);
-
-  [[nodiscard]] bool
-  supportsImpl(::mlir::Operation* operation,
-               std::optional<llvm::ArrayRef<SiteId>> sites) const;
 
   std::shared_ptr<const Storage> storage_;
 };
