@@ -3120,7 +3120,7 @@ static LogicalResult sampleBranches(func::FuncOp func, dd::Package& dd,
         continue;
       }
       Operation& op = *current;
-      if (plan.branchingOps->contains(&op)) {
+      if (group.count > 1 && plan.branchingOps->contains(&op)) {
         RegionFrame frame{&op};
         auto block = frame.next(walk);
         if (failed(block)) {
