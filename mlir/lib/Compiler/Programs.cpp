@@ -102,27 +102,33 @@ using llvm::Expected;
 namespace mlir {
 
 static void ensureInlinerExtensions(MLIRContext* context) {
-  DialectRegistry registry;
-  func::registerInlinerExtension(registry);
-  LLVM::registerInlinerInterface(registry);
-  context->appendDialectRegistry(registry);
+  static const auto EXTENSIONS = [] {
+    DialectRegistry registry;
+    func::registerInlinerExtension(registry);
+    LLVM::registerInlinerInterface(registry);
+    return registry;
+  }();
+  context->appendDialectRegistry(EXTENSIONS);
 }
 
 std::shared_ptr<MLIRContext> createCompilerContext() {
-  DialectRegistry registry;
-  registry.insert<cbit::CBitDialect, mqt::MQTDialect, qc::QCDialect,
-                  qco::QCODialect, qtensor::QTensorDialect, zx::ZXDialect,
-                  arith::ArithDialect, cf::ControlFlowDialect,
-                  func::FuncDialect, math::MathDialect, scf::SCFDialect,
-                  memref::MemRefDialect, tensor::TensorDialect,
-                  jeff::JeffDialect, bufferization::BufferizationDialect>();
-  registerBuiltinDialectTranslation(registry);
-  registerTargetAttributeCache(registry);
+  static const auto REGISTRY = [] {
+    DialectRegistry dialects;
+    dialects.insert<cbit::CBitDialect, mqt::MQTDialect, qc::QCDialect,
+                    qco::QCODialect, qtensor::QTensorDialect, zx::ZXDialect,
+                    arith::ArithDialect, cf::ControlFlowDialect,
+                    func::FuncDialect, math::MathDialect, scf::SCFDialect,
+                    memref::MemRefDialect, tensor::TensorDialect,
+                    jeff::JeffDialect, bufferization::BufferizationDialect>();
+    registerBuiltinDialectTranslation(dialects);
+    registerTargetAttributeCache(dialects);
+    return dialects;
+  }();
 
   // Retained programs share workers instead of keeping one pool each.
   static llvm::DefaultThreadPool threadPool;
   auto context =
-      std::make_shared<MLIRContext>(registry, MLIRContext::Threading::DISABLED);
+      std::make_shared<MLIRContext>(REGISTRY, MLIRContext::Threading::DISABLED);
   context->setThreadPool(threadPool);
   context->loadAllAvailableDialects();
   // Register LLVM after eager loading so parsers and passes can load it.
