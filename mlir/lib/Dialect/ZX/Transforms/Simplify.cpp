@@ -39,7 +39,7 @@ namespace mlir::zx {
 // The public simplifier adds at most 28 edges per complement or 64 per pivot.
 // Only verification can retry on a closed trace with larger neighborhoods.
 constexpr size_t MAX_ELIMINATION_DEGREE = 8;
-constexpr size_t MAX_TRACE_DEGREE = 32;
+constexpr size_t MAX_TRACE_DEGREE = 64;
 
 static Value otherEnd(Operation* edge, Value node) {
   auto lhs = edge->getOperand(0);
@@ -48,7 +48,8 @@ static Value otherEnd(Operation* edge, Value node) {
 
 // A diagram has no block arguments. Each node is a spider or port result.
 static ZSpiderOp asSpider(Value node) {
-  return dyn_cast<ZSpiderOp>(cast<OpResult>(node).getOwner());
+  auto* op = cast<OpResult>(node).getOwner();
+  return isa<ZSpiderOp>(op) ? ZSpiderOp(op) : ZSpiderOp();
 }
 
 static int64_t constantPhase(ZSpiderOp spider) {
@@ -64,10 +65,12 @@ namespace {
 struct Rewriter final : IRRewriter {
   DiagramOp diagram;
   int64_t power;
+  size_t limit = MAX_ELIMINATION_DEGREE;
+  bool closed;
 
-  explicit Rewriter(DiagramOp op, RewriterBase::Listener* listener)
+  explicit Rewriter(DiagramOp op, RewriterBase::Listener* listener, bool trace)
       : IRRewriter(op.getContext(), listener), diagram(op),
-        power(op.getSqrt2Power()) {}
+        power(op.getSqrt2Power()), closed(trace) {}
   ~Rewriter() override { diagram.setSqrt2Power(power); }
 
   LogicalResult adjustScalar(int64_t delta, int64_t phaseShift = 0) {
@@ -94,13 +97,14 @@ static void shiftPhase(ZSpiderOp spider, int64_t shift) {
 }
 
 // Elimination requires distinct H neighbors. The pivot itself is excluded.
-using Neighbors = SmallVector<Value, MAX_ELIMINATION_DEGREE>;
+using Neighbors = SmallVector<Value, MAX_TRACE_DEGREE>;
 static FailureOr<Neighbors> hadamardNeighbors(ZSpiderOp spider, size_t limit,
                                               EdgeOp excluded = {},
                                               bool allowPorts = false) {
   auto node = spider.getNode();
+  Value opposite = excluded ? otherEnd(excluded, node) : Value{};
   // Reject high degrees before checking each neighbor for duplicates.
-  if (node.hasNUsesOrMore(limit + (excluded ? 2 : 1))) {
+  if (llvm::hasNItemsOrMore(node.getUses(), limit + (excluded ? 2 : 1))) {
     return failure();
   }
   Neighbors neighbors;
@@ -110,10 +114,9 @@ static FailureOr<Neighbors> hadamardNeighbors(ZSpiderOp spider, size_t limit,
       continue;
     }
     auto neighbor = otherEnd(edge, node);
-    if (!edge.getHadamard() || neighbor == node ||
-        (!allowPorts && !asSpider(neighbor)) ||
-        (excluded && neighbor == otherEnd(excluded, node)) ||
-        llvm::is_contained(neighbors, neighbor)) {
+    if (!edge.getHadamardAttr() || neighbor == node ||
+        (!allowPorts && neighbor.hasOneUse() && !asSpider(neighbor)) ||
+        neighbor == opposite || llvm::is_contained(neighbors, neighbor)) {
       return failure();
     }
     neighbors.push_back(neighbor);
@@ -139,7 +142,7 @@ static void setPhase(ZSpiderOp spider, int64_t eighths, Angle phase) {
   spider.setRadianOffsetAttr(phase.radians);
 }
 
-// Moving or searching the shorter use-list limits work on high-degree spiders.
+// Move the shorter use-list during fusion.
 static void shorterFirst(Value& x, Value& y) {
   auto left = x.use_begin();
   auto right = y.use_begin();
@@ -154,24 +157,26 @@ static void shorterFirst(Value& x, Value& y) {
 
 // A boundary has one use, so a loop or parallel pair joins only spiders.
 static EdgeOp parallelEdge(EdgeOp edge) {
-  auto x = edge.getLhs();
-  auto y = edge.getRhs();
-  shorterFirst(x, y);
-  for (auto* op : x.getUsers()) {
-    auto other = cast<EdgeOp>(op);
-    if (other != edge && otherEnd(other, x) == y && other.getHadamard()) {
-      return other;
+  auto x = edge->getOperand(0);
+  auto y = edge->getOperand(1);
+  // Stop as soon as either endpoint has no more edges.
+  for (auto [a, b] : llvm::zip(x.getUsers(), y.getUsers())) {
+    if (a != edge && otherEnd(a, x) == y && cast<EdgeOp>(a).getHadamardAttr()) {
+      return cast<EdgeOp>(a);
+    }
+    if (b != edge && otherEnd(b, y) == x && cast<EdgeOp>(b).getHadamardAttr()) {
+      return cast<EdgeOp>(b);
     }
   }
   return {};
 }
 
 static LogicalResult simplifyEdge(EdgeOp edge, Rewriter& rewriter) {
-  Value x = edge.getLhs();
-  Value y = edge.getRhs();
+  Value x = edge->getOperand(0);
+  Value y = edge->getOperand(1);
   if (x == y) {
     // H[x,x] = (-1)^x / sqrt(2). An ordinary loop contributes one.
-    if (edge.getHadamard()) {
+    if (edge.getHadamardAttr()) {
       if (failed(rewriter.adjustScalar(-1))) {
         return failure();
       }
@@ -181,7 +186,7 @@ static LogicalResult simplifyEdge(EdgeOp edge, Rewriter& rewriter) {
     return success();
   }
 
-  if (edge.getHadamard()) {
+  if (edge.getHadamardAttr()) {
     // Two parallel H entries contribute 1/2 for all label assignments.
     auto other = parallelEdge(edge);
     if (!other || failed(rewriter.adjustScalar(-2))) {
@@ -219,9 +224,10 @@ static LogicalResult simplifyEdge(EdgeOp edge, Rewriter& rewriter) {
 
 static LogicalResult substitute(ZSpiderOp center, EdgeOp join,
                                 ZSpiderOp flipped, ZSpiderOp survivor,
-                                bool retry, Rewriter& rewriter) {
-  // Substitution adds no edges, so the retry can use its full limit.
-  const auto limit = retry ? MAX_TRACE_DEGREE : MAX_ELIMINATION_DEGREE;
+                                Rewriter& rewriter) {
+  // Substitution adds no edges, so closed traces can use the full limit.
+  const auto limit =
+      !rewriter.closed ? MAX_ELIMINATION_DEGREE : MAX_TRACE_DEGREE;
   auto targets = hadamardNeighbors(flipped, limit, join);
   if (failed(targets)) {
     return failure();
@@ -261,8 +267,8 @@ static LogicalResult substitute(ZSpiderOp center, EdgeOp join,
 }
 
 static LogicalResult complement(ZSpiderOp spider, int64_t phase,
-                                Rewriter& rewriter, size_t limit) {
-  auto neighbors = hadamardNeighbors(spider, limit);
+                                Rewriter& rewriter) {
+  auto neighbors = hadamardNeighbors(spider, rewriter.limit);
   if (failed(neighbors)) {
     return failure();
   }
@@ -284,16 +290,17 @@ static LogicalResult complement(ZSpiderOp spider, int64_t phase,
   return success();
 }
 
-static LogicalResult pivot(ZSpiderOp lhs, int64_t lhsPhase, Rewriter& rewriter,
-                           size_t limit) {
+static LogicalResult pivot(ZSpiderOp lhs, int64_t lhsPhase,
+                           Rewriter& rewriter) {
+  const auto limit = rewriter.limit;
   auto node = lhs.getNode();
-  if (node.hasNUsesOrMore(limit + 2)) {
+  if (llvm::hasNItemsOrMore(node.getUses(), limit + 2)) {
     return failure();
   }
   for (auto* user : node.getUsers()) {
     auto edge = cast<EdgeOp>(user);
     auto rhs = asSpider(otherEnd(edge, node));
-    if (!edge.getHadamard() || !rhs || lhs == rhs) {
+    if (!edge.getHadamardAttr() || !rhs || lhs == rhs) {
       continue;
     }
     const auto rhsPhase = constantPhase(rhs);
@@ -340,47 +347,54 @@ static LogicalResult pivot(ZSpiderOp lhs, int64_t lhsPhase, Rewriter& rewriter,
 // A Pauli spider with d H edges enforces even (0) or odd (π) parity,
 // scaled by sqrt(2)^(2-d). Try the even constraints first.
 static LogicalResult reduceParity(ZSpiderOp center, int64_t phase,
-                                  Rewriter& rewriter, bool retry,
-                                  size_t limit) {
+                                  Rewriter& rewriter) {
+  const auto limit = rewriter.limit;
+  const bool ordered = limit == MAX_TRACE_DEGREE;
   const auto isConstraint = [limit](int64_t angle) {
     return angle == 0 || (limit > MAX_ELIMINATION_DEGREE && angle == PI_PHASE);
   };
   if (!isConstraint(phase)) {
     return failure();
   }
-  auto support = hadamardNeighbors(center, limit, {}, !retry);
+  auto support = hadamardNeighbors(center, limit, {}, !rewriter.closed);
   if (failed(support) || support->size() < 3) {
     return failure();
   }
   auto& bits = *support;
-  const int64_t delta = 2 - static_cast<int64_t>(bits.size());
-  // At least one of any two bits is shared. Prefer short use-lists
-  // without measuring the full degree of high fan-out wires.
-  llvm::partition(bits, [](Value bit) {
-    return !bit.hasNUsesOrMore(MAX_ELIMINATION_DEGREE + 1);
-  });
-  for (auto anchor : ArrayRef(bits).take_front(2)) {
+  const auto degree = static_cast<int64_t>(bits.size());
+  // With at most one missing bit, any two anchors meet the other row.
+  // In the final round, cancel the last bit instead. XOR adds only earlier
+  // bits, so the edge set decreases lexicographically even if a row grows.
+  if (ordered) {
+    auto* last = llvm::max_element(bits, [](Value a, Value b) {
+      return a.getDefiningOp()->isBeforeInBlock(b.getDefiningOp());
+    });
+    std::iter_swap(bits.begin(), last);
+  } else {
+    llvm::partition(bits, [](Value bit) {
+      return !llvm::hasNItemsOrMore(bit.getUses(), MAX_ELIMINATION_DEGREE + 1);
+    });
+  }
+  for (auto anchor : ArrayRef(bits).take_front(ordered ? 1 : 2)) {
     for (auto* op : anchor.getUsers()) {
       auto peer = asSpider(otherEnd(op, anchor));
       if (!peer || peer == center || !isConstraint(constantPhase(peer)) ||
           llvm::is_contained(bits, peer.getNode())) {
         continue;
       }
-      auto other =
-          hadamardNeighbors(peer, retry ? limit : bits.size(), {}, !retry);
+      auto other = hadamardNeighbors(
+          peer, !rewriter.closed ? bits.size() : limit, {}, !rewriter.closed);
       if (failed(other) || other->size() < bits.size()) {
         continue;
       }
       auto missing = llvm::make_filter_range(
           bits, [&](Value v) { return !llvm::is_contained(*other, v); });
-      if (!missing.empty() && !llvm::hasSingleElement(missing)) {
+      if (!ordered && llvm::hasNItemsOrMore(missing, 2)) {
         continue;
       }
-      auto lhs = missing.empty() ? Value{} : *missing.begin();
-      if (retry) {
-        // XOR the support and parity into the other constraint. At most one
-        // new edge replaces the shared edges, each normalized by 1/√2.
-        if (failed(rewriter.adjustScalar(lhs ? delta : delta - 2))) {
+      if (rewriter.closed) {
+        const auto added = static_cast<int64_t>(llvm::range_size(missing));
+        if (failed(rewriter.adjustScalar(2 * added - degree))) {
           continue;
         }
         shiftPhase(peer, phase);
@@ -390,16 +404,17 @@ static LogicalResult reduceParity(ZSpiderOp center, int64_t phase,
             rewriter.eraseOp(edge);
           }
         }
-        if (lhs) {
+        for (auto lhs : missing) {
           EdgeOp::create(rewriter, center.getLoc(), lhs, node, true);
         }
         return success();
       }
-      if (failed(rewriter.adjustScalar(delta))) {
+      if (failed(rewriter.adjustScalar(2 - degree))) {
         return failure();
       }
       eraseSpider(rewriter, peer);
-      if (lhs) {
+      if (!missing.empty()) {
+        auto lhs = *missing.begin();
         auto rhs = *llvm::find_if(
             *other, [&](Value v) { return !llvm::is_contained(bits, v); });
         if (!asSpider(lhs)) {
@@ -417,12 +432,11 @@ static LogicalResult reduceParity(ZSpiderOp center, int64_t phase,
   return failure();
 }
 
-static LogicalResult simplifySpider(ZSpiderOp spider, Rewriter& rewriter,
-                                    bool retry, size_t limit) {
+static LogicalResult simplifySpider(ZSpiderOp spider, int64_t phase,
+                                    Rewriter& rewriter) {
   auto node = spider.getNode();
-  const auto phase = constantPhase(spider);
   if (phase == 4 || phase == 12) {
-    return complement(spider, phase, rewriter, limit);
+    return complement(spider, phase, rewriter);
   }
   if (phase != 0 && phase != PI_PHASE) {
     return failure();
@@ -447,18 +461,18 @@ static LogicalResult simplifySpider(ZSpiderOp spider, Rewriter& rewriter,
     }
     auto left = asSpider(lhs);
     auto right = asSpider(rhs);
-    if (phase == PI_PHASE && a.getHadamard() && b.getHadamard() && left &&
-        right && left != right) {
-      if (succeeded(substitute(spider, a, left, right, retry, rewriter)) ||
-          succeeded(substitute(spider, b, right, left, retry, rewriter))) {
+    if (phase == PI_PHASE && a.getHadamardAttr() && b.getHadamardAttr() &&
+        left && right && left != right) {
+      if (succeeded(substitute(spider, a, left, right, rewriter)) ||
+          succeeded(substitute(spider, b, right, left, rewriter))) {
         return success();
       }
     }
   }
-  if (succeeded(reduceParity(spider, phase, rewriter, retry, limit))) {
+  if (succeeded(reduceParity(spider, phase, rewriter))) {
     return success();
   }
-  return pivot(spider, phase, rewriter, limit);
+  return pivot(spider, phase, rewriter);
 }
 
 namespace {
@@ -490,7 +504,7 @@ struct Candidates final : RewriterBase::Listener {
 
   void notifyOperationModified(Operation* op) override {
     auto edge = dyn_cast<EdgeOp>(op);
-    if (!edge || !edge.getHadamard()) {
+    if (!edge || !edge.getHadamardAttr()) {
       return;
     }
     // A changed H edge can form a loop or a parallel pair.
@@ -499,7 +513,7 @@ struct Candidates final : RewriterBase::Listener {
     if (other) {
       active.set(index.at(other));
     }
-    active[index.at(op)] = other || edge.getLhs() == edge.getRhs();
+    active[index.at(op)] = other || edge->getOperand(0) == edge->getOperand(1);
   }
 
   void notifyOperationInserted(Operation* op, OpBuilder::InsertPoint) override {
@@ -526,9 +540,8 @@ LogicalResult detail::simplifyWithBudget(DiagramOp diagram, int64_t& remaining,
     return success();
   }
   Candidates candidates(body.front());
-  Rewriter rewriter(diagram, &candidates);
+  Rewriter rewriter(diagram, &candidates, retry);
   rewriter.setInsertionPointToEnd(&body.front());
-  size_t limit = MAX_ELIMINATION_DEGREE;
   auto& active = candidates.active;
   while (active.any()) {
     const auto before = remaining;
@@ -544,7 +557,7 @@ LogicalResult detail::simplifyWithBudget(DiagramOp diagram, int64_t& remaining,
       if (auto edge = dyn_cast<EdgeOp>(op)) {
         if (failed(simplifyEdge(edge, rewriter))) {
           // A scalar underflow can clear after another rewrite.
-          if (edge.getHadamard() &&
+          if (edge.getHadamardAttr() &&
               rewriter.power >= std::numeric_limits<int64_t>::min() + 2) {
             active.reset(i);
           }
@@ -553,21 +566,26 @@ LogicalResult detail::simplifyWithBudget(DiagramOp diagram, int64_t& remaining,
       } else {
         auto spider = dyn_cast<ZSpiderOp>(op);
         // Clifford shifts preserve non-Clifford phases.
-        if (!spider || constantPhase(spider) % 4 != 0) {
+        const auto phase = spider ? constantPhase(spider) : -1;
+        // An isolated pi spider makes the closed trace zero.
+        if (retry && phase == PI_PHASE && spider.getNode().use_empty()) {
+          return success();
+        }
+        if (phase % 4 != 0) {
           active.reset(i);
           continue;
         }
-        if (failed(simplifySpider(spider, rewriter, retry, limit))) {
+        if (failed(simplifySpider(spider, phase, rewriter))) {
           continue;
         }
       }
       --remaining;
     }
     if (remaining == before) {
-      if (!retry || limit == MAX_TRACE_DEGREE) {
+      if (!retry || rewriter.limit == MAX_TRACE_DEGREE) {
         break;
       }
-      limit *= 2;
+      rewriter.limit *= 2;
     }
   }
   return success();
