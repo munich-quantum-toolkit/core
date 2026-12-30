@@ -95,6 +95,9 @@ using namespace qco;
 #define GEN_PASS_DEF_QCOTOJEFF
 #include "mqt/Conversion/QCOToJeff/QCOToJeff.h.inc"
 
+constexpr int64_t MAX_JEFF_ARRAY_SIZE = std::numeric_limits<int32_t>::max();
+constexpr StringLiteral JEFF_ARRAY_SIZE_ERROR =
+    "classical array size exceeds the jeff i32 limit";
 constexpr size_t MAX_JEFF_CONTROLS = std::numeric_limits<uint8_t>::max();
 
 /// Fixed contiguous storage can be flattened into a one-dimensional array
@@ -108,9 +111,8 @@ static std::optional<int64_t> arraySize(MemRefType type) {
   }
   int64_t size = llvm::is_contained(type.getShape(), 0) ? 0 : 1;
   for (auto dimension : type.getShape()) {
-    if (dimension > std::numeric_limits<int32_t>::max() ||
-        (dimension != 0 &&
-         size > std::numeric_limits<int32_t>::max() / dimension)) {
+    if (dimension > MAX_JEFF_ARRAY_SIZE ||
+        (dimension != 0 && size > MAX_JEFF_ARRAY_SIZE / dimension)) {
       return std::nullopt;
     }
     size *= dimension;
@@ -119,9 +121,12 @@ static std::optional<int64_t> arraySize(MemRefType type) {
 }
 
 static bool exceedsArrayLimit(Type type) {
+  if (auto reg = dyn_cast<cbit::RegisterType>(type)) {
+    return reg.getWidth() > MAX_JEFF_ARRAY_SIZE;
+  }
   auto tensor = dyn_cast<RankedTensorType>(type);
   return tensor && tensor.getRank() == 1 &&
-         tensor.getDimSize(0) > std::numeric_limits<int32_t>::max() &&
+         tensor.getDimSize(0) > MAX_JEFF_ARRAY_SIZE &&
          !isa<QubitType>(tensor.getElementType());
 }
 
@@ -741,7 +746,7 @@ struct ConvertZeroArray final : StatefulOpConversionPattern<AllocOp> {
     }
     const auto sizeValue = arrayType.getDimSize(0);
     if (!std::in_range<int32_t>(sizeValue)) {
-      return op.emitError("classical array size exceeds the jeff i32 limit");
+      return op.emitError(JEFF_ARRAY_SIZE_ERROR);
     }
     auto size = jeff::IntConst32Op::create(
         rewriter, op.getLoc(),
@@ -1469,7 +1474,7 @@ public:
       if (isa<QubitType>(type.getElementType())) {
         return jeff::QuregType::get(ctx, type.getShape()[0]);
       }
-      return exceedsArrayLimit(type) ? Type{} : type;
+      return type;
     });
     addConversion([](cbit::RegisterType type) -> Type {
       return RankedTensorType::get({type.getWidth()},
@@ -1707,8 +1712,13 @@ protected:
     bool hasStatic = false;
     bool hasDynamic = false;
     const auto validation = moduleOp.walk([&](Operation* op) {
-      if (!needsFolding) {
-        if (auto constant = dyn_cast<arith::ConstantOp>(op)) {
+      if (auto constant = dyn_cast<arith::ConstantOp>(op)) {
+        // Reject oversized splats before jeff expands their elements.
+        if (exceedsArrayLimit(constant.getType())) {
+          constant.emitError(JEFF_ARRAY_SIZE_ERROR);
+          return WalkResult::interrupt();
+        }
+        if (!needsFolding) {
           folder.insertKnownConstant(constant, constant.getValue());
           return WalkResult::advance();
         }
@@ -1793,8 +1803,9 @@ protected:
         signalPassFailure();
         return;
       }
-      if (llvm::any_of(function.getArgumentTypes(), exceedsArrayLimit)) {
-        function.emitError("classical array size exceeds the jeff i32 limit");
+      if (llvm::any_of(function.getArgumentTypes(), exceedsArrayLimit) ||
+          llvm::any_of(function.getResultTypes(), exceedsArrayLimit)) {
+        function.emitError(JEFF_ARRAY_SIZE_ERROR);
         return signalPassFailure();
       }
       if (mqt::isEntryPoint(function)) {

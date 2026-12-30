@@ -767,8 +767,8 @@ TEST(JeffRoundTripRegressionTest, PreservesLiteralArraySnapshots) {
 
 TEST(JeffRoundTripRegressionTest, RejectsUnsupportedArrayPreconditions) {
   MLIRContext context;
-  context.loadDialect<cf::ControlFlowDialect, func::FuncDialect,
-                      memref::MemRefDialect>();
+  context.loadDialect<arith::ArithDialect, cf::ControlFlowDialect,
+                      func::FuncDialect, memref::MemRefDialect>();
   for (const auto& [body, expected] :
        std::to_array<std::pair<const char*, const char*>>({
            {
@@ -780,6 +780,11 @@ TEST(JeffRoundTripRegressionTest, RejectsUnsupportedArrayPreconditions) {
                "memref.copy %unranked, %unranked : memref<*xf64> to "
                "memref<*xf64>",
                "array copies require ranked storage",
+           },
+           {
+               // i4 prevents expansion if the size check regresses.
+               "%a = arith.constant dense<1> : tensor<2147483648xi4>",
+               "classical array size exceeds the jeff i32 limit",
            },
        })) {
     SCOPED_TRACE(body);
