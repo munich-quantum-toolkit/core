@@ -36,7 +36,7 @@ In that directory, start JupyterLab with all tutorial dependencies:
 uv run --no-project --with-requirements requirements.txt jupyter lab
 ```
 
-`uv` manages and caches the environment. This command installs MQT Core,
+uv manages and caches the environment. This command installs MQT Core,
 JupyterLab, and the supported Qiskit visualization dependencies together. Open a
 notebook with the Python 3 kernel and run its cells from top to bottom. Each
 notebook has its own imports and parameters. See

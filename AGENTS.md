@@ -138,8 +138,8 @@ comment, data-structure, diagnostic, and debugging guidance.
 
 - Use Google-style docstrings, including in nanobind binding strings; follow the
   [Python docstring policy](docs/development.md#python-docstrings).
-- Fix `ruff` and `ty` diagnostics instead of suppressing them unless a
-  documented exception is necessary.
+- Fix Ruff and ty diagnostics instead of suppressing them unless a documented
+  exception is necessary.
 - Preserve released Python APIs and explicit compatibility commitments unless a
   breaking change is authorized. Unreleased PR designs can be simplified within
   scope. Keep optional integration imports lazy where the binding already does
