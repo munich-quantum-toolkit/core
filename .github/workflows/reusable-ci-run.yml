@@ -1,4 +1,4 @@
-name: Run a workflow
+name: CI run
 on:
   workflow_call:
     inputs:

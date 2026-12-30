@@ -10,7 +10,7 @@ permissions: {}
 jobs:
   macos-ci:
     name: 🍎 Run macOS CI
-    uses: $/.github/workflows/reusable-run-workflow.yml
+    uses: $/.github/workflows/reusable-ci-run.yml
     with:
       workflow: macos-ci.yml
       runner-retries: 5
