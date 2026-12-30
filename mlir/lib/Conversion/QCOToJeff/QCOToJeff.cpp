@@ -1462,6 +1462,10 @@ public:
       if (isa<QubitType>(type.getElementType())) {
         return jeff::QuregType::get(ctx, type.getShape()[0]);
       }
+      if (type.getRank() == 1 &&
+          type.getDimSize(0) > std::numeric_limits<int32_t>::max()) {
+        return {};
+      }
       return type;
     });
     addConversion([](cbit::RegisterType type) -> Type {
