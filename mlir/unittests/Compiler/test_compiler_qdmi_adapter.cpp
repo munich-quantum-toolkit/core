@@ -297,6 +297,8 @@ TEST(CompilerQDMIAdapterTest, PreservesNonhomogeneousOperationSupport) {
   ASSERT_FALSE(compiled);
   const auto message = llvm::toString(compiled.takeError());
   EXPECT_NE(message.find("entangler"), std::string::npos);
+  EXPECT_NE(message.find("on sites ["), std::string::npos);
+  EXPECT_EQ(message.find("builtin.module"), std::string::npos);
 }
 
 TEST(CompilerQDMIAdapterTest, CompilesWithSiteRestrictedAdditionalOperations) {
