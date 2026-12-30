@@ -79,10 +79,16 @@ gates or constraints MQT Core cannot represent. It imports control flow as
 execution capabilities. For native synthesis, pass the circuit's width as
 `native_num_qubits` to import a gate-set target and skip wider gates.
 
-A list or tuple of one input kind returns results in input order. Typed MLIR
-inputs are consumed unless `copy=True`; source text and Qiskit circuits remain
-reusable. A failed batch compilation returns no results, but processed typed
-inputs may already be consumed.
+Pass an iterable to compile a batch. You can mix input formats. A generator lets
+MQT Core start compiling as you produce the programs. The compiler resolves the
+target once and returns a list in input order. It takes a shallow snapshot of a
+built-in list before resolving the target and reads other iterables on demand.
+
+Typed MLIR inputs are consumed by default. If compilation fails, MQT Core
+reports the first error in input order and returns no results. It can read
+ahead, so even inputs after the failing program may already be consumed. Use
+`copy=True` to preserve the originals. Source text and Qiskit circuits remain
+reusable.
 
 Before submission, MQT Core checks that the destination supports the sites,
 operations, connectivity, and program features recorded during compilation. IQM

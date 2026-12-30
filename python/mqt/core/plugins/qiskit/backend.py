@@ -234,7 +234,7 @@ class QDMIBackend(BackendV2):
 
     @overload
     def compile(
-        self, circuits: Sequence[QuantumCircuit], *, options: CompilationOptions | None = None, output: None = None
+        self, circuits: Iterable[QuantumCircuit], *, options: CompilationOptions | None = None, output: None = None
     ) -> list[CompiledProgram]: ...
 
     @overload
@@ -249,7 +249,7 @@ class QDMIBackend(BackendV2):
     @overload
     def compile(
         self,
-        circuits: Sequence[QuantumCircuit],
+        circuits: Iterable[QuantumCircuit],
         *,
         output: Literal[OutputFormat.QISKIT],
         options: CompilationOptions | None = None,
@@ -257,7 +257,7 @@ class QDMIBackend(BackendV2):
 
     def compile(
         self,
-        circuits: QuantumCircuit | Sequence[QuantumCircuit],
+        circuits: QuantumCircuit | Iterable[QuantumCircuit],
         *,
         options: CompilationOptions | None = None,
         output: Literal[OutputFormat.QISKIT] | None = None,
@@ -266,7 +266,7 @@ class QDMIBackend(BackendV2):
 
         Returns:
             A compiled program for :meth:`run`, or a native Qiskit circuit for
-            primitives with ``output=OutputFormat.QISKIT``. A sequence returns
+            primitives with ``output=OutputFormat.QISKIT``. An iterable returns
             a list in input order.
 
         Raises:
@@ -280,7 +280,7 @@ class QDMIBackend(BackendV2):
         circuits = (
             self._preprocess_circuit(circuits)
             if isinstance(circuits, QuantumCircuit)
-            else [self._preprocess_circuit(circuit) for circuit in circuits]
+            else map(self._preprocess_circuit, circuits)
         )
         return compile_program(circuits, target=self.target_environment, options=options)
 

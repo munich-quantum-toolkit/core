@@ -46,7 +46,7 @@ from mqt.core.qdmi import CustomJobParameter, Job, ProgramFormat, open_ddsim_dev
 pytestmark = pytest.mark.usefixtures("mock_device_snapshot")
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterator, Sequence
 
     from mqt.core.qdmi import Device
 
@@ -668,10 +668,15 @@ def test_compile_retains_source_header(recording_backend: RecordingBackend, *, s
     backend, _, _ = recording_backend
     circuit = QuantumCircuit(1, 1, name="original", metadata={"nested": {"value": 1}})
     circuit.measure(0, 0)
-    prepared = backend.compile([circuit] if sequence else circuit)
+
+    def circuits() -> Iterator[QuantumCircuit]:
+        yield circuit
+        circuit.metadata["nested"]["value"] = 2
+
+    prepared = backend.compile(circuits() if sequence else circuit)
     assert isinstance(prepared, list if sequence else CompiledProgram)
     circuit.name = "mutated"
-    circuit.metadata["nested"]["value"] = 2
+    circuit.metadata["nested"]["value"] = 3
     result = backend.run(prepared, shots=0).result()
     assert result.results is not None
     assert result.results[0].header == {

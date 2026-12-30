@@ -74,7 +74,7 @@ from mqt.core.mlir import (
 from mqt.core.qdmi import ProgramFormat, open_ddsim_device
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
     from numpy.typing import NDArray
     from qiskit.circuit.annotated_operation import Modifier
@@ -6119,6 +6119,21 @@ def test_preserve_unitary_before_readout() -> None:
     for result in (preserved, program.to_qiskit(target=environment.target)):
         result.remove_final_measurements()
         assert Operator.from_circuit(result).equiv(Operator(circuit))
+
+
+def test_stream_reuses_qiskit_circuit() -> None:
+    """Snapshot each circuit before advancing a generator that mutates it."""
+    circuit = QuantumCircuit(1, name="first", metadata={"labels": [1]})
+
+    def inputs() -> Iterator[QuantumCircuit]:
+        yield circuit
+        circuit.name = "second"
+        circuit.metadata["labels"].append(2)
+        yield circuit
+
+    first, second = compile_program(inputs())
+    assert (first.name, first.metadata) == ("first", {"labels": [1]})
+    assert (second.name, second.metadata) == ("second", {"labels": [1, 2]})
 
 
 def test_qiskit_target_retains_disabled_site_holes_and_source_header() -> None:

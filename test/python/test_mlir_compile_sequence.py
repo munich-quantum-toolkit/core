@@ -6,7 +6,7 @@
 #
 # Licensed under the MIT License
 
-"""Sequence input, ownership, and return types of the compiler convenience API."""
+"""Iterable input, ownership, and return types of the compiler convenience API."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from collections import UserList
 from typing import TYPE_CHECKING, assert_type, cast
 
 import pytest
+from typing_extensions import override
 
 from mqt.core.mlir import (
     CompiledProgram,
@@ -31,7 +32,7 @@ from mqt.core.mlir import (
 from mqt.core.qdmi import open_ddsim_device
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterator, Sequence
     from pathlib import Path
 
 ZERO = "OPENQASM 3.0; qubit q; bit c = measure q;"
@@ -71,10 +72,10 @@ def test_sequence_infers_each_source_format(tmp_path: Path, *, as_paths: bool) -
     assert sample(outputs[1].to_openqasm2(), shots=1) == {"1": 1}
 
 
-def test_sequence_for_device() -> None:
-    """Compile a sequence to device payloads and execute each result."""
+def test_iterator_for_device() -> None:
+    """Compile an iterator to device payloads and execute each result."""
     device = open_ddsim_device(1)
-    compiled = compile_program((ZERO, ONE), target=device)
+    compiled = compile_program(iter((ZERO, ONE)), target=device)
     assert_type(compiled, list[CompiledProgram])
     results = []
     for program in compiled:
@@ -95,27 +96,105 @@ def test_sequence_consumption(*, copy: bool) -> None:
 
 
 @pytest.mark.parametrize("copy", [False, True])
-def test_sequence_failure_consumes_only_processed_inputs(*, copy: bool) -> None:
-    """Stop at a failing program without consuming subsequent elements."""
+def test_sequence_failure(*, copy: bool) -> None:
+    """Report the earliest error and preserve all inputs on request."""
     inputs = [
-        QCProgram.from_openqasm_str(source) for source in (ZERO, "OPENQASM 3.0; qubit[3] q; bit[3] c = measure q;", ONE)
+        QCProgram.from_openqasm_str(ZERO),
+        QCProgram.from_openqasm_str("OPENQASM 3.0; qubit[3] q; bit[3] c = measure q;"),
+        QCProgram.from_openqasm_str("OPENQASM 3.0; qubit[4] q; bit[4] c = measure q;"),
+        QCProgram.from_openqasm_str(ONE),
     ]
     target = CompilerTarget(
         2,
         connectivity=CompilerTarget.Connectivity.all_to_all(),
         native_operations=CompilerTarget.NativeOperations.unrestricted(),
     )
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="requires 3 program qubits"):
         compile_program(inputs, target=target, copy=copy)
-    assert [program.is_valid for program in inputs] == [copy, copy, True]
+    if copy:
+        assert all(program.is_valid for program in inputs)
+    else:
+        assert not inputs[0].is_valid
+        assert not inputs[1].is_valid
 
 
-def test_sequence_preflights_input_kinds() -> None:
-    """Reject mixed representations before consuming any program."""
+def test_sequence_repeated_input() -> None:
+    """A repeated program can be copied twice but consumed only once."""
+    program = QCProgram.from_openqasm_str(ONE)
+    sibling = program.copy()
+    inputs = [program, program, sibling]
+    assert len(compile_program(inputs, copy=True)) == 3
+    with pytest.raises(RuntimeError, match="already been consumed"):
+        compile_program(inputs)
+    assert not program.is_valid
+    assert sibling.is_valid
+
+
+def test_mixed_input_formats() -> None:
+    """Compile source, QC, QCO and typed QIR through the same pipeline."""
     qc = QCProgram.from_openqasm_str(ZERO)
     qco = compile_program(ONE, output=OutputFormat.QCO)
-    inputs = cast("Sequence[QCProgram]", [qc, qco])
-    with pytest.raises(TypeError, match=r"input kind.*index 1"):
+    qir = compile_program(ONE, output=OutputFormat.QIR_BASE)
+    inputs = (qc, qco, ZERO, qir)
+    defaults = compile_program(inputs, copy=True)
+    assert [type(p) for p in defaults] == [QCProgram, QCOProgram, OpenQASMProgram, QIRProgram]
+    result = compile_program(inputs, output=OutputFormat.OPENQASM3)
+    assert_type(result, list[OpenQASMProgram])
+    assert [sample(p, shots=1) for p in result] == [{"0": 1}, {"1": 1}] * 2
+    assert not any(p.is_valid for p in (qc, qco, qir))
+
+
+def test_sequence_checks_inputs_as_it_goes() -> None:
+    """An unsupported later input does not prevent consuming earlier inputs."""
+    first = QCProgram.from_openqasm_str(ZERO)
+    last = first.copy()
+    inputs = cast("Sequence[QCProgram]", [first, None, last])
+    with pytest.raises(RuntimeError, match="NoneType"):
         compile_program(inputs)
-    assert qc.is_valid
-    assert qco.is_valid
+    assert not first.is_valid
+    assert last.is_valid
+
+
+@pytest.mark.parametrize("list_subclass", [False, True])
+def test_stream_consumes_programs_as_they_arrive(*, list_subclass: bool) -> None:
+    """Compile one pass over the generator without materializing its inputs."""
+
+    def programs() -> Iterator[QCProgram]:
+        first = QCProgram.from_openqasm_str(ZERO)
+        yield first
+        assert not first.is_valid
+        yield QCProgram.from_openqasm_str(ONE)
+
+    stream = programs()
+
+    class LazyList(list[QCProgram]):  # ruff:ignore[subclass-builtin] UserList would bypass the native list check.
+        @override
+        def __iter__(self) -> Iterator[QCProgram]:
+            return stream
+
+    source = LazyList() if list_subclass else stream
+    result = compile_program(source)
+    assert_type(result, list[QCProgram])
+    assert [sample(program, shots=1) for program in result] == [{"0": 1}, {"1": 1}]
+    assert compile_program(source) == []
+
+
+def test_stream_failure_order() -> None:
+    """Preserve producer errors unless an earlier input failed to compile."""
+
+    def inputs(source: str) -> Iterator[str]:
+        yield source
+        msg = "missing program"
+        raise LookupError(msg)
+
+    with pytest.raises(LookupError, match="missing program"):
+        compile_program(inputs(ZERO))
+    with pytest.raises(RuntimeError, match="requires 3 program qubits"):
+        compile_program(
+            inputs("OPENQASM 3.0; qubit[3] q; bit[3] c = measure q;"),
+            target=CompilerTarget(
+                2,
+                connectivity=CompilerTarget.Connectivity.all_to_all(),
+                native_operations=CompilerTarget.NativeOperations.unrestricted(),
+            ),
+        )
