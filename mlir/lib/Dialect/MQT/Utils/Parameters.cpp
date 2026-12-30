@@ -28,7 +28,9 @@
 
 #include "llvm/ADT/STLExtras.h"
 
+#include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <cstdint>
 #include <numbers>
 #include <optional>
@@ -63,19 +65,41 @@ std::optional<std::pair<double, double>> knownFloatBounds(Value value) {
   if (!value.getType().isF64()) {
     return std::nullopt;
   }
-  auto absolute = value.getDefiningOp<math::AbsFOp>();
-  auto* op = (absolute ? absolute.getOperand() : value).getDefiningOp();
-  const auto symmetric = [&](double max) {
-    return std::pair{absolute ? 0. : -max, max};
-  };
+  auto* op = value.getDefiningOp();
   if (isa_and_present<math::AtanOp, math::AsinOp>(op)) {
-    return symmetric(std::numbers::pi / 2.);
+    return std::pair{-std::numbers::pi / 2., std::numbers::pi / 2.};
   }
   if (isa_and_present<math::SinOp, math::CosOp>(op)) {
-    return symmetric(1.);
+    return std::pair{-1., 1.};
   }
   if (isa_and_present<math::AcosOp>(op)) {
     return std::pair{0., std::numbers::pi};
+  }
+  if (auto absolute = dyn_cast_if_present<math::AbsFOp>(op)) {
+    auto bounds = knownFloatBounds(absolute.getOperand());
+    if (bounds) {
+      const auto [lower, upper] = *bounds;
+      bounds = {std::max({0., lower, -upper}), std::max(-lower, upper)};
+    }
+    return bounds;
+  }
+  // Rounding is monotonic, so exact bounds stay valid after scaling or shifting
+  // by a constant.
+  if (isa_and_present<arith::MulFOp, arith::AddFOp>(op)) {
+    for (const unsigned i : {1U, 0U}) {
+      const auto constant = valueToDouble(op->getOperand(i));
+      if (!constant || !std::isfinite(*constant)) {
+        continue;
+      }
+      auto bounds = knownFloatBounds(op->getOperand(1 - i));
+      if (bounds && isa<arith::AddFOp>(op)) {
+        bounds = {bounds->first + *constant, bounds->second + *constant};
+      } else if (bounds) {
+        bounds = std::minmax(
+            {bounds->first * *constant, bounds->second * *constant});
+      }
+      return bounds;
+    }
   }
   return std::nullopt;
 }

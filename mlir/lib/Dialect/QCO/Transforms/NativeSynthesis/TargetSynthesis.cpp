@@ -564,6 +564,24 @@ static FailureOr<SiteMap> collectStaticSites(Operation* root, bool indexed,
                                  : std::move(sites);
 }
 
+/// Visit gates with their sites, or without any for a bare gate set.
+static LogicalResult walkPlaced(ModuleOp moduleOp, const CompilerTarget& target,
+                                bool indexed, PlacementCheck visit) {
+  if (target.hasDeviceConstraints()) {
+    return collectStaticSites(moduleOp, indexed, visit, /*retain=*/false);
+  }
+  return failure(moduleOp
+                     .walk<WalkOrder::PreOrder>([&](Operation* operation) {
+                       if (failed(visit(operation, {}))) {
+                         return WalkResult::interrupt();
+                       }
+                       return isa<UnitaryOpInterface>(operation)
+                                  ? WalkResult::skip()
+                                  : WalkResult::advance();
+                     })
+                     .wasInterrupted());
+}
+
 static bool isOperandSwapInvariant(UnitaryOpInterface unitary) {
   Operation* operation = unitary.getOperation();
   if (isa<SWAPOp, iSWAPOp, RXXOp, RYYOp, RZZOp, XXMinusYYOp>(operation)) {
@@ -2375,6 +2393,75 @@ static LogicalResult transferIntoCleanAncillas(ModuleOp moduleOp,
   return success();
 }
 
+/// Move the angles of a native gate into the bounds of its capability.
+static void wrapAngles(OpBuilder& builder, UnitaryOpInterface gate,
+                       const CompilerTarget::OperationCapability& capability) {
+  using mqt::FloatExpression;
+  constexpr double pi = std::numbers::pi;
+  auto loc = gate.getLoc();
+  builder.setInsertionPoint(gate);
+  const auto scalar = [&](double value) {
+    return FloatExpression::constant(builder, loc, value);
+  };
+  // Reduce modulo 2*pi to the period around `center`.
+  const auto reduce = [&](FloatExpression angle, double center) {
+    if (const auto value = mqt::valueToConstantDouble(angle.getValue())) {
+      return scalar(center + mqt::reduceAngle(*value - center, 2. * pi));
+    }
+    if (center == 0.) {
+      return (angle * scalar(.5)).tan().atan() * scalar(2.);
+    }
+    // Shifting a large angle would lose digits, so reduce it first.
+    const auto shifted =
+        decomposition::normalizeRotationParameter(angle) - scalar(center);
+    return (shifted * scalar(.5)).tan().atan() * scalar(2.) + scalar(center);
+  };
+  SmallVector<FloatExpression, 3> angles;
+  for (auto parameter : gate.getParameters()) {
+    angles.emplace_back(builder, loc, parameter);
+  }
+  for (auto [i, angle] : llvm::enumerate(angles)) {
+    if (capability.acceptsRange(i, angle.getValue())) {
+      continue;
+    }
+    const auto [lower, upper] = *capability.parameterBounds()[i];
+    const bool foldSign = upper - lower < 2. * pi;
+    // Stay as close to zero as the bounds allow.
+    const double center =
+        foldSign ? 0. : std::min(std::max(0., lower + pi), upper - pi);
+    const auto input = angle;
+    angle = reduce(input, center);
+    if (i == 0 && !isa<POp>(gate)) {
+      // Each full turn removed from a rotation contributes a minus sign.
+      const auto turns =
+          decomposition::normalizeRotationParameter(input) - angle;
+      decomposition::emitGPhaseIfNeeded(builder, loc,
+                                        (turns * scalar(.5)).getValue());
+    }
+    if (foldSign) {
+      // R(-t, p) = R(t, p + pi) and U(-t, p, l) = U(t, p + pi, l - pi). The
+      // shift jumps from pi to 0 at t = 0, where its value does not matter.
+      // Unlike `select`, all exporters support this arithmetic.
+      const auto half = angle * scalar(.5);
+      const auto quarter = scalar(pi / 2.);
+      const auto shift = (half + quarter).tan().atan() - half + quarter;
+      angle = angle.abs();
+      angles[1] = angles[1] + shift;
+      if (angles.size() == 3) {
+        angles[2] = angles[2] - shift;
+      }
+    }
+    // Rounding can leave a constant just outside its bounds.
+    if (const auto value = mqt::valueToConstantDouble(angle.getValue())) {
+      angle = scalar(std::clamp(*value, lower, upper));
+    }
+  }
+  const auto first = gate.getParameters().getBeginOperandIndex();
+  for (const auto& [i, angle] : llvm::enumerate(angles)) {
+    gate->setOperand(first + i, angle.getValue());
+  }
+}
+
 namespace {
 
 struct FuseTwoQubitGatesPass final
@@ -2719,6 +2806,22 @@ protected:
         signalPassFailure();
         return;
       }
+    }
+    // Earlier steps treat bounds that cover every angle as absent.
+    if (target.wrapsAngles() &&
+        failed(walkPlaced(moduleOp, target, indexed,
+                          [&](Operation* op, ArrayRef<SiteId> placement) {
+                            if (const auto* capability = target.findWrapping(
+                                    op, knownSites(placement))) {
+                              wrapAngles(rewriter, cast<UnitaryOpInterface>(op),
+                                         *capability);
+                            }
+                            return success();
+                          }))) {
+      signalPassFailure();
+      return;
+    }
+    if (targetBasis || target.wrapsAngles()) {
       mqt::normalizeGlobalPhases(moduleOp, rewriter, dropGlobalPhases);
     }
     // Leave an already-native standalone input untouched.
@@ -2766,8 +2869,9 @@ protected:
                          << "target does not contain static site " << site;
       }
       if (const auto sites = knownSites(placement);
-          sites ? target.supports(operation, *sites)
-                : target.supports(operation)) {
+          (sites ? target.supports(operation, *sites)
+                 : target.supports(operation)) &&
+          target.findWrapping(operation, sites) == nullptr) {
         return success();
       }
       auto gate = dyn_cast<UnitaryOpInterface>(operation);
@@ -2786,19 +2890,7 @@ protected:
              << "' with arity " << arity << " and " << parameterCount
              << " parameter(s)";
     };
-    if (target.hasDeviceConstraints()
-            ? failed(collectStaticSites(moduleOp, indexed, verify,
-                                        /*retain=*/false))
-            : moduleOp
-                  .walk<WalkOrder::PreOrder>([&](Operation* operation) {
-                    if (failed(verify(operation, {}))) {
-                      return WalkResult::interrupt();
-                    }
-                    return isa<UnitaryOpInterface>(operation)
-                               ? WalkResult::skip()
-                               : WalkResult::advance();
-                  })
-                  .wasInterrupted()) {
+    if (failed(walkPlaced(moduleOp, target, indexed, verify))) {
       signalPassFailure();
     }
   }

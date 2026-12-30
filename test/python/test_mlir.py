@@ -1458,8 +1458,9 @@ def test_symbolic_pauli_composition_preserves_phase_and_native_cost(
 
 
 @requires_qiskit_translation
+@pytest.mark.parametrize("bounds", [[], [(0, np.pi), (0, 2 * np.pi)]], ids=["unbounded", "bounded"])
 @pytest.mark.parametrize("shape", ["sum", "inverse", "half_turns", "measure", "reset"])
-def test_equatorial_composition_and_discarded_frames(shape: str) -> None:
+def test_equatorial_composition_and_discarded_frames(shape: str, bounds: list[tuple[float, float]]) -> None:
     """Reduce IQM gates without losing phase or observable measurement behavior."""
     a, b, axis = qiskit.circuit.ParameterVector("angle", 3)
     source = QuantumCircuit(2, 2 if shape in {"measure", "reset"} else 0)
@@ -1483,7 +1484,7 @@ def test_equatorial_composition_and_discarded_frames(shape: str) -> None:
         2,
         connectivity=CompilerTarget.Connectivity.all_to_all(),
         native_operations=CompilerTarget.NativeOperations([
-            CompilerTarget.OperationCapability("r", 1, 2),
+            CompilerTarget.OperationCapability("r", 1, 2, parameter_bounds=bounds),
             CompilerTarget.OperationCapability("cz", 2, 0),
             CompilerTarget.OperationCapability("gphase", 0, 1),
             CompilerTarget.OperationCapability("measure", 1, 0),
@@ -1508,6 +1509,13 @@ def test_equatorial_composition_and_discarded_frames(shape: str) -> None:
         bindings = dict(zip([a, b, axis], values, strict=True))
         actual = result.assign_parameters(bindings, strict=False)
         expected = source.assign_parameters(bindings, strict=False)
+        if bounds:
+            assert all(
+                lower <= angle <= upper
+                for item in actual.data
+                if item.operation.name == "r"
+                for angle, (lower, upper) in zip(item.operation.params, bounds, strict=True)
+            )
         if shape in {"measure", "reset"}:
             actual.remove_final_measurements()
             expected.remove_final_measurements()

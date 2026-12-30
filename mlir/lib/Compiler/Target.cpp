@@ -29,6 +29,7 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/Sequence.h"
 #include "llvm/ADT/SmallBitVector.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/SmallVectorExtras.h"
@@ -522,6 +523,43 @@ bool CompilerTarget::OperationCapability::acceptsParameter(
   return true;
 }
 
+bool CompilerTarget::OperationCapability::acceptsRange(
+    size_t index, const mqt::FloatParameter& parameter) const {
+  if (const auto* value = std::get_if<Value>(&parameter)) {
+    if (const auto bounds = mqt::knownFloatBounds(*value);
+        bounds && acceptsParameter(index, bounds->first) &&
+        acceptsParameter(index, bounds->second)) {
+      return true;
+    }
+  }
+  return acceptsParameter(index, mqt::parameterToConstantDouble(parameter));
+}
+
+bool CompilerTarget::OperationCapability::coversAngle(size_t index) const {
+  assert(index < numParameters_);
+  if (!fixedParameters_.empty() && fixedParameters_[index]) {
+    return false;
+  }
+  if (parameterBounds_.empty() || !parameterBounds_[index]) {
+    return true;
+  }
+  // Removing a full turn from a controlled rotation is not a global phase.
+  if (arity_.kind() != Arity::Kind::Fixed ||
+      !llvm::is_contained<StringRef>(
+          {"p", "r", "rx", "rxx", "ry", "ryy", "rz", "rzx", "rzz", "u"},
+          canonicalName_)) {
+    return false;
+  }
+  const auto [lower, upper] = *parameterBounds_[index];
+  if (upper - lower >= 2. * std::numbers::pi) {
+    return true;
+  }
+  return index == 0 && numParameters_ > 1 && lower <= 0. &&
+         upper >= std::numbers::pi &&
+         llvm::all_of(llvm::seq<size_t>(1, numParameters_),
+                      [&](size_t other) { return coversAngle(other); });
+}
+
 StringRef CompilerTarget::OperationCapability::name() const noexcept {
   return name_;
 }
@@ -666,6 +704,7 @@ struct CompilerTarget::Storage {
   SmallVector<Entangler> entanglers;
   size_t globalEntanglers = 0;
   std::optional<SynthesisBasis> basis;
+  bool wrapsAngles = false;
 };
 
 CompilerTarget::Storage::Storage(
@@ -934,6 +973,12 @@ llvm::Error CompilerTarget::Storage::initialize(bool deviceConstraints) {
     }
   }
   basis = resolveSynthesisBasis();
+  wrapsAngles = llvm::any_of(operations, [](const auto& operation) {
+    return llvm::any_of(
+        llvm::enumerate(operation.parameterBounds()), [&](const auto& entry) {
+          return entry.value() && operation.coversAngle(entry.index());
+        });
+  });
   // A common entangler already covers every physical link. Otherwise the
   // union of the reported pairs can be smaller than the coupling graph.
   if (!couplings.empty() && globalEntanglers == 0) {
@@ -962,28 +1007,19 @@ bool CompilerTarget::Storage::coversAllSites(
 
 static bool
 matchesParameters(const CompilerTarget::OperationCapability& operation,
-                  CompilerTarget::ParameterLookup parameterAt) {
+                  CompilerTarget::ParameterLookup parameterAt,
+                  bool wrapAngles = false) {
   if (operation.fixedParameters().empty() &&
       operation.parameterBounds().empty()) {
     return true;
   }
   for (size_t i = 0; i < operation.numParameters(); ++i) {
-    if (operation.acceptsParameter(i, std::nullopt)) {
+    if (wrapAngles ? operation.coversAngle(i)
+                   : operation.acceptsParameter(i, std::nullopt)) {
       continue;
     }
     const auto parameter = parameterAt ? parameterAt(i) : std::nullopt;
-    if (!parameter) {
-      return false;
-    }
-    if (std::holds_alternative<Value>(*parameter)) {
-      if (auto bounds = mqt::knownFloatBounds(std::get<Value>(*parameter));
-          bounds && operation.acceptsParameter(i, bounds->first) &&
-          operation.acceptsParameter(i, bounds->second)) {
-        continue;
-      }
-    }
-    if (!operation.acceptsParameter(
-            i, mqt::parameterToConstantDouble(*parameter))) {
+    if (!parameter || !operation.acceptsRange(i, *parameter)) {
       return false;
     }
   }
@@ -1055,11 +1091,14 @@ matchesSynthesisParameters(const CompilerTarget::OperationCapability& operation,
            operation.acceptsParameter(0, 0.) &&
            operation.acceptsParameter(0, std::numbers::pi / 2.);
   }
-  return matchesParameters(operation, [gate, angles](size_t parameter) {
-    return angles == CompilerTarget::AngleSupport::Unrestricted
-               ? std::nullopt
-               : synthesisParameter(gate, parameter);
-  });
+  return matchesParameters(
+      operation,
+      [gate, angles](size_t parameter) {
+        return angles == CompilerTarget::AngleSupport::Unrestricted
+                   ? std::nullopt
+                   : synthesisParameter(gate, parameter);
+      },
+      /*wrapAngles=*/true);
 }
 
 bool CompilerTarget::Storage::supportsGate(
@@ -1101,7 +1140,8 @@ CompilerTarget::Storage::resolveSingleQubitBasis(
     return supportsOperation(name, 1, numParameters, locus, false, nullptr,
                              [&](const auto& operation) {
                                return coversLocus(operation) &&
-                                      matchesParameters(operation, parameterAt);
+                                      matchesParameters(operation, parameterAt,
+                                                        /*wrapAngles=*/true);
                              });
   };
   std::optional<SingleQubitBasis> singleQubit;
@@ -1826,7 +1866,8 @@ bool CompilerTarget::supportsImpl(::mlir::Operation* operation,
         name, arity, parameters, sites, variadicOnly, nullptr,
         [&](const auto& capability) {
           return (sites || storage_->coversAllSites(capability)) &&
-                 matchesParameters(capability, parameterAt);
+                 matchesParameters(capability, parameterAt,
+                                   /*wrapAngles=*/true);
         });
   };
 
@@ -1870,6 +1911,33 @@ bool CompilerTarget::supportsImpl(::mlir::Operation* operation,
     return supports("reset", 1, 0);
   }
   return false;
+}
+
+const CompilerTarget::OperationCapability*
+CompilerTarget::findWrapping(::mlir::Operation* operation,
+                             std::optional<ArrayRef<SiteId>> sites) const {
+  auto gate = dyn_cast_if_present<qco::UnitaryOpInterface>(operation);
+  if (!wrapsAngles() || !gate || gate.isControlled() ||
+      gate.getNumParams() == 0) {
+    return nullptr;
+  }
+  const auto name = gate.getBaseSymbol();
+  const auto parameterAt = [&](size_t i) { return gate.getParameter(i); };
+  if (findOperation(name, gate.getNumQubits(), gate.getNumParams(), parameterAt,
+                    sites, 0)
+          .capability != nullptr) {
+    return nullptr;
+  }
+  return storage_->findCapability(
+      storage_->canonicalCandidates(name), gate.getNumQubits(),
+      gate.getNumParams(), sites, false, [&](const auto& capability) {
+        return (sites || storage_->coversAllSites(capability)) &&
+               matchesParameters(capability, parameterAt, /*wrapAngles=*/true);
+      });
+}
+
+bool CompilerTarget::wrapsAngles() const noexcept {
+  return storage_->wrapsAngles;
 }
 
 bool CompilerTarget::supports(GateKind gate) const {

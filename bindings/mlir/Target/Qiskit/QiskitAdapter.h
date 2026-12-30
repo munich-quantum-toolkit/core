@@ -2229,8 +2229,8 @@ public:
     const auto parameterAt =
         [&](size_t index) -> std::optional<mlir::mqt::FloatParameter> {
       const auto& parameter = parameters[index];
-      if (const auto* unary = parameter.getUnary(); unary && unary->source) {
-        return unary->source;
+      if (auto source = parameter.getSource()) {
+        return source;
       }
       return parameter.numericValue();
     };
