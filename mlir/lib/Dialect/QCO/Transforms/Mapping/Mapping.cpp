@@ -71,7 +71,6 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -1113,10 +1112,8 @@ protected:
       estimate_->reset();
     }
     auto moduleOp = getOperation();
-    if (!std::isfinite(alpha.getValue()) || alpha <= 0 ||
-        !(lambda >= 0 && lambda <= 1) || ntrials == 0) {
-      moduleOp.emitError("mapping requires finite alpha > 0, lambda in [0, 1], "
-                         "and ntrials > 0");
+    if (ntrials == 0) {
+      moduleOp.emitError("mapping requires ntrials > 0");
       signalPassFailure();
       return;
     }
@@ -2392,8 +2389,9 @@ private:
     labels.assign(state.layout.size(), Label{});
     // Resize once so links into the window stay valid for the whole search.
     arena.contacts.resize_for_overwrite(pairs.size());
+    constexpr double initialDecay = 0.5;
     constexpr double extendedDecay = 0.8;
-    const double decay = state.extended ? extendedDecay : lambda.getValue();
+    const double decay = state.extended ? extendedDecay : initialDecay;
     for (auto [pair, ends] : llvm::zip_equal(pairs, arena.contacts)) {
       const auto [u, v] = sites(pair);
       auto& a = labels[u];
@@ -2426,10 +2424,10 @@ private:
     // A SWAP can save one hop on each of two ready interactions.
     constexpr double hopsPerSwap = 2;
     constexpr double forwardFusionBoost = 2;
-    const double swapWeight = hopsPerSwap * alpha.getValue();
     const bool extendedPair = state.extended && state.focus == Focus::Pair;
-    const double credit =
-        swapWeight * (extendedPair && forward ? forwardFusionBoost : 1) / scale;
+    const double credit = hopsPerSwap *
+                          (extendedPair && forward ? forwardFusionBoost : 1) /
+                          scale;
     auto& order = arena.order;
     Window swaps;
     std::pair<double, size_t> best{Label::INF, 0};
@@ -2491,7 +2489,7 @@ private:
       }
 
       const auto steps = static_cast<double>(length - 1);
-      auto movement = steps * swapWeight;
+      auto movement = steps * hopsPerSwap;
       const auto left = state.costs ? state.costs->estimatedDepth(s) : 0;
       const auto right = state.costs ? state.costs->estimatedDepth(t) : 0;
       if (ready > 1 && state.costs) {

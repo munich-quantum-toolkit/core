@@ -3762,38 +3762,25 @@ TEST_F(MappingPassFixture, RejectEntryControlFlowBeforeMutation) {
   EXPECT_EQ(printModule(*moduleOp), before);
 }
 
-TEST_F(MappingPassFixture, RejectInvalidOptionsBeforeMutation) {
+TEST_F(MappingPassFixture, RejectZeroTrialsBeforeMutation) {
   const auto target = getSquareGridTarget(2);
-  const auto nan = std::numeric_limits<float>::quiet_NaN();
-  for (const auto& options : {
-           MappingPassOptions{.ntrials = 0},
-           MappingPassOptions{.alpha = 0},
-           MappingPassOptions{.alpha = -1},
-           MappingPassOptions{.alpha = std::numeric_limits<float>::infinity()},
-           MappingPassOptions{.alpha = nan},
-           MappingPassOptions{.lambda = -1},
-           MappingPassOptions{.lambda = 2},
-           MappingPassOptions{.lambda = nan},
-       }) {
-    QCOProgramBuilder builder(context.get());
-    builder.sink(builder.allocQubit());
-    auto moduleOp = builder.finalize();
-    ASSERT_TRUE(succeeded(verify(*moduleOp)));
-    attachTestEnvironment(*moduleOp, target);
+  QCOProgramBuilder builder(context.get());
+  builder.sink(builder.allocQubit());
+  auto moduleOp = builder.finalize();
+  ASSERT_TRUE(succeeded(verify(*moduleOp)));
+  attachTestEnvironment(*moduleOp, target);
 
-    std::string diagnostics;
-    ScopedDiagnosticHandler handler(context.get(), [&](Diagnostic& diagnostic) {
-      diagnostics += diagnostic.str();
-      return success();
-    });
+  std::string diagnostics;
+  ScopedDiagnosticHandler handler(context.get(), [&](Diagnostic& diagnostic) {
+    diagnostics += diagnostic.str();
+    return success();
+  });
 
-    const auto before = printModule(*moduleOp);
-    EXPECT_TRUE(failed(runMapping(*moduleOp, options)));
-    EXPECT_NE(diagnostics.find("mapping requires finite alpha > 0"),
-              std::string::npos)
-        << diagnostics;
-    EXPECT_EQ(printModule(*moduleOp), before);
-  }
+  const auto before = printModule(*moduleOp);
+  EXPECT_TRUE(failed(runMapping(*moduleOp, MappingPassOptions{.ntrials = 0})));
+  EXPECT_NE(diagnostics.find("mapping requires ntrials > 0"), std::string::npos)
+      << diagnostics;
+  EXPECT_EQ(printModule(*moduleOp), before);
 }
 
 TEST_F(MappingPassFixture, LookaheadAllocationFollowsCircuitSize) {
@@ -4695,10 +4682,8 @@ TEST_F(MappingPassFixture, NativeGuidancePreservesAlternatingPairs) {
                                       << ", parallel=" << parallel);
       context->enableMultithreading(parallel);
       OwningOpRef<ModuleOp> moduleOp = input->clone();
-      // Give every dependency layer the same weight.
-      ASSERT_TRUE(succeeded(runMapping(
-          *moduleOp, target,
-          MappingPassOptions{.alpha = 0.1F, .lambda = 1.0F, .ntrials = 2})));
+      ASSERT_TRUE(succeeded(
+          runMapping(*moduleOp, target, MappingPassOptions{.ntrials = 2})));
       PassManager native(context.get());
       populateTargetNativeSynthesisPipeline(native);
       ASSERT_TRUE(succeeded(native.run(*moduleOp)));
