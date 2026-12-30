@@ -740,8 +740,7 @@ struct ConvertJeffArrayCreate final : OpConversionPattern<CreateOp> {
   matchAndRewrite(CreateOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter& rewriter) const override {
     auto type = getClassicalStorageType(op.getType(), this->getTypeConverter());
-    if (!type || op.getType().getDimSize(0) !=
-                     static_cast<int64_t>(adaptor.getInArray().size())) {
+    if (!type) {
       return failure();
     }
     Value array;
@@ -1587,35 +1586,6 @@ protected:
                                llvm::IsaPred<jeff::QubitType>))) {
         operation->emitOpError("unsupported operation on a jeff qubit");
         return WalkResult::interrupt();
-      }
-      const auto hasDeclaredLength =
-          TypeSwitch<Operation*, bool>(operation)
-              .Case<jeff::IntArrayConst1Op, jeff::IntArrayConst8Op,
-                    jeff::IntArrayConst16Op, jeff::IntArrayConst32Op,
-                    jeff::IntArrayConst64Op, jeff::FloatArrayConst32Op,
-                    jeff::FloatArrayConst64Op>([](auto constant) {
-                return std::cmp_equal(constant.getInArray().size(),
-                                      constant.getType().getDimSize(0));
-              })
-              .Default(true);
-      if (!hasDeclaredLength) {
-        operation->emitError(
-            "array element count must match its static result width");
-        return WalkResult::interrupt();
-      }
-      if (auto create = dyn_cast<jeff::IntArrayCreateOp>(operation);
-          create && getCBitType(create.getType())) {
-        if (llvm::any_of(create.getInArray().getTypes(),
-                         [](Type type) { return !type.isInteger(1); })) {
-          create.emitError("CBit arrays require i1 elements");
-          return WalkResult::interrupt();
-        }
-        if (std::cmp_not_equal(create.getInArray().size(),
-                               create.getType().getDimSize(0))) {
-          create.emitError("CBit array element count must match its static "
-                           "result width");
-          return WalkResult::interrupt();
-        }
       }
       if (!isa<jeff::IntArraySetIndexOp, jeff::FloatArraySetIndexOp>(
               operation)) {
