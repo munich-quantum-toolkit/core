@@ -73,6 +73,7 @@
 #include <cstdint>
 #include <initializer_list>
 #include <memory>
+#include <numbers>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -1699,25 +1700,37 @@ TEST_F(CompilerPipelineTest, CompactRepeatedInteractionsOnLine) {
 TEST_F(CompilerPipelineTest, PreferCalibratedNativeLayout) {
   using Capability = CompilerTarget::OperationCapability;
   using Tuple = CompilerTarget::SiteTuple;
-  for (const bool right : {false, true}) {
-    SCOPED_TRACE(right);
+  constexpr double pi = std::numbers::pi;
+  const std::vector<Capability> named{
+      llvm::cantFail(Capability::create("sx", 1, 0)),
+      llvm::cantFail(Capability::create("x", 1, 0)),
+  };
+  // Some devices list one rotation once per supported angle.
+  std::vector<Capability> fixedAngles;
+  for (const double angle : {-pi / 2, pi / 2, pi}) {
+    fixedAngles.push_back(
+        llvm::cantFail(Capability::create("rx", 1, 1, {}, {}, {}, {angle})));
+  }
+  for (const auto& [right, rotations] : {
+           std::pair{false, named},
+           {true, named},
+           {false, fixedAngles},
+           {true, fixedAngles},
+       }) {
+    SCOPED_TRACE(rotations.front().name().str() + (right ? " right" : " left"));
     // Either edge fits. Flipping only the calibration must flip the choice.
+    auto operations = rotations;
+    operations.push_back(llvm::cantFail(Capability::create("rz", 1, 1)));
+    operations.push_back(llvm::cantFail(Capability::create(
+        "cz", 2, 0,
+        {
+            llvm::cantFail(Tuple::create({0, 1}, {}, right ? 0.9 : 0.99)),
+            llvm::cantFail(Tuple::create({2, 1}, {}, right ? 0.99 : 0.9)),
+        })));
+    operations.push_back(llvm::cantFail(Capability::create("gphase", 0, 1)));
     const auto target = llvm::cantFail(CompilerTarget::create(
         3, CompilerTarget::Connectivity::fromCouplings({{0, 1}, {1, 2}}),
-        CompilerTarget::NativeOperations::fromOperations({
-            llvm::cantFail(Capability::create("sx", 1, 0)),
-            llvm::cantFail(Capability::create("rz", 1, 1)),
-            llvm::cantFail(Capability::create("x", 1, 0)),
-            llvm::cantFail(Capability::create(
-                "cz", 2, 0,
-                {
-                    llvm::cantFail(
-                        Tuple::create({0, 1}, {}, right ? 0.9 : 0.99)),
-                    llvm::cantFail(
-                        Tuple::create({2, 1}, {}, right ? 0.99 : 0.9)),
-                })),
-            llvm::cantFail(Capability::create("gphase", 0, 1)),
-        })));
+        CompilerTarget::NativeOperations::fromOperations(operations)));
     auto qc = QCProgram::fromOpenQASMString(
         R"(OPENQASM 3; include "stdgates.inc"; qubit[2] q; ry(0.7) q[0]; cz q[0], q[1]; swap q[0], q[1];)");
     MQT_ASSERT_SUCCESS(qc);

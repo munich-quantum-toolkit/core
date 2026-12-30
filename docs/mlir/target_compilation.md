@@ -480,7 +480,8 @@ equally often to every site contributes the same score to every placement, so
 the search ignores it. For other partially calibrated operations, the compiler
 avoids unknown values and keeps the original placement if its score is unknown.
 Fixed physical inputs, delays, virtual CZs and targets with overlapping native
-spellings are excluded.
+spellings are excluded. Two spellings of the same operation do not overlap if
+they fix different angles.
 
 When CZ is available on every routing edge, its operand order alone cannot
 improve the cost of an adjacent placement. The mapper can skip ranking such

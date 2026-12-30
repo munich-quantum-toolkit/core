@@ -124,6 +124,8 @@ def test_quake_import(tmp_path: Path) -> None:
     # A complete bytecode header with an empty producer string and no sections.
     with pytest.raises(RuntimeError, match="in bytecode version 4"):
         QCProgram.from_quake(b"ML\xefR\x09\x00")
+    assert QCProgram.from_quake(source.replace("quake.x", "quake.z")).inspect().gate_counts == {"z": 1, "measure": 1}
+    assert program.inspect().gate_counts == {"x": 1, "measure": 1}
     path = tmp_path / "kernel.qke"
     path.write_text(source, encoding="utf-8")
     assert sample(path, shots=1) == {"1": 1}
