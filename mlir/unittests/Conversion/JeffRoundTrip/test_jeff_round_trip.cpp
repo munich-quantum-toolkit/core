@@ -1814,6 +1814,38 @@ TEST_F(JeffRoundTripTest, ForwardsRegisterThroughWhileAndBranch) {
   EXPECT_EQ(counts->at("11"), 1);
 }
 
+TEST_F(JeffRoundTripTest, PreservesLoopCarriedIndices) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    module attributes {jeff.entrypoint = 0 : ui16} {
+      func.func @main() -> i1 {
+        %start = arith.constant 4294967296 : index
+        %stop = arith.constant 4294967297 : index
+        %step = arith.constant 1 : index
+        %out = scf.for %i = %start to %stop step %step iter_args(%init = %step) -> index {
+          %zero = jeff.int_const32(0) : i32
+          %one = jeff.int_const32(1) : i32
+          %two = jeff.int_const32(2) : i32
+          %pair:2 = jeff.for %j = %zero to %two step %one
+              args(%a = %i, %b = %init) -> (index, index) : i32 {
+            %offset = arith.index_cast %j : i32 to index
+            %next = arith.addi %b, %offset : index
+            jeff.yield %next, %a : index, index
+          }
+          scf.yield %pair#0 : index
+        }
+        %ok = arith.cmpi eq, %out, %stop : index
+        return %ok : i1
+      }
+    })mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  ASSERT_TRUE(succeeded(verify(*program)));
+  auto counts = qco::sample(mlir::mqt::getEntryPoint(*program), 1, 1);
+  ASSERT_TRUE(succeeded(counts));
+  EXPECT_EQ(counts->at("1"), 1);
+}
+
 TEST_F(JeffRoundTripTest, MovesLoopBodyWithoutCarriedValues) {
   auto program = parseSourceString<ModuleOp>(R"mlir(
     func.func @main() attributes {mqt.entry_point} {

@@ -370,8 +370,9 @@ static LogicalResult importQubitOp(IRRewriter& rewriter, Operation* op) {
   return success();
 }
 
-/// Reuse an SCF induction variable directly for indexing. Its bounds came
-/// from i32, so the round trip through i32 would preserve the value.
+/// Reuse the induction variable of an imported `jeff.for` for indexing.
+///
+/// The loop bounds fit in i32, so converting through i32 preserves the value.
 static Value toIndex(Location loc, Value value,
                      ConversionPatternRewriter& rewriter) {
   if (auto cast = value.getDefiningOp<UnrealizedConversionCastOp>();
@@ -1331,8 +1332,9 @@ struct ConvertJeffSwitchOpToQCO final : OpConversionPattern<jeff::SwitchOp> {
   }
 };
 
-/// Capture unchanged classical inputs directly. Quantum wires remain explicit
-/// even when the body forwards them unchanged.
+/// Capture unchanged classical inputs directly.
+///
+/// Quantum wires remain explicit even when the body forwards them unchanged.
 struct ConvertJeffForOpToQCO final : OpConversionPattern<jeff::ForOp> {
   using OpConversionPattern::OpConversionPattern;
 
@@ -1689,11 +1691,16 @@ protected:
     target.addDynamicallyLegalOp<func::CallOp, func::ReturnOp>(
         [&](Operation* op) { return typeConverter.isLegal(op); });
 
-    // Only the loop pattern requests an i32 view of a new SCF index.
-    // MLIR materializes it only if integer uses remain after conversion.
+    // The loop builder requests i32 before the new induction variable has
+    // any uses. Every carried index already has a use in a loop operand
+    // or yield, even if it is an enclosing loop's induction variable.
     TypeConverter loopConverter = typeConverter;
-    loopConverter.addConversion(
-        [context](IndexType) { return IntegerType::get(context, 32); });
+    loopConverter.addConversion([context](Value value) -> std::optional<Type> {
+      if (!value.getType().isIndex() || !value.use_empty()) {
+        return std::nullopt;
+      }
+      return IntegerType::get(context, 32);
+    });
     loopConverter.addTargetMaterialization(
         [](OpBuilder& builder, IntegerType type, ValueRange inputs,
            Location loc) -> Value {
