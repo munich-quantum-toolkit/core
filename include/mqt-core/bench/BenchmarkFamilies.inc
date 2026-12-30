@@ -56,5 +56,6 @@ MQT_BENCHMARK_FAMILY(Teleportation, teleportation, "teleportation", 1)
 MQT_BENCHMARK_FAMILY(ToffoliHeavy, toffoliHeavy, "toffoli-heavy", 1)
 MQT_BENCHMARK_FAMILY(VQEAnsatz, vqeAnsatz, "vqe-ansatz", 1)
 MQT_BENCHMARK_FAMILY(WState, wState, "w-state", 1)
+MQT_BENCHMARK_FAMILY(XAS, xas, "xas", 1)
 
 #undef MQT_BENCHMARK_FAMILY

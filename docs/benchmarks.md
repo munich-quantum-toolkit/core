@@ -1086,10 +1086,12 @@ print(counts)
 
 The `toffoli-heavy` family computes the three-party generalized inner product
 {cite:p}`podolskiiInnerProductSet2020`. Set `triples` to a positive number $n$
-of disjoint triples of data qubits. The default is two. Hadamard gates prepare
-the data in a uniform superposition. Starting with a target in $|0\rangle$, the
-circuit flips it for each triple in $|111\rangle$. The one-bit `result` is the
-parity of the number of such triples.
+of disjoint triples of data qubits. The default is two.
+
+The benchmark uses Hadamard gates to prepare the data in a uniform
+superposition. Starting with a target in $|0\rangle$, the circuit flips it for
+each triple in $|111\rangle$. The one-bit `result` is the parity of the number
+of such triples.
 
 Each triple flips the target independently with probability $1/8$, so each
 multiplies $P(0)-P(1)$ by $1-2/8=3/4$. Thus $P(1)=(1-(3/4)^n)/2$.
@@ -1207,3 +1209,55 @@ assert all(len(outcome) == 256 and outcome.count("1") == 1 for outcome in large_
 ```
 
 DD sampling needs no dense statevector, but intermediate DDs determine cost.
+
+### X-ray absorption spectroscopy
+
+The `xas` family measures the normalized dipole correlation $C(t)$ at one time
+using the two Hadamard tests in Figure 4 of
+{cite:t}`fomichevSimulatingXrayAbsorption2024`. To reconstruct a spectrum,
+choose the sampling times, run an instance at each time, and apply broadening
+and a Fourier transform. The benchmark uses a model ring and requires no
+electronic-structure calculation.
+
+Set `sites` to the number $n \geq 3$ of sites on the ring (default 4). A local
+dipole transition moves one electron from a core orbital to site zero of an
+empty band. The core hole stays fixed. With $\hbar$ and the hopping magnitude
+set to one, the excitation Hamiltonian relative to the initial energy is
+$K=3I-A$, where $A$ is the ring's adjacency matrix.
+
+In momentum order, the normalized excitation at site zero is the
+[W state](#w-state-preparation). Each test prepares this state directly and
+applies a controlled phase $-E_k t$ between its probe and each mode $k$. Exactly
+one mode is occupied, so the energy offset contributes once on the probe's
+$|1\rangle$ branch. The resulting correlation is
+
+```{math}
+C(t) = \frac{1}{n}\sum_{k=0}^{n-1} e^{-i E_k t},
+\qquad E_k = 3 - 2\cos(2\pi k/n).
+```
+
+Set `time_index` to an unsigned 32-bit integer $j$ (default 1) for $t=j\pi/6$.
+Each phase step is at most $5\pi/6$. Large indices amplify rounding errors in
+the phase angles. For negative times, use $C(-t)=C(t)^*$.
+
+The two independent tests share the angle calculations and use separate
+registers. At time zero, both skip the controlled phases. The total width
+$2(n+1)$ must fit a signed 64-bit integer. For `jeff` export, $n$ must fit a
+signed 32-bit integer.
+
+The left bit of `result` samples the real part after a Hadamard gate. The right
+bit samples the imaginary part after $S^\dagger$ followed by a Hadamard gate. To
+estimate each part, average the outcomes with zero worth $+1$ and one worth
+$-1$. For the defaults, $C(\pi/6)=-3i/4$.
+
+```{code-cell} ipython3
+from mqt.core.bench import xas
+from mqt.core.mlir import sample
+
+benchmark = xas.XAS(xas.Options(sites=4, time_index=1))
+counts = sample(benchmark.generate(), shots=4096, seed=17)
+shots = sum(counts.values())
+real = sum((1 - 2 * int(bits[0])) * count for bits, count in counts.items()) / shots
+imag = sum((1 - 2 * int(bits[1])) * count for bits, count in counts.items()) / shots
+print(complex(real, imag))
+```
