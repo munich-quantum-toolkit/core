@@ -175,12 +175,12 @@ overlap. The cleanup proof ensures that both original leakage components vanish.
 Even when spiders remain, a strict upper bound on the trace magnitude for some
 parameter assignment refutes equivalence. When the bound is insufficient, the
 checker can sum a [small residual graph](#summing-a-residual-graph) exactly.
-Otherwise, it tries setting all parameters to $\pi$, $\pi/2$ and $\pi/4$. If
-every remaining parameter coefficient is divisible by eight, the first two
-assignments give the same phases. The checker halves the assignments and repeats
-this step while the coefficients share another factor of two. For example,
-$R_X(8\theta)$ agrees with the identity up to phase at every multiple of
-$\pi/4$, yet it flips a qubit at $\theta = \pi/8$. Agreement at all three
+After the symbolic reductions, it tries setting all parameters to $\pi$, $\pi/2$
+and $\pi/4$. If every remaining parameter coefficient is divisible by eight, the
+first two assignments give the same phases. The checker halves the assignments
+and repeats this step while the coefficients share another factor of two. For
+example, $R_X(8\theta)$ agrees with the identity up to phase at every multiple
+of $\pi/4$, yet it flips a qubit at $\theta = \pi/8$. Agreement at all three
 assignments leaves the result `Inconclusive`.
 
 ### Clean ancillas
@@ -303,10 +303,25 @@ deficit of at least $c^2/8$. A fixed radian offset may make this bound vanish.
 Some controlled gates leave many spiders but very few independent bits. Summing
 a zero-phase spider connected by Hadamard edges gives a factor of two when its
 neighbors have even parity and zero otherwise. A phase of $\pi$ requires odd
-parity instead. The checker applies these constraints to a set of mutually
-nonadjacent spiders and enumerates only the remaining independent choices. For
-example, comparing two doubly controlled phase gates can leave 31 spiders but
-only nine independent bits.
+parity instead.
+
+Before enumerating assignments, the checker simplifies the closed trace by
+adding parity equations modulo two. For example, $x \oplus y \oplus a = 0$ and
+$x \oplus y \oplus b = 1$ imply $a \oplus b = 1$. Two rotations by $\theta$ on
+$a$ and $b$ then contribute one global phase $e^{i\theta}$.
+
+The checker adds one equation to another of equal or greater size if the first
+contains at least three bits and at most one is absent from the second. This
+removes more edges than it adds. It starts with even parities and includes odd
+parities when it raises the degree limit from 8 to 16 and then 32. Substituting
+a complemented bit adds no edges, so the checker allows up to 32 neighbors for
+this rule from the start of the parity reductions. All reductions share the
+original rewrite budget.
+
+The checker uses a set of mutually nonadjacent spiders to constrain the
+remaining bits. It enumerates only the independent choices. For example,
+comparing two doubly controlled phase gates can leave 31 spiders but only nine
+independent bits.
 
 Opposite contributions cancel. If the remaining terms have a common constant
 phase up to sign, factoring it out leaves a Laurent polynomial in the parameter
@@ -343,12 +358,3 @@ is at least half the mean squared-magnitude deficit.
 Both checks handle at most 64 spiders. Enumeration also needs at most 12
 independent bits after parity elimination. Larger graphs and incompatible
 constant phases can still use the existing refutation checks.
-
-If these checks leave a closed trace undecided, the verifier can retry with
-additional parity reductions. To limit edge growth during pivoting, it skips
-this retry when the trace has more than 128 edges per qubit on average. It can
-XOR a shorter even-parity constraint into a longer one when the shorter has at
-least three bits and at most one is absent from the longer constraint. This
-removes more edges than it adds. When no rule applies, the verifier raises the
-degree limit for local complementation, pivoting and parity reductions from 8 to
-16 and then to 32. All attempts share the original rewrite budget.
