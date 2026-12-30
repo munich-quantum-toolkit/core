@@ -2435,8 +2435,9 @@ private:
       const auto [s, t] = sites(pair);
       const auto length = distance(s, t);
       assert(length > 1 && "adjacent pairs should have executed before search");
+      // The graph is undirected. Read both distances from the same row.
       const auto closer = [&](QubitIndex u, QubitIndex v) {
-        return distance(v, t) < distance(u, t);
+        return distance(t, v) < distance(t, u);
       };
 
       // Distances on a shortest path are differences of path indices.
@@ -2449,8 +2450,8 @@ private:
             const auto r = p->partner;
             const auto delta = r == leader
                                    ? 1
-                                   : static_cast<int>(distance(b, r)) -
-                                         static_cast<int>(distance(a, r));
+                                   : static_cast<int>(distance(r, b)) -
+                                         static_cast<int>(distance(r, a));
             cost += p->weight * delta;
           }
         };
@@ -2506,19 +2507,20 @@ private:
             continue;
           }
           const auto& next = labels[v];
-          // A single SWAP offers no parallelism. For longer routes, count
-          // SWAP layers from when the first operand becomes available.
-          const auto arrival = std::max(left + price * distance(s, u),
-                                        right + price * distance(v, t));
-          const auto layers =
-              length == 2
-                  ? 0
-                  : llvm::divideCeil(arrival - std::min(left, right), price);
-          const auto score =
-              std::pair{current.left + next.right + movement, layers};
-          if (score < best) {
-            best = score;
-            meeting.emplace(u, v);
+          const double combined = current.left + next.right + movement;
+          if (combined <= best.first) {
+            // A single SWAP offers no parallelism. For longer routes, count
+            // SWAP layers from when the first operand becomes available.
+            const auto arrival = std::max(left + price * distance(s, u),
+                                          right + price * distance(t, v));
+            const size_t layers =
+                length == 2
+                    ? 0
+                    : llvm::divideCeil(arrival - std::min(left, right), price);
+            if (combined < best.first || layers < best.second) {
+              best = {combined, layers};
+              meeting.emplace(u, v);
+            }
           }
           if (u != s) {
             const auto cost = next.right + step(t, v, u);
