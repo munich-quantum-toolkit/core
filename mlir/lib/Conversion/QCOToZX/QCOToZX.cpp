@@ -60,6 +60,8 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
+#include <numbers>
 #include <numeric>
 #include <optional>
 #include <utility>
@@ -449,6 +451,32 @@ struct Circuit {
     using enum PrimitiveKind;
     if (inverse) {
       gate.invert();
+    }
+    if (budget.error) {
+      if (auto literal = dyn_cast_if_present<FloatAttr>(gate.angle.radians)) {
+        constexpr double quarter = std::numbers::pi / 4;
+        const double value = literal.getValueAsDouble();
+        const double k = std::round(value / quarter);
+        if (std::abs(k) <= 0x1p52) {
+          // Keep about 10 bits of headroom for accumulating errors at 1e-10.
+          const double residual = std::fma(-k, quarter, value);
+          const double rounded = std::round(residual * 0x1p42) * 0x1p-42;
+          // Let each phase reduce modulo 2π after CRX takes its half-angle.
+          const auto eighths = static_cast<int64_t>(k) * gate.factor;
+          gate.pi += eighths;
+          gate.angle.radians =
+              rounded == 0 ? FloatAttr{} : builder.getF64FloatAttr(rounded);
+          // π/4 and the fused remainder each cost less than 2^-54
+          // when k is nonzero. The primitive scales the angle by ±1 or ±½.
+          const double delta =
+              static_cast<double>(std::abs(eighths)) * 0x1p-53 +
+              std::abs(rounded - residual);
+          if (delta != 0.) {
+            *budget.error = std::nextafter(
+                *budget.error + delta, std::numeric_limits<double>::infinity());
+          }
+        }
+      }
     }
     switch (gate.kind) {
     case H: {

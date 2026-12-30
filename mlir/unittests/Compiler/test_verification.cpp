@@ -137,6 +137,57 @@ TEST_P(CoherentVerification, ResolvesTinyDistancesAndSeparatesGlobalPhase) {
   }
 }
 
+TEST(CompilerVerification, BoundsPhaseRoundingForAllBindings) {
+  const std::string decl = "input float[64] a; qubit q; ";
+  auto direct = fromQASM(decl + "p(a) q; z q;");
+  auto shifted = fromQASM(decl + "p(a + 7*pi) q;");
+  ASSERT_TRUE(succeeded(direct) && succeeded(shifted));
+  EXPECT_EQ(value(verify(*direct, *shifted)).verdict, Verdict::Equivalent);
+  EXPECT_EQ(value(verify(*direct, *shifted, {.tolerance = 0.})).verdict,
+            Verdict::NotEquivalent);
+  auto changed = fromQASM(decl + "p(a + 0.01) q; z q;");
+  ASSERT_TRUE(succeeded(changed));
+  EXPECT_EQ(value(verify(*direct, *changed, {.tolerance = 1e-4})).verdict,
+            Verdict::NotEquivalent);
+  auto nearby = fromQASM(decl + "p(a + 1e-5) q; z q;");
+  ASSERT_TRUE(succeeded(nearby));
+  EXPECT_NE(value(verify(*direct, *nearby, {.tolerance = 1e-4})).verdict,
+            Verdict::NotEquivalent);
+  EXPECT_EQ(value(verify(*direct, *nearby)).verdict, Verdict::NotEquivalent);
+}
+
+TEST(CompilerVerification, PreservesTheRelativeSignOfAFullTurn) {
+  auto program = QCOProgram::fromMLIRString(R"(
+    module {
+      func.func @main() attributes {mqt.entry_point} { return }
+      func.func private @id(%a: !qco.qubit, %b: !qco.qubit) -> (!qco.qubit, !qco.qubit) {
+        return %a, %b : !qco.qubit, !qco.qubit
+      }
+      func.func private @zz(%a: !qco.qubit, %b: !qco.qubit) -> (!qco.qubit, !qco.qubit) {
+        %x = qco.z %a : !qco.qubit
+        %y = qco.z %b : !qco.qubit
+        return %x, %y : !qco.qubit, !qco.qubit
+      }
+      func.func private @rotate(%a: !qco.qubit, %b: !qco.qubit) -> (!qco.qubit, !qco.qubit) {
+        %theta = arith.constant 6.283185307179586 : f64
+        %zero = arith.constant 0.0 : f64
+        %x, %y = qco.xx_plus_yy(%theta, %zero) %a, %b : !qco.qubit, !qco.qubit
+        return %x, %y : !qco.qubit, !qco.qubit
+      }
+    })");
+  MQT_ASSERT_SUCCESS(program);
+  auto id = program->module().lookupSymbol<func::FuncOp>("id");
+  auto rotate = program->module().lookupSymbol<func::FuncOp>("rotate");
+  auto zz = program->module().lookupSymbol<func::FuncOp>("zz");
+  const qco::VerificationOptions options{.method = Method::ZX};
+  auto match = qco::verify(zz, rotate, options);
+  ASSERT_TRUE(succeeded(match));
+  EXPECT_EQ(match->verdict, Verdict::Equivalent);
+  auto result = qco::verify(id, rotate, options);
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, Verdict::NotEquivalent);
+}
+
 TEST(CompilerVerification, SeparatesExactAnglesFromBoundNumericalInputs) {
   auto program = QCOProgram::fromMLIRString(R"(
     module {
@@ -152,7 +203,7 @@ TEST(CompilerVerification, SeparatesExactAnglesFromBoundNumericalInputs) {
   MQT_ASSERT_SUCCESS(program);
   auto id = program->module().lookupSymbol<func::FuncOp>("id");
   auto rotate = program->module().lookupSymbol<func::FuncOp>("rotate");
-  auto exact = qco::verify(id, rotate);
+  auto exact = qco::verify(id, rotate, {.tolerance = 0.});
   ASSERT_TRUE(succeeded(exact));
   EXPECT_EQ(exact->verdict, Verdict::NotEquivalent);
   EXPECT_FALSE(exact->distance);
@@ -192,7 +243,7 @@ TEST(CompilerVerification, ChecksSymbolicRotationsInProgramOrder) {
   EXPECT_EQ(
       errorCode([&] { return verify(*source, *placed, {.zeroInputs = {3}}); }),
       std::errc::invalid_argument);
-  EXPECT_EQ(check({.tolerance = 0.1}), Verdict::Unsupported);
+  EXPECT_EQ(check({.tolerance = 1e-8}), Verdict::Equivalent);
   EXPECT_EQ(check({.limits = {.maxQubits = 2}}), Verdict::Inconclusive);
   EXPECT_EQ(check({.limits = {.maxSteps = 2}}), Verdict::Inconclusive);
   moduleOp->removeAttr(mlir::mqt::kLayoutAttr);
@@ -248,12 +299,15 @@ TEST(CompilerVerification, ChecksCleanAncillasInLogicalOrder) {
   auto dirty = routed("cx q[1], q[0];");
   auto half = routed("h q[0];");
   auto leak = routed("ry(1e-10) q[0];");
+  auto shifted = routed("rz(a) q[1]; p(2*pi) q[1];");
+  auto rounded = routed("rz(a) q[1]; rx(2*pi) q[0];");
   const mlir::mqt::QubitLayout layout{
       .initial = {1, 0},
       .routing = {{1, 0}},
       .inputCount = 1,
   };
-  for (auto* circuit : {&clean, &phase, &wrong, &dirty, &half, &leak}) {
+  for (auto* circuit :
+       {&clean, &phase, &wrong, &dirty, &half, &leak, &shifted, &rounded}) {
     ASSERT_TRUE(succeeded(*circuit));
     auto moduleOp = (*circuit)->module();
     moduleOp->setAttr(mlir::mqt::kLayoutAttr,
@@ -275,6 +329,9 @@ TEST(CompilerVerification, ChecksCleanAncillasInLogicalOrder) {
   EXPECT_EQ(check(*clean, *half), Verdict::Unsupported);
   // A residual above the numerical guard violates ancilla restoration.
   EXPECT_EQ(check(*leak, *leak), Verdict::Unsupported);
+  // Rounding a full turn can hide ancilla leakage.
+  EXPECT_EQ(check(*direct, *shifted), Verdict::Equivalent);
+  EXPECT_EQ(check(*direct, *rounded), Verdict::Unsupported);
   clean->module()->removeAttr(mlir::mqt::kLayoutAttr);
   EXPECT_EQ(check(*direct, *clean), Verdict::Unsupported);
 }
@@ -726,6 +783,14 @@ TEST(CompilerVerification, ChecksSymbolicReadoutOnFixedInputs) {
   const std::string copied = "c[0] = measure q; c[1] = c[0];";
   auto source = fromQASM(gates + copied);
   ASSERT_TRUE(succeeded(source));
+  auto rounded = fromQASM(gates + "rx(2*pi) q; " + copied);
+  ASSERT_TRUE(succeeded(rounded));
+  const qco::VerificationOptions options{
+      .zeroInputs = {0},
+      .relation = READOUT,
+  };
+  EXPECT_EQ(value(verify(*source, *rounded, options)).verdict,
+            Verdict::Equivalent);
   // A final phase preserves Pr(0) = cos²(a/2). X changes it to sin²(a/2).
   for (const auto& [tail, expected] : {
            std::pair{"p(a) q; " + copied, Verdict::Equivalent},
@@ -925,6 +990,31 @@ TEST(CompilerVerification, MatchesFixedControlToConstantBit) {
              {.zeroInputs = {0}, .method = Method::ZX, .relation = READOUT});
   ASSERT_TRUE(succeeded(result));
   EXPECT_EQ(result->verdict, Verdict::Equivalent);
+}
+
+TEST(CompilerVerification, ScalesFixedReadoutByTheEffectNorm) {
+  const std::string decl = "qubit[32] q; bit[32] c; ";
+  qco::VerificationOptions options{
+      .tolerance = 1e-4,
+      .method = Method::ZX,
+      .relation = READOUT,
+  };
+  for (size_t i = 0; i < 32; ++i) {
+    options.zeroInputs.push_back(i);
+  }
+  for (const std::string gates : {"", "for int i in [1:31] { h q[i]; }"}) {
+    auto left = fromQASM(decl + gates + "c = measure q;");
+    auto right = fromQASM(decl + gates + "x q[0]; c = measure q;");
+    ASSERT_TRUE(succeeded(left) && succeeded(right));
+    // The distributions have disjoint support. Their normalized distance
+    // is one for deterministic outcomes but only 2^(-31/2) after the H gates.
+    const auto verdict = value(verify(*left, *right, options)).verdict;
+    if (gates.empty()) {
+      EXPECT_EQ(verdict, Verdict::NotEquivalent);
+    } else {
+      EXPECT_NE(verdict, Verdict::NotEquivalent);
+    }
+  }
 }
 
 TEST(CompilerVerification, ComparesWideReadoutOnEveryFreeInput) {
