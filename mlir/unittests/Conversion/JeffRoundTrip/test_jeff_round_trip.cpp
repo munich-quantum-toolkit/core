@@ -767,8 +767,8 @@ TEST(JeffRoundTripRegressionTest, PreservesLiteralArraySnapshots) {
 
 TEST(JeffRoundTripRegressionTest, RejectsUnsupportedArrayPreconditions) {
   MLIRContext context;
-  context.loadDialect<cf::ControlFlowDialect, func::FuncDialect,
-                      memref::MemRefDialect>();
+  context.loadDialect<arith::ArithDialect, cf::ControlFlowDialect,
+                      func::FuncDialect, memref::MemRefDialect>();
   for (const auto& [body, expected] :
        std::to_array<std::pair<const char*, const char*>>({
            {
@@ -780,6 +780,11 @@ TEST(JeffRoundTripRegressionTest, RejectsUnsupportedArrayPreconditions) {
                "memref.copy %unranked, %unranked : memref<*xf64> to "
                "memref<*xf64>",
                "array copies require ranked storage",
+           },
+           {
+               // i4 prevents expansion if the size check regresses.
+               "%a = arith.constant dense<1> : tensor<2147483648xi4>",
+               "classical array size exceeds the jeff i32 limit",
            },
        })) {
     SCOPED_TRACE(body);
@@ -1815,9 +1820,11 @@ TEST_F(JeffRoundTripTest, MovesLoopBodyWithoutCarriedValues) {
       %zero = arith.constant 0 : index
       %one = arith.constant 1 : index
       %end = arith.constant 5 : index
+      %angle = arith.constant 0.125 : f64
       scf.for %i = %zero to %end step %one {
         %q = qco.alloc : !qco.qubit
-        %out, %bit = qco.measure %q : !qco.qubit
+        %r = qco.rx(%angle) %q : !qco.qubit
+        %out, %bit = qco.measure %r : !qco.qubit
         qco.sink %out : !qco.qubit
       }
       return
@@ -1832,8 +1839,10 @@ TEST_F(JeffRoundTripTest, MovesLoopBodyWithoutCarriedValues) {
   ASSERT_TRUE(succeeded(verify(*program)));
   auto loops = program->lookupSymbol<func::FuncOp>("main").getOps<scf::ForOp>();
   ASSERT_TRUE(llvm::hasSingleElement(loops));
-  EXPECT_TRUE(llvm::hasSingleElement(
-      (*loops.begin()).getBody()->getOps<qco::MeasureOp>()));
+  auto loop = *loops.begin();
+  EXPECT_TRUE(loop.getInitArgs().empty());
+  EXPECT_TRUE(loop.getInductionVar().use_empty());
+  EXPECT_TRUE(llvm::hasSingleElement(loop.getBody()->getOps<qco::MeasureOp>()));
 }
 
 TEST(JeffRoundTripRegressionTest, PreservesConstantBitArrayInLoop) {
@@ -1869,7 +1878,9 @@ TEST(JeffRoundTripRegressionTest, PreservesConstantBitArrayInLoop) {
   ASSERT_TRUE(succeeded(verify(*program)));
   ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
   auto main = program->lookupSymbol<func::FuncOp>("main");
-  EXPECT_FALSE(main.getOps<scf::ForOp>().empty());
+  auto loops = main.getOps<scf::ForOp>();
+  ASSERT_TRUE(llvm::hasSingleElement(loops));
+  EXPECT_TRUE((*loops.begin()).getBody()->getOps<arith::IndexCastOp>().empty());
   // Literal bit arrays need at most one scalar constant, regardless of width.
   EXPECT_LE(llvm::count_if(
                 main.getOps<arith::ConstantOp>(),

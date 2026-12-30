@@ -35,6 +35,7 @@
 #include "bench/SyndromeMeasurementAndCorrection.hpp"
 #include "bench/Teleportation.hpp"
 #include "bench/ToffoliHeavy.hpp"
+#include "bench/VQE.hpp"
 #include "bench/VQEAnsatz.hpp"
 #include "bench/WState.hpp"
 #include "bench/XAS.hpp"
@@ -53,7 +54,7 @@ using BenchmarkInstance = std::variant<
     LogicalStatePreparation, MagicStateDistillation, MBQC, ModularMultiplier,
     Multiplexer, QAE, QAOA, QFT, QFTAdder, QPE, RepeatUntilSuccess,
     RippleCarryAdder, Shor, Simon, SyndromeMeasurementAndCorrection,
-    Teleportation, ToffoliHeavy, VQEAnsatz, WState, XAS>;
+    Teleportation, ToffoliHeavy, VQE, VQEAnsatz, WState, XAS>;
 
 /// Owns a validated benchmark and its canonical manifest metadata.
 struct ParsedBenchmark {

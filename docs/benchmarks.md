@@ -272,9 +272,10 @@ The output format changes the file name, but not the semantic case ID.
 A source installation provides the `MQT::CoreBench` target with typed
 parameters, references, evaluation, instances, instance specifications, and
 manifests. Use `create` to construct validated instances. Fallible operations
-return `llvm::Expected<T>`. Native `probability` and `cutSize` queries require
-binary outcomes of `output().width` bits. Python queries and count evaluation
-validate their inputs. Evaluation results include the total `shots` used.
+return `llvm::Expected<T>`. Native `probability`, `cutSize`, and `energy`
+queries require binary outcomes of `output().width` bits. Python queries and
+count evaluation validate their inputs. Evaluation results include the total
+`shots` used.
 
 ```cpp
 #include "bench/Grover.hpp"
@@ -1114,12 +1115,67 @@ oracle = toffoli_heavy.ToffoliHeavy(toffoli_heavy.Options(triples=3))
 print(oracle.probability("1"))
 ```
 
+### VQE
+
+The `vqe` family runs a {term}`variational quantum eigensolver <VQE>` to
+estimate the ground-state energy of an open transverse-field Ising chain with
+Hamiltonian
+
+```{math}
+H=-\sum_{i=0}^{n-2} Z_i Z_{i+1}-\sum_{i=0}^{n-1} X_i.
+```
+
+Set `qubits` to the chain length $n$. The program uses the default
+[VQE ansatz](#vqe-ansatz) with $R_y$ rotations and $d$ linear CNOT layers. Set
+`depth` to $d$, `sweeps` to the number of passes $s$ over the $p=n(d+1)$ angles,
+and `training_shots` to the number of samples $b$ per basis and shift. All four
+parameters must be positive. The last three default to one.
+
+{cite:t}`peruzzoVariationalEigenvalueSolver2014` used Nelder–Mead in their
+experiment. This benchmark uses cyclic coordinate descent. The generated program
+starts with all angles at zero and visits them in layer and qubit order. It
+shifts each angle by $+\pi/2$ and $-\pi/2$ from its current value. For each
+shift, it estimates all $ZZ$ terms from Z measurements and all $X$ terms from
+separate preparations measured after Hadamard gates. Half the difference between
+the two energies estimates the parameter-shift gradient
+{cite:p}`schuldEvaluatingAnalyticGradients2019,swekeStochasticGradientDescent2020`.
+In sweep $k$, where $0\le k<s$, the angle moves by $\pi/(4(k+1))$ toward the
+lower estimate. Ties leave it unchanged. Each update takes effect before the
+next angle.
+
+Each shot of {py:func}`~mqt.core.mlir.sample` repeats the entire optimization. A
+run uses $4psb+2$ preparations on the same $n$ qubits. Only the two fresh
+samples at the final angles appear in `result`. The left half contains the Z
+measurements and the right half the X measurements, each with qubit zero
+rightmost. If $c$ counts adjacent changes in the Z bits and $w$ counts ones in
+the X bits, the energy score is $2(c+w)-(2n-1)$. The verification reference
+reports the mean score across independent runs as `mean_energy`.
+
+```{code-cell} ipython3
+from mqt.core.bench import vqe
+from mqt.core.mlir import sample
+
+solver = vqe.VQE(vqe.Options(qubits=2, training_shots=3))
+counts = sample(solver.generate(), shots=1024, seed=17)
+evaluation = solver.evaluate(counts)
+print(f"Mean final energy over {evaluation.shots} independent runs: {evaluation.mean_energy:.3f}")
+```
+
+With Pauli eigenvalues $\pm1$, exchanging the X and Z axes and doubling the
+spin-chain energy of {cite:t}`izmailianBoundaryConditionsAmplitude2009` gives
+$E_0=1-\csc(\pi/(4n+2))$. Sampling noise can put the mean below $E_0$. More
+sweeps need not improve the estimate.
+
+The angle count, sweep count, and maximum training total $(2n-1)b$ must fit
+signed 64-bit integers. For `jeff` export, array lengths and loop bounds must
+fit signed 32-bit integers.
+
 ### VQE ansatz
 
 The `vqe-ansatz` family prepares trial states for the
 {term}`variational quantum eigensolver <VQE>` introduced by
 {cite:t}`peruzzoVariationalEigenvalueSolver2014`. You choose the Hamiltonian and
-optimizer.
+optimizer. To run the optimization inside the program, use [VQE](#vqe).
 
 Set `qubits` to the number of qubits $n$ and `depth` to the number of CNOT
 layers $d$. Both must be positive. The default depth is one. Starting from

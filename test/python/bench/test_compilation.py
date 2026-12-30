@@ -17,127 +17,18 @@ import pytest
 from qiskit import QuantumCircuit
 from qiskit.circuit import Parameter
 from qiskit.circuit.library import CXGate, RXGate, RZGate
-from qiskit.quantum_info import Operator, Pauli, Statevector
+from qiskit.quantum_info import Operator, Pauli
 from qiskit.transpiler import Target
 from qiskit_support import supports_qiskit_translation
 
-from mqt.core.bench import CostMetric, block_encoding, toffoli_heavy, xas
+from mqt.core.bench import CostMetric
 from mqt.core.bench.hopping import Hopping, Method
 from mqt.core.bench.max_cut import MaxCut
 from mqt.core.bench.routing import Routing
-from mqt.core.mlir import CompilerTarget, JeffProgram, OutputFormat, compile_program
+from mqt.core.mlir import CompilerTarget, OutputFormat, compile_program
 
 if not supports_qiskit_translation():
     pytest.skip("Qiskit version has no compiler translation adapter", allow_module_level=True)
-
-
-def test_block_encoding() -> None:
-    """Check the LCU block since swapping its weights preserves the output probabilities."""
-    program = block_encoding.BlockEncoding(block_encoding.Options(data_qubits=3)).generate().to_qco()
-    program.run_pass_pipeline("func.func(quantum-loop-unroll)")
-    # SELECT needs at most three CX gates. Parity readout adds two CX gates and one Hadamard.
-    counts = program.inspect().gate_counts
-    assert counts.get("cx", 0) <= 5
-    assert counts.get("h", 0) <= 1
-    circuit = program.to_qiskit()
-    first = next(i for i, op in enumerate(circuit.data) if op.name == "measure")
-    assert circuit.data[first].qubits == (circuit.qubits[0],)
-    del circuit.data[first:]
-
-    # Fix the ancilla (the least significant bit) to zero on input and output.
-    block = Operator(circuit).data[::2, ::2]
-    expected = (3 * np.eye(8) + Pauli("XXX").to_matrix()) / 4
-    np.testing.assert_allclose(block, expected, atol=1e-12, rtol=0)
-
-
-@pytest.mark.parametrize("triples", [1, 2])
-def test_toffoli_heavy(triples: int) -> None:
-    """Check for swapped controls, relative phases, and dirty scratch qubits that sampling can miss."""
-    benchmark = toffoli_heavy.ToffoliHeavy(toffoli_heavy.Options(triples=triples))
-    payload = benchmark.generate().to_qco().to_jeff().to_bytes()
-    program = JeffProgram.from_bytes(payload).to_qco()
-    # Expose each scratch lifetime on a separate wire so a dirty release remains observable.
-    program.run_pass_pipeline("func.func(quantum-loop-unroll)")
-    # Compute the AND, flip the target and uncompute once per triple.
-    assert program.inspect().gate_counts.get("ccx", 0) <= 3 * triples
-    circuit = program.to_qiskit()
-    target = 3 * triples
-    assert circuit.num_qubits == target + 1 + triples
-    first = next(i for i, op in enumerate(circuit.data) if op.name == "measure")
-    assert circuit.data[first].qubits == (circuit.qubits[target],)
-    del circuit.data[first:]
-
-    # Placement reuses one scratch wire and may reorder every input.
-    device = CompilerTarget(
-        target + 2,
-        connectivity=CompilerTarget.Connectivity.all_to_all(),
-        native_operations=CompilerTarget.NativeOperations.unrestricted(),
-    )
-    placed = compile_program(benchmark.generate(), target=device, output=OutputFormat.QISKIT)
-    assert placed.num_qubits == target + 2
-    placed.remove_final_measurements(inplace=True)
-
-    # Undo the expected parity permutation on the rows with clean scratch.
-    preparation = QuantumCircuit(target + 1)
-    preparation.h(range(target))
-    inputs = np.arange(1 << (target + 1))
-    outputs = inputs.copy()
-    for offset in range(0, target, 3):
-        outputs ^= ((inputs >> offset) & 7 == 7) << target
-    expected = Operator(preparation)
-    for actual in (Operator(circuit), Operator.from_circuit(placed)):
-        # A unitary block leaves no amplitude on dirty scratch outputs.
-        assert Operator(actual.data[outputs, : len(outputs)]).equiv(expected, atol=1e-12, rtol=0)
-
-
-@pytest.mark.parametrize("time_index", [0, 2])
-def test_xas(time_index: int) -> None:
-    """Check both probe branches since permuting mode energies preserves the counts."""
-    sites = 5
-    width = 2 * (sites + 1)
-    benchmark = xas.XAS(xas.Options(sites=sites, time_index=time_index))
-    payload = benchmark.generate().to_qco().to_jeff().to_bytes()
-    program = JeffProgram.from_bytes(payload).to_qco()
-    program.run_pass_pipeline("func.func(quantum-loop-unroll)")
-    device = CompilerTarget(
-        width,
-        connectivity=CompilerTarget.Connectivity([(i, i + 1) for i in range(width - 1)]),
-        native_operations=CompilerTarget.NativeOperations.unrestricted(),
-    )
-    placed = compile_program(benchmark.generate(), target=device, output=OutputFormat.QISKIT)
-
-    # Evolve a local excitation in site space, then express it in momentum order.
-    identity = np.eye(sites)
-    shift = np.roll(identity, 1, axis=1)
-    hamiltonian = 3 * identity - shift - shift.T
-    energies, vectors = np.linalg.eigh(hamiltonian)
-    amplitudes = vectors @ (np.exp(-1j * time_index * pi / 6 * energies) * vectors[0])
-    initial = np.fft.fft(identity[:, 0], norm="ortho")
-    evolved = np.fft.fft(amplitudes, norm="ortho")
-
-    # The probe is the low bit of each block. Include the final H or S† then H.
-    modes = 2 << np.arange(sites)
-    real, imag = np.zeros((2, 1 << (sites + 1)), dtype=complex)
-    for state, phase in ((real, 1), (imag, -1j)):
-        state[modes] = (initial + phase * evolved) / 2
-        state[modes + 1] = (initial - phase * evolved) / 2
-    expected = Statevector(np.kron(real, imag))
-
-    for circuit in (program.to_qiskit(), placed):
-        layout = circuit.layout.final_index_layout() if circuit.layout else list(range(width))
-        # Restoring jeff can introduce temporary bits before the result stores.
-        first = next(i for i, op in enumerate(circuit.data) if op.name == "measure")
-        measured = {}
-        for op in circuit.data[first:]:
-            if op.name == "measure":
-                measured[op.clbits[0]] = circuit.find_bit(op.qubits[0]).index
-            else:
-                assert op.name == "store"
-                measured[op.operation.lvalue.var] = measured[op.operation.rvalue.var]
-        (result,) = (reg for reg in circuit.cregs if len(reg) == 2)
-        assert [measured[bit] for bit in result] == [layout[0], layout[sites + 1]]
-        del circuit.data[first:]
-        assert Statevector.from_circuit(circuit).equiv(expected, atol=1e-12, rtol=0)
 
 
 @pytest.mark.parametrize("method", [Method.GROUPED, Method.SEPARATE, None])

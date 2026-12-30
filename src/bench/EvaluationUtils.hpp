@@ -14,6 +14,7 @@
 #include "bench/Evaluation.hpp"
 
 #include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
 
 #include <algorithm>
@@ -29,6 +30,16 @@
 #include <system_error>
 
 namespace mqt::bench::detail {
+
+[[nodiscard]] inline size_t countTransitions(llvm::StringRef bits) {
+  size_t transitions = 0;
+  for (size_t index = 1; index < bits.size(); ++index) {
+    if (bits[index - 1] != bits[index]) {
+      ++transitions;
+    }
+  }
+  return transitions;
+}
 
 [[nodiscard]] inline std::optional<uint64_t>
 parseBinaryValue(const std::string_view bitstring) {
@@ -70,8 +81,10 @@ parseBinaryValue(const std::string_view bitstring) {
 }
 
 [[nodiscard]] inline double fraction(size_t part, size_t total) {
-  // NOLINTNEXTLINE(google-runtime-float)
-  return static_cast<double>(static_cast<long double>(part) / total);
+  // NOLINTBEGIN(google-runtime-float)
+  return static_cast<double>(static_cast<long double>(part) /
+                             static_cast<long double>(total));
+  // NOLINTEND(google-runtime-float)
 }
 
 using SuccessPredicate = llvm::function_ref<bool(std::string_view, double)>;

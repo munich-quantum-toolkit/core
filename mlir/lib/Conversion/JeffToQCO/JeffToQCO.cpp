@@ -370,20 +370,14 @@ static LogicalResult importQubitOp(IRRewriter& rewriter, Operation* op) {
   return success();
 }
 
-/// Convert a `jeff` index operand to the MLIR index type.
-///
-/// Converting QCO to `jeff` narrows SCF induction variables to i32. When the
-/// `jeff` loop is converted back to QCO, the new SCF induction
-/// variable has index type again. Reuse that value directly because its bounds
-/// came from i32 values, so the intermediate narrowing is lossless.
+/// Reuse an SCF induction variable directly for indexing. Its bounds came
+/// from i32, so the round trip through i32 would preserve the value.
 static Value toIndex(Location loc, Value value,
                      ConversionPatternRewriter& rewriter) {
-  if (auto castOp = value.getDefiningOp<arith::IndexCastOp>()) {
-    const auto input = castOp.getIn();
-    const auto blockArgument = dyn_cast<BlockArgument>(input);
-    if (isa<IndexType>(input.getType()) && value.getType().isInteger(32) &&
-        blockArgument && blockArgument.getArgNumber() == 0 &&
-        isa<scf::ForOp>(blockArgument.getOwner()->getParentOp())) {
+  if (auto cast = value.getDefiningOp<UnrealizedConversionCastOp>();
+      cast && cast.getNumOperands() == 1 && value.getType().isInteger(32)) {
+    auto input = cast.getOperand(0);
+    if (input.getType().isIndex() && scf::getForInductionVarOwner(input)) {
       return input;
     }
   }
@@ -544,6 +538,26 @@ static bool rematerializeArrayLiteral(OpOperand& operand) {
   return true;
 }
 
+/// Move the body and keep only the operands required by the new terminator.
+template <typename YieldOpType>
+static void moveBody(Block* oldBlock, Block* newBlock, ValueRange args,
+                     ArrayRef<unsigned> yieldIndices,
+                     ConversionPatternRewriter& rewriter) {
+  auto* oldTerminator = oldBlock->getTerminator();
+  rewriter.mergeBlocks(oldBlock, newBlock, args);
+  rewriter.setInsertionPoint(oldTerminator);
+  auto yields = llvm::map_to_vector(yieldIndices, [&](unsigned index) {
+    return rewriter.getRemappedValue(oldTerminator->getOperand(index));
+  });
+
+  if constexpr (std::is_same_v<YieldOpType, scf::ConditionOp>) {
+    auto condition = rewriter.getRemappedValue(oldTerminator->getOperand(0));
+    rewriter.replaceOpWithNewOp<YieldOpType>(oldTerminator, condition, yields);
+  } else {
+    rewriter.replaceOpWithNewOp<YieldOpType>(oldTerminator, yields);
+  }
+}
+
 /// Moves a region from a `jeff` operation to a QCO/SCF operation
 template <typename YieldOpType>
 static void moveRegion(Region& source, Region& dest,
@@ -569,21 +583,7 @@ static void moveRegion(Region& source, Region& dest,
     }
   }
 
-  auto* oldTerminator = oldBlock->getTerminator();
-  rewriter.mergeBlocks(oldBlock, newBlock, args);
-  rewriter.setInsertionPoint(oldTerminator);
-  SmallVector<Value> yields;
-  for (auto index : yieldIndices) {
-    auto value = oldTerminator->getOperand(index);
-    yields.push_back(rewriter.getRemappedValue(value));
-  }
-
-  if constexpr (std::is_same_v<YieldOpType, scf::ConditionOp>) {
-    auto condition = rewriter.getRemappedValue(oldTerminator->getOperand(0));
-    rewriter.replaceOpWithNewOp<YieldOpType>(oldTerminator, condition, yields);
-  } else {
-    rewriter.replaceOpWithNewOp<YieldOpType>(oldTerminator, yields);
-  }
+  moveBody<YieldOpType>(oldBlock, newBlock, args, yieldIndices, rewriter);
 }
 
 using ArrayWorklist = llvm::SmallSetVector<OpOperand*, 8>;
@@ -1331,8 +1331,8 @@ struct ConvertJeffSwitchOpToQCO final : OpConversionPattern<jeff::SwitchOp> {
   }
 };
 
-/// The integer induction variable is the only argument that needs a cast.
-/// Move the body with its own yield, even when there are no loop arguments.
+/// Capture unchanged classical inputs directly. Quantum wires remain explicit
+/// even when the body forwards them unchanged.
 struct ConvertJeffForOpToQCO final : OpConversionPattern<jeff::ForOp> {
   using OpConversionPattern::OpConversionPattern;
 
@@ -1343,13 +1343,29 @@ struct ConvertJeffForOpToQCO final : OpConversionPattern<jeff::ForOp> {
     // Account for the induction variable when mapping body arguments.
     SmallVector<Value> inputs(1);
     llvm::append_range(inputs, adaptor.getInValues());
-    for (auto [index, input] : llvm::enumerate(adaptor.getInValues())) {
-      if (isa<MemRefType>(input.getType()) &&
-          forwardedRegister(body, index, inputs, rewriter) != input) {
-        return rewriter.notifyMatchFailure(
-            op, "for array results must update the same enclosing storage");
+    SmallVector<Value> inits;
+    SmallVector<unsigned> carried;
+    for (auto [index, input, arg, yielded] : llvm::enumerate(
+             adaptor.getInValues(), body.getArguments().drop_front(),
+             body.getTerminator()->getOperands())) {
+      if (yielded == arg && !isLinearType(arg.getType())) {
+        continue;
       }
+      if (isa<MemRefType>(input.getType())) {
+        if (forwardedRegister(body, index, inputs, rewriter) != input) {
+          return rewriter.notifyMatchFailure(
+              op, "for array results must update the same enclosing storage");
+        }
+        continue;
+      }
+      inits.push_back(input);
+      carried.push_back(index);
     }
+    const auto setCarried = [&](ValueRange values) {
+      for (auto [index, value] : llvm::zip_equal(carried, values)) {
+        inputs[index + 1] = value;
+      }
+    };
     auto loc = op.getLoc();
 
     auto start = toIndex(loc, adaptor.getStart(), rewriter);
@@ -1357,16 +1373,23 @@ struct ConvertJeffForOpToQCO final : OpConversionPattern<jeff::ForOp> {
     auto step = toIndex(loc, adaptor.getStep(), rewriter);
 
     auto scfFor = scf::ForOp::create(
-        rewriter, loc, start, stop, step, adaptor.getInValues(),
-        [&](OpBuilder& builder, Location bodyLoc, Value iv,
-            ValueRange iterArgs) {
-          auto index = arith::IndexCastOp::create(
-              builder, bodyLoc, body.getArgument(0).getType(), iv);
-          SmallVector<Value> args{index};
-          llvm::append_range(args, iterArgs);
-          rewriter.mergeBlocks(&body, builder.getInsertionBlock(), args);
+        rewriter, loc, start, stop, step, inits,
+        [&](OpBuilder& builder, Location, Value iv, ValueRange iterArgs) {
+          auto arg = body.getArgument(0);
+          if (arg.use_empty()) {
+            inputs.front() = iv;
+          } else if (arg.getType().isInteger(32)) {
+            inputs.front() = rewriter.getRemappedValue(iv);
+          } else {
+            inputs.front() =
+                arith::IndexCastOp::create(builder, loc, arg.getType(), iv);
+          }
+          setCarried(iterArgs);
+          moveBody<scf::YieldOp>(&body, builder.getInsertionBlock(), inputs,
+                                 carried, rewriter);
         });
-    rewriter.replaceOp(op, scfFor.getResults());
+    setCarried(scfFor.getResults());
+    rewriter.replaceOp(op, ArrayRef(inputs).drop_front());
     return success();
   }
 };
@@ -1405,9 +1428,8 @@ struct ConvertJeffWhileOpToQCO final : OpConversionPattern<jeff::WhileOp> {
         results[output] = inValues[index];
       }
     }
-    for (auto [index, pair] :
-         llvm::enumerate(llvm::zip_equal(before.getArguments(), inValues))) {
-      auto [argument, adapted] = pair;
+    for (auto [index, argument, adapted] :
+         llvm::enumerate(before.getArguments(), inValues)) {
       if (!getClassicalStorageType(argument.getType(), typeConverter) &&
           !capturedInputs[index]) {
         inits.push_back(adapted);
@@ -1452,18 +1474,6 @@ struct ConvertJeffWhileOpToQCO final : OpConversionPattern<jeff::WhileOp> {
                              capturedOutputs);
     rewriter.replaceOp(op, results);
 
-    return success();
-  }
-};
-
-/// The moved jeff.for body still ends with its original yield.
-struct ConvertJeffYieldOpToQCO final : OpConversionPattern<jeff::YieldOp> {
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(jeff::YieldOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    rewriter.replaceOpWithNewOp<scf::YieldOp>(op, adaptor.getOperands());
     return success();
   }
 };
@@ -1679,6 +1689,20 @@ protected:
     target.addDynamicallyLegalOp<func::CallOp, func::ReturnOp>(
         [&](Operation* op) { return typeConverter.isLegal(op); });
 
+    // Only the loop pattern requests an i32 view of a new SCF index.
+    // MLIR materializes it only if integer uses remain after conversion.
+    TypeConverter loopConverter = typeConverter;
+    loopConverter.addConversion(
+        [context](IndexType) { return IntegerType::get(context, 32); });
+    loopConverter.addTargetMaterialization(
+        [](OpBuilder& builder, IntegerType type, ValueRange inputs,
+           Location loc) -> Value {
+          if (inputs.size() != 1 || !inputs.front().getType().isIndex()) {
+            return {};
+          }
+          return arith::IndexCastOp::create(builder, loc, type, inputs.front());
+        });
+    patterns.add<ConvertJeffForOpToQCO>(loopConverter, context);
     jeff::populateJeffToNativeConversionPatterns(patterns);
     populateFunctionOpInterfaceTypeConversionPattern<func::FuncOp>(
         patterns, typeConverter);
@@ -1713,9 +1737,8 @@ protected:
         ConvertRegisterOp<jeff::QuregJoinOp, qtensor::JoinOp>,
         ConvertRegisterOp<jeff::QuregFreeZeroOp, qtensor::DeallocOp>,
         ConvertRegisterOp<jeff::QuregFreeOp, qtensor::DeallocOp>,
-        ConvertJeffSwitchOpToQCO, ConvertJeffForOpToQCO,
-        ConvertJeffWhileOpToQCO, ConvertJeffYieldOpToQCO>(typeConverter,
-                                                          context);
+        ConvertJeffSwitchOpToQCO, ConvertJeffWhileOpToQCO>(typeConverter,
+                                                           context);
 
     if (applyPartialConversion(moduleOp, target, std::move(patterns))
             .failed()) {

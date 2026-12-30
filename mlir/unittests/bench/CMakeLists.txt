@@ -36,6 +36,7 @@ add_executable(
   test_benchmark_generate_syndrome_measurement_and_correction.cpp
   test_benchmark_generate_teleportation.cpp
   test_benchmark_generate_toffoli_heavy.cpp
+  test_benchmark_generate_vqe.cpp
   test_benchmark_generate_vqe_ansatz.cpp
   test_benchmark_generate_w_state.cpp
   test_benchmark_generate_xas.cpp)
