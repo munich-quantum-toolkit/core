@@ -36,6 +36,10 @@ def test_block_encoding() -> None:
     program = block_encoding.BlockEncoding(block_encoding.Options(data_qubits=3)).generate().to_qco()
     program.run_pass_pipeline("func.func(quantum-loop-unroll)")
     circuit = program.to_qiskit()
+    # SELECT needs at most three CX gates. Parity readout adds two CX gates and one Hadamard.
+    counts = circuit.count_ops()
+    assert counts.get("cx", 0) <= 5
+    assert counts.get("h", 0) <= 1
     first = next(i for i, op in enumerate(circuit.data) if op.name == "measure")
     assert circuit.data[first].qubits == (circuit.qubits[0],)
     del circuit.data[first:]
