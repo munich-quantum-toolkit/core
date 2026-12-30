@@ -14,6 +14,7 @@
 
 namespace mlir {
 class Value;
+class ValueRange;
 
 namespace qc {
 class QCProgramBuilder;
@@ -30,8 +31,12 @@ void applyFanOut(mlir::qc::QCProgramBuilder& builder, mlir::Value control,
 void measureXParity(mlir::qc::QCProgramBuilder& builder, mlir::Value data,
                     int64_t size, mlir::Value result);
 
-/// Prepare a W state on size consecutive qubits starting at offset.
-void prepareWState(mlir::qc::QCProgramBuilder& builder, mlir::Value qubits,
-                   mlir::Value offset, int64_t size);
+/// Convert a loop index to a double for gate angle calculations.
+mlir::Value indexToDouble(mlir::qc::QCProgramBuilder& builder,
+                          mlir::Value index);
+
+/// Prepare independent W states with shared rotation angles.
+void prepareWStates(mlir::qc::QCProgramBuilder& builder,
+                    mlir::ValueRange registers, int64_t size);
 
 } // namespace mqt::bench::detail

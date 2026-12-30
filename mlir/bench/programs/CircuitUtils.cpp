@@ -15,6 +15,7 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/IR/Value.h"
+#include "mlir/IR/ValueRange.h"
 
 #include <cstdint>
 
@@ -37,30 +38,35 @@ void measureXParity(qc::QCProgramBuilder& builder, Value data, int64_t size,
   builder.h(last).measure(last, result, 0);
 }
 
-void prepareWState(qc::QCProgramBuilder& builder, Value qubits, Value offset,
-                   int64_t size) {
-  auto count = builder.indexConstant(size);
-  auto step = builder.indexConstant(1);
-  auto one = builder.floatConstant(1.);
-  auto two = builder.floatConstant(2.);
+Value indexToDouble(qc::QCProgramBuilder& builder, Value index) {
+  auto integer =
+      arith::IndexCastOp::create(builder, builder.getI64Type(), index);
+  return arith::SIToFPOp::create(builder, builder.getF64Type(), integer);
+}
 
-  builder.x(builder.loadQubit(qubits, offset));
-  builder.scfFor(0, size - 1, 1, [&](Value index) {
-    auto remaining = arith::SubIOp::create(builder, count, index);
-    auto integer =
-        arith::IndexCastOp::create(builder, builder.getI64Type(), remaining);
-    auto floating =
-        arith::SIToFPOp::create(builder, builder.getF64Type(), integer);
-    auto root = math::SqrtOp::create(builder, floating);
-    auto cosine = arith::DivFOp::create(builder, one, root);
+void prepareWStates(qc::QCProgramBuilder& builder, ValueRange registers,
+                    int64_t size) {
+  auto zero = builder.indexConstant(0);
+  auto step = builder.indexConstant(1);
+  auto last = builder.indexConstant(size - 1);
+  auto two = builder.floatConstant(2.);
+  for (auto q : registers) {
+    builder.x(builder.loadQubit(q, zero));
+  }
+  builder.scfFor(zero, last, step, [&](Value index) {
+    // Split the excitation between this site and the remaining sites in a
+    // 1 : remaining probability ratio.
+    auto remaining = arith::SubIOp::create(builder, last, index);
+    auto root =
+        math::SqrtOp::create(builder, indexToDouble(builder, remaining));
     auto angle = arith::MulFOp::create(builder, two,
-                                       math::AcosOp::create(builder, cosine));
-    auto current = arith::AddIOp::create(builder, offset, index);
-    auto next = arith::AddIOp::create(builder, current, step);
-    auto left = builder.loadQubit(qubits, current);
-    auto right = builder.loadQubit(qubits, next);
-    builder.cry(angle, left, right);
-    builder.cx(right, left);
+                                       math::AtanOp::create(builder, root));
+    auto next = arith::AddIOp::create(builder, index, step);
+    for (auto q : registers) {
+      auto left = builder.loadQubit(q, index);
+      auto right = builder.loadQubit(q, next);
+      builder.cry(angle, left, right).cx(right, left);
+    }
   });
 }
 

@@ -1238,10 +1238,13 @@ Set `time_index` to an unsigned 32-bit integer $j$ (default 1) for $t=j\pi/6$.
 Each phase step is at most $5\pi/6$. Large indices amplify rounding errors in
 the phase angles. For negative times, use $C(-t)=C(t)^*$.
 
-The two independent tests use $2(n+1)$ program qubits. This width must fit a
-signed 64-bit integer and, for `jeff` export, a signed 32-bit integer. The left
-bit of `result` samples the real part after a Hadamard gate. The right bit
-samples the imaginary part after $S^\dagger$ followed by a Hadamard gate. To
+The two independent tests share the angle calculations and use separate
+registers. At time zero, both skip the controlled phases. The total width
+$2(n+1)$ must fit a signed 64-bit integer. For `jeff` export, $n$ must fit a
+signed 32-bit integer.
+
+The left bit of `result` samples the real part after a Hadamard gate. The right
+bit samples the imaginary part after $S^\dagger$ followed by a Hadamard gate. To
 estimate each part, average the outcomes with zero worth $+1$ and one worth
 $-1$. For the defaults, $C(\pi/6)=-3i/4$.
 

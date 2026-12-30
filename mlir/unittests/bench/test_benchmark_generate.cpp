@@ -15,27 +15,36 @@
 #include "bench/QFTAdder.hpp"
 #include "bench/QPE.hpp"
 #include "bench/Shor.hpp"
+#include "bench/ToffoliHeavy.hpp"
 #include "bench/WState.hpp"
+#include "bench/XAS.hpp"
 #include "mqt/Compiler/Programs.h"
+#include "mqt/Compiler/Target.h"
+#include "mqt/Compiler/TargetEnvironment.h"
 #include "mqt/bench/Generate.h"
 
 #include "PortableExecution.h"
+#include "TestUtils.h"
+#include "support/TestSupport.hpp"
 
 #include "gtest/gtest.h"
 
 #include "llvm/Support/Error.h"
 #include "llvm/Support/LogicalResult.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <utility>
+#include <variant>
 
 namespace mqt::bench {
 
+using namespace mlir;
 using test::expectOpenQASMRoundTrip;
 using test::expectOpenQASMSampling;
 using test::expectPortableExecution;
-using test::expectStaticTargetExecution;
+using test::expectQIRSampling;
 
 TEST(GenerateProgramTest, ResolvesInstanceMetadata) {
   const auto benchmark = llvm::cantFail(GHZ::create({.qubits = 3}));
@@ -134,6 +143,75 @@ TEST(GenerateProgramTest,
                           })),
                           2048);
   expectOpenQASMRoundTrip(llvm::cantFail(Shor::create({.number = 15})), 64);
+}
+
+template <class Benchmark>
+static void expectStaticTargetExecution(const Benchmark& benchmark) {
+  auto qc = generate(benchmark);
+  ASSERT_TRUE(mlir::succeeded(qc));
+  auto target =
+      CompilerTarget::create(16, CompilerTarget::Connectivity::allToAll(),
+                             CompilerTarget::NativeOperations::unrestricted());
+  MQT_ASSERT_SUCCESS(target);
+  auto basePayload = PayloadSpecification::create(
+      {.id = "qir", .version = "2.1", .profile = "base"});
+  MQT_ASSERT_SUCCESS(basePayload);
+  const TargetEnvironment baseTarget(*target, std::move(*basePayload));
+  auto compiled = runDefaultPipeline(CompilerInput{qc->copy()}, baseTarget);
+  MQT_ASSERT_SUCCESS(compiled);
+  auto& qirProgram = std::get<QIRProgram>(*compiled);
+  EXPECT_EQ(qirProgram.profile(), QIRProfile::Base);
+  expectQIRSampling(benchmark, std::move(qirProgram), 2048);
+
+  auto qasmPayload =
+      PayloadSpecification::create({.id = "openqasm", .version = "3.1"});
+  MQT_ASSERT_SUCCESS(qasmPayload);
+  const TargetEnvironment qasmTarget(*target, std::move(*qasmPayload));
+  compiled = runDefaultPipeline(CompilerInput{std::move(*qc)}, qasmTarget);
+  MQT_ASSERT_SUCCESS(compiled);
+  expectOpenQASMSampling(benchmark, std::get<OpenQASMProgram>(*compiled).source,
+                         2048);
+}
+
+TEST(GenerateProgramTest, ExecutesToffoliHeavyWithCleanScratch) {
+  test::expectSamplingMatchesReference(
+      llvm::cantFail(ToffoliHeavy::create({.triples = 1})));
+  const auto benchmark = llvm::cantFail(ToffoliHeavy::create());
+  expectPortableExecution(benchmark, 2048);
+  expectStaticTargetExecution(benchmark);
+}
+
+TEST(GenerateProgramTest, SerializesWideToffoliHeavyWithCompactLoops) {
+  constexpr size_t maxTriples = std::numeric_limits<int32_t>::max() / 3;
+  const auto wide =
+      llvm::cantFail(ToffoliHeavy::create({.triples = maxTriples}));
+  test::expectJeffRoundTrip(test::expectStructuredCircuit(wide));
+  auto oversized = ::mqt::test::value(test::generateQCO(
+      llvm::cantFail(ToffoliHeavy::create({.triples = maxTriples + 1}))));
+  const auto info = oversized.inspect();
+  EXPECT_EQ(info.numQubits, 3 * (maxTriples + 1) + 2);
+  EXPECT_EQ(info.gateCounts.at("ccx"), 3U);
+  EXPECT_TRUE(mlir::failed(std::move(oversized).intoJeff()));
+}
+
+TEST(GenerateProgramTest, SamplesXASAgainstReference) {
+  test::expectSamplingMatchesReference(llvm::cantFail(XAS::create()));
+  const auto benchmark =
+      llvm::cantFail(XAS::create({.sites = 3, .timeIndex = 2}));
+  expectPortableExecution(benchmark, 2048);
+  expectOpenQASMRoundTrip(benchmark, 2048);
+  expectStaticTargetExecution(benchmark);
+}
+
+TEST(GenerateProgramTest, SerializesWideXASWithCompactLoops) {
+  constexpr size_t sites = std::numeric_limits<int32_t>::max();
+  auto program = test::expectStructuredCircuit(
+      llvm::cantFail(XAS::create({.sites = sites})));
+  EXPECT_EQ(program.inspect().numQubits, 2 * (sites + 1));
+  test::expectJeffRoundTrip(std::move(program));
+  auto oversized = ::mqt::test::value(
+      test::generateQCO(llvm::cantFail(XAS::create({.sites = sites + 1}))));
+  EXPECT_TRUE(mlir::failed(std::move(oversized).intoJeff()));
 }
 
 TEST(GenerateProgramTest, CompilesRuntimePhasesForStaticTargets) {
