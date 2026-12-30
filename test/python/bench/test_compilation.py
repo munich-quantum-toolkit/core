@@ -35,11 +35,11 @@ def test_block_encoding() -> None:
     """Check the LCU block since swapping its weights preserves the output probabilities."""
     program = block_encoding.BlockEncoding(block_encoding.Options(data_qubits=3)).generate().to_qco()
     program.run_pass_pipeline("func.func(quantum-loop-unroll)")
-    circuit = program.to_qiskit()
     # SELECT needs at most three CX gates. Parity readout adds two CX gates and one Hadamard.
-    counts = circuit.count_ops()
+    counts = program.inspect().gate_counts
     assert counts.get("cx", 0) <= 5
     assert counts.get("h", 0) <= 1
+    circuit = program.to_qiskit()
     first = next(i for i, op in enumerate(circuit.data) if op.name == "measure")
     assert circuit.data[first].qubits == (circuit.qubits[0],)
     del circuit.data[first:]
@@ -58,6 +58,8 @@ def test_toffoli_heavy(triples: int) -> None:
     program = JeffProgram.from_bytes(payload).to_qco()
     # Expose each scratch lifetime on a separate wire so a dirty release remains observable.
     program.run_pass_pipeline("func.func(quantum-loop-unroll)")
+    # Compute the AND, flip the target and uncompute once per triple.
+    assert program.inspect().gate_counts.get("ccx", 0) <= 3 * triples
     circuit = program.to_qiskit()
     target = 3 * triples
     assert circuit.num_qubits == target + 1 + triples
