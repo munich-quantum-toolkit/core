@@ -688,11 +688,21 @@ runNativePipeline(CompilerInput program, ProgramFormat output,
                              "IQM JSON requires a physical target with "
                              "explicit native IQM operations");
   }
+  // Normalize typed QIR before selecting the import pipeline.
+  if (auto* qir = std::get_if<QIRProgram>(&program)) {
+    const auto context = qir->context();
+    CompilerDiagnostics diagnostics(context.get());
+    auto qc = std::move(*qir).intoQC();
+    if (failed(qc)) {
+      return diagnostics.takeError();
+    }
+    program = std::move(*qc);
+  }
   if (output == ProgramFormat::QCImport &&
       !std::holds_alternative<QCProgram>(program)) {
     return createStringError(
         std::errc::invalid_argument,
-        "QCImport output is only available for QC or OpenQASM input");
+        "QCImport output is unavailable for QCO or Jeff input");
   }
   const bool optimize =
       output != ProgramFormat::QCImport && output != ProgramFormat::QCO;
