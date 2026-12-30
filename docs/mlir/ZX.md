@@ -310,13 +310,20 @@ adding parity equations modulo two. For example, $x \oplus y \oplus a = 0$ and
 $x \oplus y \oplus b = 1$ imply $a \oplus b = 1$. Two rotations by $\theta$ on
 $a$ and $b$ then contribute one global phase $e^{i\theta}$.
 
-The checker adds one equation to another of equal or greater size if the first
-contains at least three bits and at most one is absent from the second. This
-removes more edges than it adds. It starts with even parities and includes odd
-parities when it raises the degree limit from 8 to 16 and then 32. Substituting
-a complemented bit adds no edges, so the checker allows up to 32 neighbors for
-this rule from the start of the parity reductions. All reductions share the
-original rewrite budget.
+The checker adds a row of at least three bits to a row of equal or greater size.
+At degree limits 8, 16 and 32, at most one bit of the source may be missing from
+the target. Each addition then removes more edges than it adds. The first round
+uses even parities. Later rounds also use odd parities.
+
+At degree limit 64, the checker instead requires the target to contain the last
+bit of the source in diagram order. Adding the rows removes that bit and
+introduces only earlier bits. The edge set therefore decreases lexicographically
+even when the target grows. The degree limit applies to the input rows.
+Substituting a complemented bit adds no edges, so this rule can use up to 64
+neighbors from the start. All reductions share the original rewrite budget.
+
+An isolated spider with constant phase $\pi$ contributes $1+e^{i\pi}=0$. This
+proves zero overlap regardless of the size of the remaining graph.
 
 The checker uses a set of mutually nonadjacent spiders to constrain the
 remaining bits. It enumerates only the independent choices. For example,

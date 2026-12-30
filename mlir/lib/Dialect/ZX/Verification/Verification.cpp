@@ -318,6 +318,14 @@ static VerificationVerdict parityTrace(DiagramOp trace, int64_t target,
     uint64_t neighbors = 0;
   };
   auto& body = trace.getBody();
+  // An isolated pi spider makes the whole trace zero, regardless of width.
+  if (llvm::any_of(body.getOps<ZSpiderOp>(), [](ZSpiderOp z) {
+        return z.getNode().use_empty() && !z.getRadianOffsetAttr() &&
+               z.getCoefficients().empty() &&
+               llvm::mod(z.getPiEighths(), PHASE_PERIOD) == PI_PHASE;
+      })) {
+    return NotEquivalent;
+  }
   SmallVector<Label, 32> labels;
   llvm::SmallDenseMap<Value, unsigned, 32> index;
   for (auto z : body.getOps<ZSpiderOp>()) {

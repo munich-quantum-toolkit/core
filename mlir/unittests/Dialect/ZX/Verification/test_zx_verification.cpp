@@ -487,6 +487,10 @@ TEST(ZXVerification, BoundsTheTraceOfNonCliffordCycles) {
   auto triangle = cycles("triangle", 3, 0);
   auto squares = cycles("squares", 4, 4);
   auto mixed = cycles("mixed", 3, 5);
+  // Z has zero trace even when the other cycle exceeds the bit mask.
+  auto wide = b.createFunction("wide", TypeRange{q, q}, [&](ValueRange v) {
+    return SmallVector<Value>{chain(v[0], 65), b.z(v[1])};
+  });
   auto moduleOp = b.finalize();
   // Closing (HT)^n gives a cycle. A triangle supplies one independent
   // parity, a square two. A pentagon would need three, but supplies two.
@@ -494,5 +498,6 @@ TEST(ZXVerification, BoundsTheTraceOfNonCliffordCycles) {
   expectZX(id, triangle, NotEquivalent);
   expectZX(id, squares, NotEquivalent);
   expectZX(id, mixed, Inconclusive);
+  expectZX(id, wide, NotEquivalent);
 }
 } // namespace
