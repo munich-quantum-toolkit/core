@@ -44,6 +44,7 @@
 #include "mlir/IR/Block.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/Dominance.h"
 #include "mlir/IR/Iterators.h"
@@ -1502,9 +1503,13 @@ lowerNative(UnitaryOpInterface op, const CompilerTarget& target,
   }
   const auto unsupported = [&](StringRef reason) -> std::optional<size_t> {
     if (emit != nullptr) {
-      operation->emitError()
-          << "target-native synthesis cannot lower operation '"
-          << operation->getName() << "': " << reason;
+      auto error = operation->emitError();
+      error << "target-native synthesis cannot lower operation '"
+            << operation->getName() << "'";
+      if (sites) {
+        error << " on sites [" << *sites << "]";
+      }
+      error << ": " << reason;
     }
     return std::nullopt;
   };
@@ -1552,7 +1557,7 @@ lowerNative(UnitaryOpInterface op, const CompilerTarget& target,
   if (const auto fixed = getWeylVertex(operation, inner)) {
     const auto choice = selectWeyl(target, sites, WEYL_VERTICES[*fixed]);
     if (!choice) {
-      return unsupported("no entangler is available in this placement");
+      return unsupported("no entangler is available");
     }
     if (emit == nullptr) {
       return choice->count;
