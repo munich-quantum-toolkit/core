@@ -41,12 +41,14 @@ namespace mlir::zx {
 constexpr size_t MAX_ELIMINATION_DEGREE = 8;
 constexpr size_t MAX_TRACE_DEGREE = 32;
 
-static Value otherEnd(EdgeOp edge, Value node) {
-  return edge.getLhs() == node ? edge.getRhs() : edge.getLhs();
+static Value otherEnd(Operation* edge, Value node) {
+  auto lhs = edge->getOperand(0);
+  return lhs == node ? edge->getOperand(1) : lhs;
 }
 
-static Value otherEnd(OpOperand& use) {
-  return otherEnd(cast<EdgeOp>(use.getOwner()), use.get());
+// A diagram has no block arguments. Each node is a spider or port result.
+static ZSpiderOp asSpider(Value node) {
+  return dyn_cast<ZSpiderOp>(cast<OpResult>(node).getOwner());
 }
 
 static int64_t constantPhase(ZSpiderOp spider) {
@@ -96,18 +98,22 @@ using Neighbors = SmallVector<Value, MAX_ELIMINATION_DEGREE>;
 static FailureOr<Neighbors> hadamardNeighbors(ZSpiderOp spider, size_t limit,
                                               EdgeOp excluded = {},
                                               bool allowPorts = false) {
-  Neighbors neighbors;
   auto node = spider.getNode();
-  for (auto& use : node.getUses()) {
-    auto edge = cast<EdgeOp>(use.getOwner());
+  // Reject high degrees before checking each neighbor for duplicates.
+  if (node.hasNUsesOrMore(limit + (excluded ? 2 : 1))) {
+    return failure();
+  }
+  Neighbors neighbors;
+  for (auto* user : node.getUsers()) {
+    auto edge = cast<EdgeOp>(user);
     if (edge == excluded) {
       continue;
     }
-    auto neighbor = otherEnd(use);
+    auto neighbor = otherEnd(edge, node);
     if (!edge.getHadamard() || neighbor == node ||
-        (!allowPorts && !neighbor.getDefiningOp<ZSpiderOp>()) ||
+        (!allowPorts && !asSpider(neighbor)) ||
         (excluded && neighbor == otherEnd(excluded, node)) ||
-        neighbors.size() == limit || llvm::is_contained(neighbors, neighbor)) {
+        llvm::is_contained(neighbors, neighbor)) {
       return failure();
     }
     neighbors.push_back(neighbor);
@@ -169,7 +175,7 @@ static LogicalResult simplifyEdge(EdgeOp edge, Rewriter& rewriter) {
       if (failed(rewriter.adjustScalar(-1))) {
         return failure();
       }
-      shiftPhase(x.getDefiningOp<ZSpiderOp>(), PI_PHASE);
+      shiftPhase(asSpider(x), PI_PHASE);
     }
     rewriter.eraseOp(edge);
     return success();
@@ -187,8 +193,8 @@ static LogicalResult simplifyEdge(EdgeOp edge, Rewriter& rewriter) {
   }
 
   shorterFirst(x, y);
-  auto lhs = x.getDefiningOp<ZSpiderOp>();
-  auto rhs = y.getDefiningOp<ZSpiderOp>();
+  auto lhs = asSpider(x);
+  auto rhs = asSpider(y);
   if (!lhs || !rhs) {
     return failure();
   }
@@ -249,7 +255,7 @@ static LogicalResult substitute(ZSpiderOp center, EdgeOp join,
   // An edge to the survivor becomes an H loop. Its sign cancels the
   // shift below, leaving the normalization to the loop rule.
   for (auto target : *targets) {
-    shiftPhase(target.getDefiningOp<ZSpiderOp>(), PI_PHASE);
+    shiftPhase(asSpider(target), PI_PHASE);
   }
   return success();
 }
@@ -269,7 +275,7 @@ static LogicalResult complement(ZSpiderOp spider, int64_t phase,
     return failure();
   }
   for (auto [index, lhs] : llvm::enumerate(*neighbors)) {
-    shiftPhase(lhs.getDefiningOp<ZSpiderOp>(), -4 * sign);
+    shiftPhase(asSpider(lhs), -4 * sign);
     for (auto rhs : ArrayRef(*neighbors).drop_front(index + 1)) {
       EdgeOp::create(rewriter, spider.getLoc(), lhs, rhs, true);
     }
@@ -284,9 +290,9 @@ static LogicalResult pivot(ZSpiderOp lhs, int64_t lhsPhase, Rewriter& rewriter,
   if (node.hasNUsesOrMore(limit + 2)) {
     return failure();
   }
-  for (auto& use : node.getUses()) {
-    auto edge = cast<EdgeOp>(use.getOwner());
-    auto rhs = otherEnd(use).getDefiningOp<ZSpiderOp>();
+  for (auto* user : node.getUsers()) {
+    auto edge = cast<EdgeOp>(user);
+    auto rhs = asSpider(otherEnd(edge, node));
     if (!edge.getHadamard() || !rhs || lhs == rhs) {
       continue;
     }
@@ -316,13 +322,13 @@ static LogicalResult pivot(ZSpiderOp lhs, int64_t lhsPhase, Rewriter& rewriter,
       continue;
     }
     for (auto neighbor : *left) {
-      shiftPhase(neighbor.getDefiningOp<ZSpiderOp>(), rhsPhase);
+      shiftPhase(asSpider(neighbor), rhsPhase);
       for (auto target : *right) {
         EdgeOp::create(rewriter, edge.getLoc(), neighbor, target, true);
       }
     }
     for (auto neighbor : *right) {
-      shiftPhase(neighbor.getDefiningOp<ZSpiderOp>(), lhsPhase);
+      shiftPhase(asSpider(neighbor), lhsPhase);
     }
     eraseSpider(rewriter, lhs);
     eraseSpider(rewriter, rhs);
@@ -354,15 +360,15 @@ static LogicalResult reduceParity(ZSpiderOp center, int64_t phase,
     return !bit.hasNUsesOrMore(MAX_ELIMINATION_DEGREE + 1);
   });
   for (auto anchor : ArrayRef(bits).take_front(2)) {
-    for (auto& use : anchor.getUses()) {
-      auto peer = otherEnd(use).getDefiningOp<ZSpiderOp>();
+    for (auto* op : anchor.getUsers()) {
+      auto peer = asSpider(otherEnd(op, anchor));
       if (!peer || peer == center || !isConstraint(constantPhase(peer)) ||
           llvm::is_contained(bits, peer.getNode())) {
         continue;
       }
-      auto other = hadamardNeighbors(peer, limit, {}, !retry);
-      if (failed(other) || other->size() < bits.size() ||
-          (!retry && other->size() > bits.size())) {
+      auto other =
+          hadamardNeighbors(peer, retry ? limit : bits.size(), {}, !retry);
+      if (failed(other) || other->size() < bits.size()) {
         continue;
       }
       auto missing = llvm::make_filter_range(
@@ -380,7 +386,7 @@ static LogicalResult reduceParity(ZSpiderOp center, int64_t phase,
         shiftPhase(peer, phase);
         auto node = peer.getNode();
         for (auto* edge : llvm::make_early_inc_range(node.getUsers())) {
-          if (llvm::is_contained(bits, otherEnd(cast<EdgeOp>(edge), node))) {
+          if (llvm::is_contained(bits, otherEnd(edge, node))) {
             rewriter.eraseOp(edge);
           }
         }
@@ -396,7 +402,7 @@ static LogicalResult reduceParity(ZSpiderOp center, int64_t phase,
       if (lhs) {
         auto rhs = *llvm::find_if(
             *other, [&](Value v) { return !llvm::is_contained(bits, v); });
-        if (!lhs.getDefiningOp<ZSpiderOp>()) {
+        if (!asSpider(lhs)) {
           // A boundary cannot take a second edge. Split it with a zero spider.
           auto junction = rewriter.clone(*center)->getResult(0);
           rewriter.replaceAllUsesWith(lhs, junction);
@@ -439,8 +445,8 @@ static LogicalResult simplifySpider(ZSpiderOp spider, Rewriter& rewriter,
       eraseSpider(rewriter, spider);
       return success();
     }
-    auto left = lhs.getDefiningOp<ZSpiderOp>();
-    auto right = rhs.getDefiningOp<ZSpiderOp>();
+    auto left = asSpider(lhs);
+    auto right = asSpider(rhs);
     if (phase == PI_PHASE && a.getHadamard() && b.getHadamard() && left &&
         right && left != right) {
       if (succeeded(substitute(spider, a, left, right, retry, rewriter)) ||
@@ -463,26 +469,17 @@ struct Candidates final : RewriterBase::Listener {
   SmallVector<Operation*> ops;
   llvm::BitVector active;
 
-  explicit Candidates(Block& block) {
-    const auto size = static_cast<unsigned>(block.getOperations().size());
-    index.reserve(size);
-    ops.reserve(size);
-    active.reserve(size);
-    for (auto& op : block) {
-      append(&op);
+  explicit Candidates(Block& block)
+      : ops(llvm::make_pointer_range(block)),
+        active(static_cast<unsigned>(ops.size()), true) {
+    index.reserve(active.size());
+    for (auto [i, op] : llvm::enumerate(ops)) {
+      index.try_emplace(op, static_cast<unsigned>(i));
     }
   }
 
-  void append(Operation* op) {
-    index.try_emplace(op, static_cast<unsigned>(ops.size()));
-    ops.push_back(op);
-    active.push_back(true);
-  }
-
   void notifyOperationErased(Operation* op) override {
-    const auto i = index.at(op);
-    active.reset(i);
-    ops[i] = nullptr;
+    active.reset(index.at(op));
     index.erase(op);
   }
 
@@ -506,7 +503,9 @@ struct Candidates final : RewriterBase::Listener {
   }
 
   void notifyOperationInserted(Operation* op, OpBuilder::InsertPoint) override {
-    append(op);
+    index.try_emplace(op, active.size());
+    ops.push_back(op);
+    active.push_back(true);
     notifyOperationModified(op);
   }
 };
