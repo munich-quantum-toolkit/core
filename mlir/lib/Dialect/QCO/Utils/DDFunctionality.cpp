@@ -992,7 +992,7 @@ static LogicalResult snapshotArray(bufferization::ToTensorOp op,
   return success();
 }
 
-/// jeff imports a returned array as a rank-one tensor updated by value.
+/// `jeff` imports a returned array as a rank-one tensor updated by value.
 static LogicalResult applyTensorInsert(tensor::InsertOp insert,
                                        ClassicalEnv& classical) {
   auto type = insert.getResult().getType();

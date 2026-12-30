@@ -924,7 +924,7 @@ class QuantumProgramInfo:
 
     @property
     def depth(self) -> int | None:
-        """Depth of the straight-line entry-point circuit in layers.
+        """Depth of the entry-point circuit in layers.
 
         Independent operations can share a layer. Gates, measurements, resets, and
         delays each take one layer. A modifier counts once across all its qubits.
@@ -932,8 +932,12 @@ class QuantumProgramInfo:
         classical computations add no layers. Operations wait for their classical
         inputs and measurements wait for their target bits.
 
-        Returns ``None`` for control flow, calls, unresolved qubits or classical bits,
-        and accesses to classical arrays in memory.
+        An ``if`` or ``if/else`` with a gate, reset, measurement, delay or bit write
+        takes one layer across the condition and both branches, including nested
+        conditionals. Computing a condition adds no layers.
+
+        Returns ``None`` for other control flow, calls, unresolved qubits or classical
+        bits, and accesses to classical arrays in memory.
         """
 
     @property
@@ -2114,7 +2118,7 @@ def compile_program(
     backend, device or other device target environment selects :class:`CompiledProgram`
     for :func:`submit_program`. Otherwise, each input retains its format family:
     OpenQASM source returns :class:`OpenQASMProgram`,
-    QC MLIR returns :class:`QCProgram`, jeff files return :class:`JeffProgram`, and
+    QC MLIR returns :class:`QCProgram`, ``jeff`` files return :class:`JeffProgram`, and
     QCO inputs return optimized QCO. QIR text, bitcode and :class:`QIRProgram`
     inputs follow the import rules of :meth:`QCProgram.from_qir` and return QIR.
 
@@ -2159,7 +2163,7 @@ def compile_program(
     then OpenQASM 3, Adaptive QIR (binary, then text), IQM JSON, Base QIR (binary,
     then text), and OpenQASM 2. Use a :class:`TargetEnvironment` to select an exact
     execution format. An explicit ``output`` can instead request a representation
-    for inspection or exchange; it need not be executable on the device. Jeff output
+    for inspection or exchange; it need not be executable on the device. ``jeff`` output
     does not retain hardware placement.
     """
 

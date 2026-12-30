@@ -359,8 +359,8 @@ just `i32` arithmetic. If there are no integer computations, MQT Core declares
 `i64` for the recorder.
 
 Explicit QC and QCO returns are program data. Programs without results use a
-void QC or QCO entry function. Use OpenQASM or jeff interchange for other scalar
-output types.
+void QC or QCO entry function. Use OpenQASM or `jeff` interchange for other
+scalar output types.
 
 Adaptive Profile can record constant arrays, arrays built from individual
 values, splats, and owned array snapshots. The shape must be known at compile

@@ -97,14 +97,15 @@ bundles. They also provide the `mqt-core` command with `compile`, `bench`,
 from a CMake application without installing an LLVM SDK; see {doc}`cpp_api`. C++
 development libraries and headers require a source installation.
 
-The wheels use portable CPU settings and the pinned LLVM/MLIR SDK with
-assertions and ABI-breaking checks disabled. Linux builds target manylinux_2_28
-using Clang 23.1.8, mold from the SDK, and ThinLTO. macOS builds use Apple Clang
-and ThinLTO with a macOS 13.3 deployment target. Windows wheels use Visual
-Studio’s clang-cl and lld-link with ThinLTO. Select the same tools with
-`cmake --preset windows-clang` in an x64 or ARM64 Visual Studio 2026 developer
-shell with Clang and the MSVC 14.52 or newer C++ libraries installed. Python
-package builds in such a shell select this preset automatically.
+Release wheels use portable CPU settings, Clang 23, LLD and link-time
+optimization. Linux wheels target manylinux_2_28 and macOS wheels target macOS
+13.3 or later. LLVM and MLIR run without assertions or ABI-breaking checks.
+
+The wheels use profile-guided optimization (PGO) for MQT Core and its static
+LLVM and MLIR libraries. The profile covers compilation for different devices,
+simulation with decision diagrams and equivalence checking with both decision
+diagrams and the ZX calculus. Installation requires no training or additional
+downloads for LLVM.
 
 ### Command-line tools
 
@@ -200,7 +201,7 @@ Provider discovery also works with regular Python installations. A standalone
 native executable uses the configured [QDMI registry](qdmi/driver.md); Python
 package discovery belongs to the Python launcher.
 
-### Export jeff and QPY
+### Export `jeff` and QPY
 
 The native compiler can export `jeff`. The Python command can additionally
 export Qiskit's QPY format when Qiskit is installed:
@@ -211,9 +212,9 @@ uvx --with=qiskit mqt-core compile circuit.qasm -o circuit.qpy
 ```
 
 When `--emit` is omitted, `.jeff`, `.qasm`, `.ll`, `.bc`, and `.qpy` select
-jeff, OpenQASM 3, textual QIR, QIR bitcode, and QPY respectively. Untargeted QIR
-defaults to the Adaptive profile; use `--emit=qir-base` to select Base. For a
-QDMI device, QIR uses Adaptive when supported and Base otherwise, with the
+`jeff`, OpenQASM 3, textual QIR, QIR bitcode, and QPY respectively. Untargeted
+QIR defaults to the Adaptive profile; use `--emit=qir-base` to select Base. For
+a QDMI device, QIR uses Adaptive when supported and Base otherwise, with the
 encoding selected by the extension. `.json` selects IQM JSON and requires a
 suitable target. Explicit `--emit` or `--payload-spec` settings take precedence.
 Without a recognized extension, untargeted compilation defaults to QC MLIR and
@@ -262,8 +263,8 @@ downloads a compatible LLVM/MLIR SDK when none is available. See
 {ref}`setting-up-mlir` for supported platforms and offline builds.
 
 Local Release source builds default to `DEPLOY=OFF`, which enables native CPU
-tuning and LTO when the compiler supports them. To use mold from the SDK with
-matching Clang 23.1.8 on Linux, pass the same setting as the release wheels.
+tuning and LTO when the compiler supports them. On Linux, you can use the SDK’s
+mold linker with a matching Clang 23.1.8 installation.
 
 ```console
 CC=clang-23 CXX=clang++-23 uv pip install mqt.core --no-binary mqt.core \
@@ -272,10 +273,23 @@ CC=clang-23 CXX=clang++-23 uv pip install mqt.core --no-binary mqt.core \
 
 Keep native builds on compatible CPUs. For redistribution, set
 `-Ccmake.define.DEPLOY=ON` and choose the target platform's compiler and system
-baseline. Cibuildwheel sets deployment mode explicitly for release wheels. The
-`DEPLOY` environment variable overrides the CMake setting. Deployment builds use
-the pinned LLVM/MLIR SDK unless `MLIR_DIR` or `LLVM_DIR` selects one, and
-require it without assertions or ABI-breaking checks.
+baseline. The `DEPLOY` environment variable overrides the CMake setting.
+Deployment builds from source use the pinned LLVM/MLIR SDK unless `MLIR_DIR` or
+`LLVM_DIR` selects one. They require a build without assertions or ABI-breaking
+checks.
+
+Ordinary source builds use the prebuilt SDK and skip PGO. When you run
+cibuildwheel, it downloads the pinned LLVM sources and host tools. For each
+Python ABI it builds an instrumented wheel, runs the training programs in
+`scripts/pgo/train.py` and rebuilds the wheel with the resulting profile. Only
+the optimized wheel enters repair and testing. On macOS and Windows, install
+`zstd` to unpack the compiler. On Windows, use sccache 0.20 or newer so clang-cl
+recompiles when the profile changes.
+
+For Windows development, run `cmake --preset windows-clang` in an x64 or ARM64
+Visual Studio 2026 developer shell with Clang and the MSVC 14.52 or newer C++
+libraries installed. Python package builds in such a shell select this preset
+automatically.
 
 Clang and Apple Clang use ThinLTO through CMake's `ENABLE_IPO` option. For a
 local C++ build, `cmake --preset release` selects the same release defaults;
@@ -578,8 +592,9 @@ version manifest. The wheel's
 ### Automatic installation
 
 The first configure downloads the SDK into `_deps/llvm-<version>-<assertions>`
-inside the build directory. Subsequent configures reuse that installation. These
-CMake settings control the fallback:
+inside the build directory. CMake reuses it while the LLVM version, assertion
+mode and pinned `setup-mlir` revision match. A new installer revision can select
+a rebuilt SDK for the same LLVM version.
 
 | Setting                      | Default         | Effect                                               |
 | ---------------------------- | --------------- | ---------------------------------------------------- |
@@ -611,11 +626,11 @@ a compatible SDK supplied by the user with automatic installation disabled. A
 compiler compatible with the SDK is still required.
 
 To disable LLVM/MLIR downloads, including for offline builds, set
-`-DMQT_CORE_AUTO_INSTALL_MLIR=OFF`. A completed SDK installation in the build
-directory can still be reused; otherwise, make an SDK available as shown below.
-Other build dependencies must also be available offline. For manual SDK
-installation or a custom LLVM/MLIR build, follow the [`setup-mlir`] or
-[`portable-mlir-toolchain`] instructions.
+`-DMQT_CORE_AUTO_INSTALL_MLIR=OFF`. CMake can still reuse a matching SDK in the
+build directory. To reuse an older download without a recorded installer
+revision, set `MLIR_DIR` as shown below. Other build dependencies must also be
+available offline. For manual SDK installation or a custom LLVM/MLIR build,
+follow the [`setup-mlir`] or [`portable-mlir-toolchain`] instructions.
 
 ### Making MLIR Available to the Build
 

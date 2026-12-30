@@ -1020,6 +1020,16 @@ TEST_F(QCTest, DenseUnitaryBuilderVerifiesAndCanonicalizesIdentity) {
   EXPECT_TRUE(function.getBody().getOps<UnitaryOp>().empty());
 }
 
+TEST(DenseUnitary, BoundsTheGramDefectByRow) {
+  // The second row of U†U − I rounds to [d, d]. Both entries pass the
+  // entrywise tolerance, but their sum exceeds it.
+  constexpr double d = 0x1p-34;
+  constexpr std::array<std::complex<double>, 4> matrix{1., d, 0., 1. + d / 2.};
+  const auto error = mlir::mqt::checkDenseUnitary(matrix, 2);
+  ASSERT_TRUE(succeeded(error));
+  EXPECT_DOUBLE_EQ(*error, 2. * d);
+}
+
 TEST_F(QCTest, DenseUnitaryVerifierRejectsNonUnitaryMatrix) {
   QCProgramBuilder builder(context.get());
   auto qubit = builder.allocQubit();

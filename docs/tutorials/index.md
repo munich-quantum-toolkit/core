@@ -15,8 +15,9 @@ needed.
    and relate output records to counts.
 5. **{doc}`qdmi_execution`:** discover device capabilities, submit and reuse
    jobs, and compare shots, counts, and simulator state results.
-6. **{doc}`jeff_exchange`:** hand a structured program between compiler
-   processes, preserve phase and loops, then compile it for execution.
+6. **[Exchange structured programs with `jeff`](jeff_exchange.md):** hand a
+   structured program between compiler processes, preserve phase and loops, then
+   compile it for execution.
 
 For a first execution, use the
 {doc}`Shor factoring walkthrough <../getting_started>`. The

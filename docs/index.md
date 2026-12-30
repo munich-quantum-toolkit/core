@@ -71,11 +71,11 @@ Configure benchmark programs and compare results with their references.
 :img-top: _static/tasks/exchange.webp
 :img-alt:
 
-Move between Qiskit, OpenQASM, jeff, and QIR text or bitcode.
+Move between Qiskit, OpenQASM, `jeff`, and QIR text or bitcode.
 
 - **First example:** [Qiskit to QIR](qir/index.md#from-a-qiskit-circuit-to-qir)
 - **Guides:** {doc}`QIR <qir/index>`, {doc}`OpenQASM <mlir/OpenQASM>`, and
-  {doc}`Qiskit <mlir/qiskit>`, plus {doc}`jeff exchange <jeff>`
+  {doc}`Qiskit <mlir/qiskit>`, plus [`jeff` exchange](jeff.md)
 - **API:** {py:func}`~mqt.core.mlir.compile_program`
 :::
 

@@ -119,7 +119,7 @@ OpenQASM 2. For each QIR profile, the compiler prefers bitcode over text. An
 environment selects an executable device format and can be reused for
 compilation and serialization. `output` selects an inspection or interchange
 representation. `QC_IMPORT` and raw `QCO` stop before target compilation and
-cannot take a target. jeff output does not retain hardware placement.
+cannot take a target. `jeff` output does not retain hardware placement.
 
 OpenQASM includes its standard gate library. Targeted output retains native
 calls; nonstandard names require receiver definitions, and standard names must
@@ -466,6 +466,23 @@ the compiler cannot prove that the qubit returns to $|0\rangle$, reuse requires
 reset. For calls in the entry block, the compiler can instead allocate separate
 sites when reset is unavailable.
 
+After routing and native synthesis, MQT Core can move a straight-line circuit to
+better calibrated sites on an explicit coupling graph. The compiler tries up to
+4,096 site assignments across the search. It preserves the native gates, operand
+order and logical readout. A new calibration can therefore change physical site
+IDs even with the same seed.
+
+The search maximizes the product of reported gate and readout fidelities. This
+score estimates relative placement quality. It cannot predict application
+accuracy or guarantee the best placement. Operations without any calibration
+only constrain which sites are legal. Applying the same single-qubit operation
+equally often to every site contributes the same score to every placement, so
+the search ignores it. For other partially calibrated operations, the compiler
+avoids unknown values and keeps the original placement if its score is unknown.
+Fixed physical inputs, delays, virtual CZs and targets with overlapping native
+spellings are excluded. Two spellings of the same operation do not overlap if
+they fix different angles.
+
 When CZ is available on every routing edge, its operand order alone cannot
 improve the cost of an adjacent placement. The mapper can skip ranking such
 placements when the interactions cannot benefit from routing and all other
@@ -487,6 +504,12 @@ supports π radians. Synthesis uses `CP(π)` for CZ and preserves native
 controlled phase gates at other supported angles. Native calls respect the
 operand order advertised for each pair. On a pair that supports CX in both
 directions, native synthesis can lower a SWAP to three alternating CX gates.
+
+On an explicit coupling graph, fusion can use CZ or RZZ before placement even
+when each edge lists only one operand order. Exchanging the operands preserves
+the gate, so synthesis can choose the supported order after placement. For
+directional gates such as CX and RZX, fusion still requires both orders before
+placement.
 
 After routing, fixed gates can turn a two-qubit Pauli rotation into a
 single-qubit rotation even when the angle is unknown. For example, an RZZ
@@ -798,6 +821,14 @@ and each other loop body contributes once. These weights guide placement without
 predicting execution frequencies. If the search runs out of budget, the mapper
 can complete a partial placement greedily.
 
+For each program qubit, greedy placement minimizes the weighted distance to its
+partners that already have a site. To break ties, it sums distances from each
+candidate site to the other sites. It caps these distances one hop beyond the
+smallest radius that fits the program. This reduces the influence of distant
+links on short circuits. For a program with $n$ qubits and total interaction
+weight $W$ on $H$ sites, the cap grows by $\lfloor W / \max(H, n^2) \rfloor$
+hops. Longer routes can then make use of more of the device.
+
 The mapper records the operations on each program wire once. Layout trials and
 final SWAP insertion use the same records, including the gates before, inside
 and after a branch or loop. Lookahead stops at each control-flow operation that
@@ -814,12 +845,12 @@ across commuting gates, can change the final count.
 
 Trials share numeric gate matrices and compute Weyl coordinates on demand. They
 also share gate costs when these are independent of the routing edge. Each trial
-evaluates fusion in its own layout.
+evaluates fusion and refines its layout independently.
 
-Two trials that finish a traversal in the same direction with the same layout
-would take the same route back. The later trial can stop if the earlier one
-reached this layout in its first round. The earlier trial has at least as many
-rounds left and wins ties.
+The first starting layout is the primary one. It can be an embedding, a greedy
+placement or the identity. Ties favor this trial. For other ties the mapper
+compares the refined site assignments in program qubit order. Reordering the
+other starts leaves the ranking unchanged.
 
 The mapper saves the SWAP sequences found by each trial and replays the winner
 without repeating the searches. The extra storage scales with the wire records
@@ -841,8 +872,8 @@ strategy inside branches and loops, counting each body once. This requires a
 native cost estimate, nonzero lookahead, refinement rounds and search storage.
 
 A fixed window can omit some ready pairs on wide circuits. The mapper tries both
-the full layer and the fixed window from the winning placement. If a later trial
-took the lead, the mapper also tries the full layer from the best earlier
+the full layer and the fixed window from the winning placement. If the primary
+trial loses, the mapper also tries the full layer from the next best distinct
 placement. A placement that works well for one pair can be worse for several
 ready pairs. The mapper also tries a decay factor of 0.85 to give later
 interactions more weight. The mapper ranks refinements by estimated native
@@ -1076,7 +1107,7 @@ routing resonators. Every native CZ follows the target's advertised operand
 order.
 
 MQT Core inserts MOVEs automatically when producing a native circuit, including
-after custom target stages. QCO and jeff compiler checkpoints retain virtual
+after custom target stages. QCO and `jeff` compiler checkpoints retain virtual
 CZs. Terminal readout uses the original device qubits.
 
 Use `compile_program(circuit, target=device)` with `submit_program`,

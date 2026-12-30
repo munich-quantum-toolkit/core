@@ -34,7 +34,7 @@ QC and QCO entry functions return classical program data and cannot return
 qubits or quantum registers. Helper functions may pass and return quantum state.
 Programs without results use a void entry function; a returned integer zero is
 still data. The C++ program builders infer the entry signature in `finalize()`
-from its return values. Scalar results survive OpenQASM, QC, QCO, and jeff
+from its return values. Scalar results survive OpenQASM, QC, QCO, and `jeff`
 interchange. Each exporter defines its supported result types;
 {doc}`QIR <../qir/index>` accepts direct measurements and CBit registers and
 creates its runtime exit status during conversion.
@@ -128,7 +128,7 @@ single bit determines the position, only its two possible values participate.
 More general indices can require one comparison per candidate wire. When
 submitting a runtime view to an all-to-all device with uniform gate support,
 select `ProgramFormat.QIR_ADAPTIVE_MODULE` for indexed placement. The DDSIM CLI
-uses the QIR Adaptive Profile for QCO and jeff inputs to `simulate`.
+uses the QIR Adaptive Profile for QCO and `jeff` inputs to `simulate`.
 
 For example, this helper borrows one qubit. The caller restores it before
 passing the complete register to the next loop iteration:

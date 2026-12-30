@@ -1687,8 +1687,11 @@ def test_gate_rejects_reset_inside_instruction() -> None:
     definition.append(inner.to_instruction(), [0])
     gate = Gate("invalid", 1, [])
     gate.definition = definition
-    circuit = QuantumCircuit(1)
-    circuit.append(gate, [0])
+    circuit = QuantumCircuit(1, 1)
+    # The error must propagate through all three nested regions to Python.
+    with circuit.switch(circuit.cregs[0]) as case, case(0), circuit.for_loop(range(2)):
+        circuit.append(gate, [0])
+        circuit.break_loop()
 
     with pytest.raises(RuntimeError, match="Gate definitions"):
         QCProgram.from_qiskit(circuit)

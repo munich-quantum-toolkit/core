@@ -207,17 +207,23 @@ class PennyLaneJob(Batch[object]):
             )
             self._device.tracker.record()
 
-    def result(self) -> Result | ResultBatch:
+    def result(self, *, max_workers: int = 1) -> Result | ResultBatch:
         """Collect, retry confirmed failures, and assemble the device's usual output.
 
         Submission or collection failures propagate
         :class:`~mqt.core.plugins.pennylane.exceptions.PennyLaneExecutionError`
         with this batch handle.
 
+        Args:
+            max_workers: Limit concurrent jobs. Use more than one only if the
+                device supports concurrent calls on distinct jobs in one session
+                and custom measurements can process samples concurrently.
+
         Returns:
             Measurement results for the preprocessed input tapes.
         """
-        self._complete()
+        self._validate_max_workers(max_workers)
+        self._complete(max_workers)
         tape_results: list[list[object]] = [[] for _ in self._tapes]
         for entry in self.entries:
             assert entry.result is not None

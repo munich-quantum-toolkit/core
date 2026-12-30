@@ -21,7 +21,7 @@
 using namespace mlir;
 
 namespace {
-/// Expand the operations absent from jeff using the same exact-width
+/// Expand the operations absent from `jeff` using the same exact-width
 /// arithmetic.
 struct ExpandIntegerOperation final : RewritePattern {
   explicit ExpandIntegerOperation(MLIRContext* context)

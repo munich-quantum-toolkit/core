@@ -6,21 +6,21 @@ mystnb:
   number_source_lines: true
 ---
 
-# Exchange structured programs with jeff
+# Exchange structured programs with `jeff`
 
 The previous tutorials chose an execution format and a device. Sometimes another
 compiler needs to work on the program first. What should cross that boundary?
 How can you check that serialization preserved the program, including its
 control flow and phase?
 
-[jeff](https://github.com/unitaryfoundation/jeff) provides a common exchange
+[`jeff`](https://github.com/unitaryfoundation/jeff) provides a common exchange
 format for quantum compilers. This tutorial uses MQT Core on both sides of a
 handoff, including a fresh Python process. Another compiler can occupy either
 side when it supports the format version and operations being exchanged.
 
 The notebook runs independently with the
 [tutorial setup](index.md#run-the-notebooks). MQT Core includes the required
-jeff integration. The {doc}`jeff guide <../jeff>` describes the API and
+`jeff` integration. The [`jeff` guide](../jeff.md) describes the API and
 conversion limits.
 
 {download}`Download this notebook <../_build/jupyter_execute/tutorials/jeff_exchange.ipynb>`.
@@ -69,7 +69,7 @@ suited to their program and scale.
 
 ## Convert to an exchange representation
 
-Compile the program to jeff and inspect its MLIR form:
+Compile the program to `jeff` and inspect its MLIR form:
 
 ```{code-cell} ipython3
 exchange = compile_program(source, output=OutputFormat.JEFF)
@@ -159,7 +159,7 @@ assert sum(received_counts.values()) == 64
 received_counts
 ```
 
-The receiver can also use `JeffProgram.from_file(path)` when it needs the jeff
+The receiver can also use `JeffProgram.from_file(path)` when it needs the `jeff`
 program object before choosing a compiler output. This example validates MQT's
 producer and consumer paths; an integration with another compiler must also
 check that compiler's supported operations and format version.
@@ -206,7 +206,7 @@ receiving only a predetermined gate sequence.
 
 ## Choose an execution format after exchange
 
-The received jeff program is still a compiler input. Compile it for DDSIM and
+The received `jeff` program is still a compiler input. Compile it for DDSIM and
 let the compiler select a supported execution format, then submit it through
 QDMI:
 
@@ -221,9 +221,9 @@ print("Execution format:", compiled.program_format.name)
 print("Counts:", counts)
 ```
 
-This completes the path from a serialized program to a device result. Use jeff
+This completes the path from a serialized program to a device result. Use `jeff`
 before physical mapping: MQT's conversion does not preserve static hardware site
-IDs. The {doc}`jeff guide <../jeff>` lists further constraints on arrays, helper
+IDs. The [`jeff` guide](../jeff.md) lists further constraints on arrays, helper
 functions, and custom operations.
 
 For the next experiment, exchange one of the supported structured

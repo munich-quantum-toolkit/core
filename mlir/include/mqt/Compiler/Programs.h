@@ -87,7 +87,7 @@ struct QuantumProgramInfo {
   size_t numSingleQubitGates = 0;
   /// Gates acting on exactly two qubits.
   size_t numTwoQubitGates = 0;
-  /// Depth of the straight-line entry-point circuit in layers.
+  /// Depth of the entry-point circuit in layers.
   ///
   /// Independent operations can share a layer. Gates, measurements, resets,
   /// and delays each take one layer. Each modifier counts once across all
@@ -95,8 +95,12 @@ struct QuantumProgramInfo {
   /// Global phase and classical computations add no layers. Operations wait
   /// for their classical inputs and measurements wait for their target bits.
   ///
-  /// Unknown for control flow, calls, unresolved qubits or classical bits,
-  /// and accesses to classical arrays in memory.
+  /// An if or if/else with a gate, reset, measurement, delay or bit write
+  /// takes one layer across the condition and both branches, including
+  /// nested conditionals. Computing a condition adds no layers.
+  ///
+  /// Unknown for other control flow, calls, unresolved qubits or classical
+  /// bits, and accesses to classical arrays in memory.
   std::optional<size_t> depth;
   /// Entry-point gate histogram by name.
   ///
@@ -451,7 +455,7 @@ class JeffProgram final : public Program {
 public:
   explicit JeffProgram(Storage storage) : Program(std::move(storage)) {}
 
-  /// Deserialize an existing jeff message.
+  /// Deserialize an existing `jeff` message.
   ///
   /// Keep the reader's backing storage alive and unchanged until this function
   /// returns. Return an owned error if deserialization fails.

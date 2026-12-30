@@ -22,6 +22,7 @@
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
+#include "mqt/Support/ControlFlow.h"
 
 #include "jeff/Conversion/JeffToNative/JeffToNative.h"
 #include "jeff/IR/JeffDialect.h"
@@ -177,7 +178,7 @@ static LogicalResult deserializeLayout(ModuleOp moduleOp, bool discardLayout) {
   return success();
 }
 
-/// Restore input names from jeff text metadata.
+/// Restore input names from `jeff` text metadata.
 static LogicalResult deserializeInputNames(func::FuncOp function) {
   const auto key = mqt::MQTDialect::InputNameAttrHelper::getNameStr();
   for (auto argument : function.getArguments()) {
@@ -369,10 +370,10 @@ static LogicalResult importQubitOp(IRRewriter& rewriter, Operation* op) {
   return success();
 }
 
-/// Convert a jeff index operand to the MLIR index type.
+/// Convert a `jeff` index operand to the MLIR index type.
 ///
-/// QCO-to-jeff conversion narrows SCF induction variables to i32. When the
-/// converted jeff loop is converted back to QCO, the new SCF induction
+/// Converting QCO to `jeff` narrows SCF induction variables to i32. When the
+/// `jeff` loop is converted back to QCO, the new SCF induction
 /// variable has index type again. Reuse that value directly because its bounds
 /// came from i32 values, so the intermediate narrowing is lossless.
 static Value toIndex(Location loc, Value value,
@@ -481,23 +482,45 @@ static Type getClassicalStorageType(Type type, const TypeConverter* converter) {
                                                                     : Type{};
 }
 
-/// Earlier element reads and static length queries need no snapshot.
+/// Earlier reads and static length queries need no snapshot.
 ///
-/// Other users may keep old array contents live after the update.
-static bool needsArrayCopy(OpOperand& operand) {
-  auto* update = operand.getOwner();
-  return llvm::any_of(operand.get().getUses(), [&](OpOperand& use) {
-    if (&use == &operand) {
-      return false;
+/// Follow the array through region arguments and results. A read of a
+/// forwarded value must also precede the update.
+static bool needsArrayCopy(OpOperand& operand, Operation* update) {
+  if (operand.get().hasOneUse()) {
+    return false;
+  }
+  // Reads may intervene between forwarding and writing in the same block.
+  // Across regions and on backedges, stop at the local transfer.
+  auto* boundary = operand.getOwner();
+  if (boundary->getBlock() == update->getBlock() &&
+      boundary->isBeforeInBlock(update)) {
+    boundary = update;
+  }
+  llvm::SmallSetVector<Value, 8> pending;
+  pending.insert(operand.get());
+  for (size_t i = 0; i < pending.size(); ++i) {
+    for (auto& use : pending[i].getUses()) {
+      auto* user = use.getOwner();
+      if (&use == &operand ||
+          isa<jeff::IntArrayLengthOp, jeff::FloatArrayLengthOp>(user)) {
+        continue;
+      }
+      auto* ancestor = boundary->getBlock()->findAncestorOpInBlock(*user);
+      if (ancestor == nullptr || !ancestor->isBeforeInBlock(boundary)) {
+        return true;
+      }
+      if (isa<jeff::IntArrayGetIndexOp, jeff::FloatArrayGetIndexOp>(user)) {
+        continue;
+      }
+      auto successors = mqt::forwardedSuccessors(use);
+      if (successors.empty()) {
+        return true;
+      }
+      pending.insert_range(successors);
     }
-    auto* user = use.getOwner();
-    if (isa<jeff::IntArrayLengthOp, jeff::FloatArrayLengthOp>(user)) {
-      return false;
-    }
-    auto* ancestor = update->getBlock()->findAncestorOpInBlock(*user);
-    return !isa<jeff::IntArrayGetIndexOp, jeff::FloatArrayGetIndexOp>(user) ||
-           ancestor == nullptr || !ancestor->isBeforeInBlock(update);
-  });
+  }
+  return false;
 }
 
 /// Recreate an immutable initializer instead of copying its mutable storage.
@@ -521,7 +544,7 @@ static bool rematerializeArrayLiteral(OpOperand& operand) {
   return true;
 }
 
-/// Moves a region from a jeff operation to a QCO/SCF operation
+/// Moves a region from a `jeff` operation to a QCO/SCF operation
 template <typename YieldOpType>
 static void moveRegion(Region& source, Region& dest,
                        ConversionPatternRewriter& rewriter,
@@ -565,7 +588,7 @@ static void moveRegion(Region& source, Region& dest,
 
 using ArrayWorklist = llvm::SmallSetVector<OpOperand*, 8>;
 
-/// Trace a single array through the incoming edges of jeff control flow.
+/// Trace a single array through the incoming edges of `jeff` control flow.
 static bool addArraySources(Value value, ArrayWorklist& pending) {
   auto arg = dyn_cast<BlockArgument>(value);
   auto* owner = arg ? arg.getOwner()->getParentOp() : value.getDefiningOp();
@@ -575,25 +598,16 @@ static bool addArraySources(Value value, ArrayWorklist& pending) {
   }
   auto dest =
       arg ? RegionSuccessor(arg.getParentRegion()) : RegionSuccessor(owner);
-  auto inputs = branch.getSuccessorInputs(dest);
-  // Carried arguments can follow a prefix such as an induction variable.
-  auto index =
-      arg ? arg.getArgNumber() : cast<OpResult>(value).getResultNumber();
-  if (arg && !inputs.empty()) {
-    index -= cast<BlockArgument>(inputs.front()).getArgNumber();
-  }
-  if (index >= inputs.size() || inputs[index] != value) {
-    auto it = llvm::find(inputs, value);
-    if (it == inputs.end()) {
-      return false;
-    }
-    index = static_cast<unsigned>(it - inputs.begin());
+  const auto index =
+      mqt::getForwardedIndex(value, branch.getSuccessorInputs(dest));
+  if (!index) {
+    return false;
   }
   SmallVector<RegionBranchPoint> predecessors;
   branch.getPredecessors(dest, predecessors);
   for (auto point : predecessors) {
     auto operands = branch.getSuccessorOperands(point, dest);
-    pending.insert(operands.slice(index, 1).getBase());
+    pending.insert(operands.slice(*index, 1).getBase());
   }
   return !predecessors.empty();
 }
@@ -604,7 +618,7 @@ static OpOperand* findSharedArrayUse(OpOperand& update) {
   pending.insert(&update);
   for (size_t i = 0; i < pending.size(); ++i) {
     auto& use = *pending[i];
-    if (needsArrayCopy(use)) {
+    if (needsArrayCopy(use, update.getOwner())) {
       if (use.getOwner()->isAncestor(update.getOwner()) &&
           rematerializeArrayLiteral(use)) {
         continue;
@@ -1228,7 +1242,7 @@ struct ConvertJeffQuregInsertIndexOpToQCO final
   }
 };
 
-/// The jeff split position is an i32, whereas QTensor uses index.
+/// The `jeff` split position is an i32, whereas QTensor uses index.
 struct ConvertJeffSplit final : OpConversionPattern<jeff::QuregSplitOp> {
   using OpConversionPattern::OpConversionPattern;
   LogicalResult
@@ -1454,7 +1468,7 @@ struct ConvertJeffYieldOpToQCO final : OpConversionPattern<jeff::YieldOp> {
   }
 };
 
-/// Type converter for jeff-to-QCO conversion
+/// Convert types from `jeff` to QCO.
 ///
 /// Converts `!jeff.qubit` to `!qco.qubit` and `!jeff.qureg` to
 /// `!tensor<?x!qco.qubit>`.
@@ -1483,7 +1497,7 @@ public:
   }
 };
 
-/// Pass for converting jeff operations to QCO operations
+/// Pass for converting `jeff` operations to QCO operations
 struct JeffToQCO final : impl::JeffToQCOBase<JeffToQCO> {
   using JeffToQCOBase::JeffToQCOBase;
 

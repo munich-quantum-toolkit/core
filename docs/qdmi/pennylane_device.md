@@ -449,6 +449,11 @@ counts = postprocess(job.result())[0]
 `execute()`, which submits and collects in one call. Job IDs identify provider
 work; their availability does not guarantee retrieval after process termination.
 
+For batches split across several jobs, you can
+[collect results concurrently](driver.md#concurrent-result-collection).
+Workers may call the same custom measurement's `process_samples()` for different
+shot partitions at the same time. Keep the default if it requires serial calls.
+
 If this execution stops, keep the same Python session. After resolving a
 connection or result-read problem, recover the measurement values from the
 retained jobs:

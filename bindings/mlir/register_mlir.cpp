@@ -2097,7 +2097,7 @@ resets.)pb")
 
 Uses the counting rules of :attr:`num_gates`.)pb")
       .def_ro("depth", &mlir::QuantumProgramInfo::depth,
-              R"pb(Depth of the straight-line entry-point circuit in layers.
+              R"pb(Depth of the entry-point circuit in layers.
 
 Independent operations can share a layer. Gates, measurements, resets, and
 delays each take one layer. A modifier counts once across all its qubits.
@@ -2105,8 +2105,12 @@ Barriers synchronize their qubits without adding a layer. Global phase and
 classical computations add no layers. Operations wait for their classical
 inputs and measurements wait for their target bits.
 
-Returns ``None`` for control flow, calls, unresolved qubits or classical bits,
-and accesses to classical arrays in memory.)pb")
+An ``if`` or ``if/else`` with a gate, reset, measurement, delay or bit write
+takes one layer across the condition and both branches, including nested
+conditionals. Computing a condition adds no layers.
+
+Returns ``None`` for other control flow, calls, unresolved qubits or classical
+bits, and accesses to classical arrays in memory.)pb")
       .def_ro("gate_counts", &mlir::QuantumProgramInfo::gateCounts,
               R"pb(Entry-point gate histogram by name.
 
@@ -3030,7 +3034,7 @@ Qiskit target or environment using the Qiskit format selects QuantumCircuit. A Q
 backend, device or other device target environment selects :class:`CompiledProgram`
 for :func:`submit_program`. Otherwise, each input retains its format family:
 OpenQASM source returns :class:`OpenQASMProgram`,
-QC MLIR returns :class:`QCProgram`, jeff files return :class:`JeffProgram`, and
+QC MLIR returns :class:`QCProgram`, ``jeff`` files return :class:`JeffProgram`, and
 QCO inputs return optimized QCO. QIR text, bitcode and :class:`QIRProgram`
 inputs follow the import rules of :meth:`QCProgram.from_qir` and return QIR.
 
@@ -3075,7 +3079,7 @@ For a device, format selection prefers QPY when supported Qiskit is installed,
 then OpenQASM 3, Adaptive QIR (binary, then text), IQM JSON, Base QIR (binary,
 then text), and OpenQASM 2. Use a :class:`TargetEnvironment` to select an exact
 execution format. An explicit ``output`` can instead request a representation
-for inspection or exchange; it need not be executable on the device. Jeff output
+for inspection or exchange; it need not be executable on the device. ``jeff`` output
 does not retain hardware placement.)pb");
 
   m.def(

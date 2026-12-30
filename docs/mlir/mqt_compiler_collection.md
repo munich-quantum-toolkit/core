@@ -238,8 +238,14 @@ calculations also add no layers, but a rotation must wait for a measurement that
 determines its angle. A direct bit copy synchronizes the source and destination.
 Later writes leave previously read values unchanged.
 
+An `if` or `if/else` with a gate, measurement, reset, delay, or bit write takes
+one layer across the condition and both branches, including nested conditionals.
+Computing a condition such as `c[0] && c[1]` adds no layers. For example,
+`if (c[0]) c[1] = measure q[1];` can write `c[1]` in layer three. A subsequent
+`if (c[1]) x q[2];` must then wait until layer four.
+
 Depth is `None` in Python and `std::nullopt` in C++ when the entry point
-contains control flow or calls, including calls inside modifiers. The same
+contains loops, switches, or calls, including calls inside modifiers. The same
 applies when inspection cannot identify the qubits or classical bits, for
 example with runtime indices, or when the circuit accesses classical data
 through a `memref`. The other statistics remain available.
@@ -349,7 +355,7 @@ family and target:
 | Serialize a Qiskit-compatible binary circuit | `OutputFormat.QPY`                                     | `bytes`           |
 | Emit an optimized OpenQASM program           | `OutputFormat.OPENQASM3`                               | `OpenQASMProgram` |
 | Emit IQM JSON for a target                   | `OutputFormat.IQM_JSON`                                | `IQMJSONProgram`  |
-| Convert to the jeff dialect                  | `OutputFormat.JEFF`                                    | `JeffProgram`     |
+| Convert to the `jeff` dialect                | `OutputFormat.JEFF`                                    | `JeffProgram`     |
 | Generate QIR                                 | `OutputFormat.QIR_BASE` or `OutputFormat.QIR_ADAPTIVE` | `QIRProgram`      |
 
 The raw `QC_IMPORT` and `QCO` checkpoints stop before target compilation and
@@ -428,9 +434,9 @@ The compiler checks one endpoint per program.
   caller strips the target layout. A missing input or lost output label at
   re-import can make verification fail.
 - Other paths check optimized or routed QCO while the compiler still knows the
-  source wire identities. This includes compacted native inputs, jeff, QIR, IQM
-  JSON, CLI QPY and device payloads. The check then excludes final lowering and
-  serialization.
+  source wire identities. This includes compacted native inputs, `jeff`, QIR,
+  IQM JSON, CLI QPY and device payloads. The check then excludes final lowering
+  and serialization.
 
 Raw `QC_IMPORT` and `QCO` outputs stop before optimization and cannot request
 verification.
@@ -725,7 +731,7 @@ Use {py:meth}`~mqt.core.mlir.JeffProgram.to_bytes` or
 {py:meth}`~mqt.core.mlir.JeffProgram.write` to serialize it. The bytes or file
 can be loaded and compiled again in a later process.
 
-The {doc}`jeff guide <../jeff>` describes buffer and file interfaces and the
+The [`jeff` guide](../jeff.md) describes buffer and file interfaces and the
 supported conversion. The {doc}`exchange tutorial <../tutorials/jeff_exchange>`
 checks phase and structured control flow across a serialization handoff.
 

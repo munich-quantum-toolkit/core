@@ -299,6 +299,15 @@ if.platform-system = "win32"
 if.env.VSINSTALLDIR = true
 cmake.args = [ "--preset=windows-clang" ]
 
+[[tool.scikit-build.overrides]]
+if.env.CIBUILDWHEEL = true
+# LLVM keys local functions by source path, including CMake's generated unity files.
+build-dir = "build/pgo"
+cmake.source-dir = "scripts/pgo"
+cmake.args = []
+inherit.cmake.define = "append"
+cmake.define.LLVM_BUILD_INSTRUMENTED = "OFF"
+
 
 [tool.uv]
 required-version = ">=0.13.4"
@@ -329,12 +338,14 @@ build = "cp3*"
 skip = [ "*-musllinux_*", "cp314t-*" ]
 archs = "auto64"
 build-frontend = { name = "uv", args = [ "--no-build-isolation-package", "mqt-core" ] }
-config-settings = { "cmake.define.ENABLE_IPO" = "ON" }
 # CMake before 4.6 re-clones FetchContent dependencies when its executable
 # moves between the CPython 3.11 and free-threaded wheel builds.
 environment = { DEPLOY = "ON", CMAKE_EXECUTABLE = "$(uv tool dir --bin)/cmake" }
 before-all = 'uv tool install "cmake>=4.4.1"'
-before-build = 'uv pip install --project "{package}" --group build'
+before-build = [
+  'uv pip install --project "{package}" --group build',
+  'python "{package}/scripts/pgo/prepare.py"',
+]
 test-command = "pytest test/python --maxprocesses=4"
 test-groups = [ "test" ]
 test-sources = [
@@ -352,7 +363,6 @@ repair-wheel-command = "delvewheel repair -w {dest_dir} {wheel} --namespace-pkg 
 
 [[tool.cibuildwheel.overrides]]
 select = "*-manylinux_*"
-config-settings = { "cmake.define.MQT_CORE_USE_SDK_MOLD" = "ON" }
 environment = { CC = "clang", CXX = "clang++", PATH = "/opt/clang/bin:$PATH:/root/.local/bin" }
 before-all = [
   "manylinux-install-clang -v 23.1.8.0 -c 0cc3ef87df0328b1d842c72b46a093b99258eff6e7ff90fedbd1998260d7806b",
@@ -364,7 +374,6 @@ before-test = "uvx sccache --show-stats"
 # containers used to build and test MQT Core's broadly compatible wheels.
 test-groups = [ "test-base" ]
 inherit.before-all = "append"
-inherit.config-settings = "append"
 inherit.environment = "append"
 
 [[tool.cibuildwheel.overrides]]

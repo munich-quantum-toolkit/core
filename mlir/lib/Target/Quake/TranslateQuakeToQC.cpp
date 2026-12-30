@@ -32,6 +32,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/Allocator.h"
+#include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -39,6 +40,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -433,17 +435,33 @@ static OwningOpRef<ModuleOp> translateModule(ModuleOp sourceModule,
 
 OwningOpRef<ModuleOp> qc::translateQuakeToQC(llvm::SourceMgr& sourceMgr,
                                              MLIRContext* context) {
-  MLIRContext sourceContext(MLIRContext::Threading::DISABLED);
-  sourceContext.loadDialect<arith::ArithDialect, func::FuncDialect>();
-  sourceContext.allowUnregisteredDialects();
+  // Check out the parser so a nested import cannot share its diagnostics.
+  struct Parser {
+    std::unique_ptr<MLIRContext> context;
+    size_t remaining = size_t{64} * 1024;
+  };
+  static thread_local Parser idle;
+  auto parser = std::exchange(idle, {});
+  auto& source = parser.context;
+  if (!source) {
+    source = std::make_unique<MLIRContext>(MLIRContext::Threading::DISABLED);
+    source->loadDialect<arith::ArithDialect, func::FuncDialect>();
+    source->allowUnregisteredDialects();
+  }
   std::string message;
   llvm::raw_string_ostream stream(message);
-  const SourceMgrDiagnosticHandler diagnostics(sourceMgr, &sourceContext,
-                                               stream);
+  const SourceMgrDiagnosticHandler diagnostics(sourceMgr, source.get(), stream);
   auto sourceModule =
-      parseSourceFile<ModuleOp>(sourceMgr, ParserConfig(&sourceContext));
+      parseSourceFile<ModuleOp>(sourceMgr, ParserConfig(source.get()));
   if (sourceModule) {
     if (auto result = translateModule(*sourceModule, context)) {
+      const auto size =
+          sourceMgr.getMemoryBuffer(sourceMgr.getMainFileID())->getBufferSize();
+      // Bound the source bytes whose types and attributes can stay interned.
+      if (size < parser.remaining) {
+        parser.remaining -= size;
+        idle = std::move(parser);
+      }
       return result;
     }
   }

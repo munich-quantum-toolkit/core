@@ -22,11 +22,19 @@ from tempfile import TemporaryDirectory
 
 
 def main() -> None:
-    """Check the driver, DDSIM bundle, and imported tools without an LLVM SDK."""
+    """Exercise the installed wheel and reject binaries that still write profiles."""
     source = (Path(__file__).resolve().parents[1] / "docs/cpp_api.md").read_text(encoding="utf-8")
-    prefix = subprocess.check_output([sys.executable, "-m", "mqt.core", "--cmake-dir"], text=True).strip()
     with TemporaryDirectory() as directory:
         root = Path(directory)
+        # Use bundled devices without reading the host's QDMI configuration.
+        config = root / "qdmi.json"
+        config.write_text('{"schema-version": 1, "qdmi": {"devices": []}}', encoding="utf-8")
+        env = os.environ.copy()
+        env["MQT_CORE_QDMI_CONFIG_FILE"] = str(config)
+        env["MQT_CORE_QDMI_MANIFEST_DIRS"] = ""
+        env.pop("MQT_CORE_QDMI_CONFIG_JSON", None)
+        env["LLVM_PROFILE_FILE"] = str(root / "%p-%m.profraw")
+        prefix = subprocess.check_output([sys.executable, "-m", "mqt.core", "--cmake-dir"], text=True, env=env).strip()
         for language, filename in (("cpp", "main.cpp"), ("cmake", "CMakeLists.txt")):
             code = source.split(f"```{language}\n", 1)[1].split("\n```", 1)[0]
             if language == "cmake":
@@ -48,19 +56,15 @@ def main() -> None:
             check=True,
         )
         subprocess.run(["cmake", "--build", str(root / "build"), "--config", "Release"], check=True)
-        # Use bundled devices without reading the host's QDMI configuration.
-        config = root / "qdmi.json"
-        config.write_text('{"schema-version": 1, "qdmi": {"devices": []}}', encoding="utf-8")
+        # The extension and CLI link separate copies of the compiler.
+        subprocess.run([sys.executable, "-c", "import mqt.core.mlir"], check=True, env=env)
         subprocess.run(
             ["ctest", "--test-dir", str(root / "build"), "-C", "Release", "--output-on-failure", "--no-tests=error"],
             check=True,
-            env={
-                **os.environ,
-                "MQT_CORE_QDMI_CONFIG_FILE": str(config),
-                "MQT_CORE_QDMI_MANIFEST_DIRS": "",
-                "MQT_CORE_QDMI_CONFIG_JSON": config.read_text(encoding="utf-8"),
-            },
+            env=env,
         )
+        if any(root.glob("*.profraw")):
+            sys.exit("The wheel still contains PGO instrumentation")
 
 
 if __name__ == "__main__":

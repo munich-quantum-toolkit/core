@@ -305,6 +305,17 @@ the GIL. Concurrent calls into a shared device or job must satisfy the device
 implementation's thread safety requirements; releasing the GIL does not
 serialize device access.
 
+### Concurrent result collection
+
+The Qiskit and PennyLane adapters collect jobs one at a time by default. If the
+device supports concurrent calls on distinct jobs in one session, use
+`job.result(max_workers=8)` or `job.collect(max_workers=8)` to wait for and read
+up to eight jobs at once. Each worker reads all programs on one job in order.
+Results keep their input order. A single job uses no worker pool.
+
+The call waits for active workers to finish even on interruption. Avoid other
+calls on the same batch during collection.
+
 ### Provider reservations
 
 Use `support = device.job_parameter_support()` to check `seed` and

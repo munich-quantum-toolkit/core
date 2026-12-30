@@ -335,7 +335,7 @@ both operands' sign bits, including computed operands. Casts preserve truncation
 and sign/zero extension. Bitwise operations, modular arithmetic, integer
 selection, and shifts share these typed rules. Import guards runtime shifts so
 overshifts produce zero; export preserves the guards. Rotations and population
-count are expanded through the same bounded integer lowering used by jeff.
+count are expanded through the same bounded integer lowering used by `jeff`.
 Unsupported operations, invalid widths, non-finite constants, unsupported index
 uses, and dynamic for-loop bounds fail during validation. Programs without
 classical outputs use a void entry function on import and export. Boolean entry
