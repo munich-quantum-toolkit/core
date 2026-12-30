@@ -2977,12 +2977,22 @@ void improveFidelity(ModuleOp moduleOp, const CompilerTarget& target) {
                    CompilerTarget::Connectivity::Kind::Explicit) {
     return;
   }
-  // With overlapping capabilities, moving a gate may change its native
-  // spelling and calibration.
-  llvm::SmallDenseSet<StringRef> names;
+  // If two capabilities accept the same gate, moving it may change its native
+  // spelling and calibration. Different fixed parameters rule this out.
+  using Capability = CompilerTarget::OperationCapability;
+  const auto overlap = [](const Capability& a, const Capability& b) {
+    return a.canonicalName() == b.canonicalName() &&
+           (a.numParameters() != b.numParameters() ||
+            llvm::all_of(llvm::enumerate(a.fixedParameters()),
+                         [&](const auto& parameter) {
+                           const auto [i, value] = parameter;
+                           return !value || b.acceptsParameter(i, value);
+                         }));
+  };
   bool calibrated = false;
-  for (const auto& op : target.operations()) {
-    if (!names.insert(op.canonicalName()).second) {
+  for (const auto [i, op] : llvm::enumerate(target.operations())) {
+    if (llvm::any_of(target.operations().take_front(i),
+                     [&](const auto& other) { return overlap(op, other); })) {
       return;
     }
     auto fidelities = llvm::map_range(
@@ -2998,7 +3008,6 @@ void improveFidelity(ModuleOp moduleOp, const CompilerTarget& target) {
       ArrayRef(*layout->sites) != target.siteIds()) {
     return;
   }
-  using Capability = CompilerTarget::OperationCapability;
   using Counts = llvm::MapVector<std::pair<size_t, size_t>, size_t>;
   llvm::MapVector<const Capability*, Counts> counts;
   const auto record = [&](Operation* op, ArrayRef<SiteId> sites) {
