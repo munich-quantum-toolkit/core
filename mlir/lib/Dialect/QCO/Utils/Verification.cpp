@@ -272,6 +272,7 @@ struct Comparison {
   FailureOr<VerificationResult> unfinished =
       VerificationResult{Verdict::Unsupported};
   double uncertainty = 0.;
+  double budget = NUMERICAL_GUARD / 2.;
 
   LogicalResult interrupt() {
     unfinished = VerificationResult{Verdict::Inconclusive};
@@ -328,6 +329,13 @@ struct Comparison {
       // onto at most four columns. Alternation builds the full miter first.
       const bool useMiter = automatic && width == *inputs && width > 3 &&
                             width - zero.count() > 2;
+      // Unrestricted coherent miters preserve normalized Frobenius error.
+      // Reserve half the margin above the guard for the final verdict and
+      // cap the accumulated error even for loose tolerances.
+      if (!readout && (useMiter || alternating) && zero.none()) {
+        budget = std::clamp((options.tolerance - NUMERICAL_GUARD) * .5,
+                            NUMERICAL_GUARD / 2., 4 * NUMERICAL_GUARD);
+      }
       const bool alignOutputs =
           (alternating && !readout) || sampling || useMiter;
       if (alignOutputs || readout) {
@@ -389,7 +397,7 @@ struct Comparison {
         if ((automatic && !circuit.pending.empty()) || readout || sampling ||
             (alternating && !gate.targets.empty())) {
           uncertainty += 3. * *defect;
-          if (!automatic && uncertainty > NUMERICAL_GUARD / 2.) {
+          if (!automatic && uncertainty > budget) {
             return interrupt();
           }
         }
@@ -519,7 +527,8 @@ dd::MatrixDD Comparison::compress(dd::Package& package, dd::MatrixDD root,
   const auto block = visit(visit, root.p);
   const auto w = static_cast<Complex>(root.w);
   const auto error = uncertainty + amplification * std::abs(w) * block.error;
-  if (block.error != 0. && error <= NUMERICAL_GUARD / 2.) {
+  if (block.error != 0. &&
+      error <= (amplification == 1. ? budget : NUMERICAL_GUARD / 2.)) {
     uncertainty = error;
     return scale(block.matrix, w);
   }
@@ -560,33 +569,74 @@ static bool preservesBits(const dd::mNode* root,
   return true;
 }
 
-// A common suffix preserves distance on every input. An input prefix
-// must also preserve the subspace selected by the fixed bits.
-static void cancelCommon(Circuit& a, Circuit& b, bool suffix,
-                         const llvm::SmallBitVector& fixed = {}) {
+// A common suffix preserves distance on every input.
+static void cancelSuffix(Circuit& a, Circuit& b) {
+  while (!a.gates.empty() && !b.gates.empty() &&
+         a.gates.back().matrix == b.gates.back().matrix) {
+    for (auto* circuit : {&a, &b}) {
+      circuit->package.decRef(circuit->gates.pop_back_val().matrix);
+    }
+  }
+}
+
+// An input prefix must preserve the subspace selected by the fixed bits.
+static void cancelPrefix(Circuit& a, Circuit& b, Comparison& comparison,
+                         const llvm::SmallBitVector& fixed) {
+  auto& package = a.package;
+  const auto& stop = comparison.options.limits.stop;
   const bool restricted = fixed.any();
-  size_t common = 0;
-  const auto next = [&](const Circuit& circuit) {
-    const auto& gates = circuit.gates;
-    return gates[suffix ? gates.size() - common - 1 : common].matrix;
+  const auto take = [&](ArrayRef<Gate>& gates) {
+    const auto& wires = gates.front().wires;
+    auto matrix = gates.front().matrix;
+    gates = gates.drop_front();
+    while (!gates.empty() && gates.front().wires == wires &&
+           !stop.stop_requested()) {
+      matrix = package.multiply(gates.front().matrix, matrix);
+      gates = gates.drop_front();
+    }
+    return matrix;
   };
-  while (common < std::min(a.gates.size(), b.gates.size())) {
-    const auto x = next(a);
-    const auto y = next(b);
-    if (x != y || (restricted && !preservesBits(x.p, fixed))) {
+  ArrayRef<Gate> left = a.gates;
+  ArrayRef<Gate> right = b.gates;
+  while (!left.empty() && !right.empty() && !stop.stop_requested()) {
+    const auto& x = left.front();
+    const auto& y = right.front();
+    if (x.matrix == y.matrix &&
+        (!restricted || preservesBits(x.matrix.p, fixed))) {
+      left = left.drop_front();
+      right = right.drop_front();
+      continue;
+    }
+    // Cancel equivalent input bases before they spread a localized
+    // difference. Charge any rounding to the final distance bound.
+    if (restricted || comparison.options.relation != Relation::Coherent ||
+        x.wires.size() != 1 || x.wires != y.wires) {
       break;
     }
-    a.package.decRef(x);
-    b.package.decRef(y);
-    ++common;
-  }
-  if (common != 0) {
-    for (auto* circuit : {&a, &b}) {
-      auto& gates = circuit->gates;
-      auto* begin = suffix ? gates.end() - common : gates.begin();
-      gates.erase(begin, begin + common);
+    auto l = left;
+    auto r = right;
+    const auto relative =
+        package.multiply(take(l), package.conjugateTranspose(take(r)));
+    const auto prior = comparison.uncertainty;
+    const auto phase = comparison.compress(package, relative, 1.);
+    if (!phase.isTerminal() || phase.isZeroTerminal()) {
+      comparison.uncertainty = prior;
+      break;
     }
+    a.scale *= weight(phase);
+    left = l;
+    right = r;
   }
+  const auto trim = [&](Circuit& circuit, ArrayRef<Gate> remaining) {
+    for (const auto& gate :
+         ArrayRef<Gate>(circuit.gates).drop_back(remaining.size())) {
+      package.decRef(gate.matrix);
+    }
+    circuit.gates.erase(circuit.gates.begin(),
+                        circuit.gates.end() - remaining.size());
+  };
+  trim(a, left);
+  trim(b, right);
 }
 
 // Work backwards for coherent checks to compare B† A P with P on the
@@ -599,7 +649,7 @@ static LogicalResult alternate(Circuit& a, Circuit& b, Comparison& comparison,
   const bool forward =
       comparison.options.relation == Relation::TerminalProbabilities;
   if (!forward) {
-    cancelCommon(a, b, /*suffix=*/false, comparison.zero);
+    cancelPrefix(a, b, comparison, comparison.zero);
   }
   // Only interchange the sides if they share the same output projectors.
   if (!effects && a.gates.empty()) {
@@ -1071,7 +1121,7 @@ static VerificationResult compareReadout(Circuit& a, Circuit& b,
   auto fixed = comparison.zero;
   fixed.resize(width, true); // Ancillas also start in zero.
   const bool unrestricted = fixed.none();
-  cancelCommon(a, b, /*suffix=*/false, fixed);
+  cancelPrefix(a, b, comparison, fixed);
   // Keep the relative DD small when alternating two nonempty circuits.
   // Removing a phase from only one decomposition can spoil cancellation.
   const bool paired = unrestricted && !a.gates.empty() && !b.gates.empty();
@@ -1196,7 +1246,7 @@ static VerificationResult simulate(Circuit& a, Circuit& b,
   if (options.maxSimulationSamples == 0) {
     return {Verdict::Inconclusive};
   }
-  cancelCommon(a, b, /*suffix=*/true);
+  cancelSuffix(a, b);
   llvm::SmallBitVector used(comparison.zero.size());
   for (const auto& gate : llvm::concat<const Gate>(a.gates, b.gates)) {
     for (auto wire : gate.wires) {
@@ -1629,10 +1679,10 @@ FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
     return compareReadout(a, b, comparison, right);
   }
   const bool useMiter = !a.pending.empty() && !b.pending.empty() &&
-                        comparison.uncertainty <= NUMERICAL_GUARD / 2.;
+                        comparison.uncertainty <= comparison.budget;
   if (options.method == Method::Alternating ||
       (options.method == Method::Auto && useMiter)) {
-    cancelCommon(a, b, /*suffix=*/true);
+    cancelSuffix(a, b);
   }
   if (options.method != Method::Auto) {
     return run(checker, options.method, comparison);
@@ -1684,6 +1734,7 @@ FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
   const auto check = [&](Checker& worker, Method method) {
     Comparison state{local, comparison.inputs, comparison.zero};
     state.uncertainty = comparison.uncertainty;
+    state.budget = comparison.budget;
     VerificationResult result{Verdict::Inconclusive};
     // Reuse the fused probe gates if we need both projected maps.
     if (method == Method::Construction) {
