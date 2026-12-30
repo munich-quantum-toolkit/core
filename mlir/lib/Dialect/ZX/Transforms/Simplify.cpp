@@ -22,6 +22,7 @@
 #include "mlir/Support/LogicalResult.h"
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/MathExtras.h"
@@ -29,6 +30,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <limits>
 #include <stop_token>
 #include <utility>
 
@@ -190,8 +192,10 @@ static LogicalResult simplifyEdge(EdgeOp edge, IRRewriter& rewriter) {
 
 static LogicalResult substitute(ZSpiderOp center, EdgeOp join,
                                 ZSpiderOp flipped, ZSpiderOp survivor,
-                                IRRewriter& rewriter) {
-  auto targets = hadamardNeighbors(flipped, MAX_ELIMINATION_DEGREE, join);
+                                bool retry, IRRewriter& rewriter) {
+  // Substitution adds no edges, so the retry can use its full limit.
+  const auto limit = retry ? MAX_TRACE_DEGREE : MAX_ELIMINATION_DEGREE;
+  auto targets = hadamardNeighbors(flipped, limit, join);
   if (failed(targets)) {
     return failure();
   }
@@ -305,10 +309,17 @@ static LogicalResult pivot(ZSpiderOp lhs, int64_t lhsPhase,
   return failure();
 }
 
-// A zero spider with d H edges enforces even parity, scaled by sqrt(2)^(2-d).
-// Two constraints with all but one term in common equate the differing bits.
-static LogicalResult reduceParity(ZSpiderOp center, IRRewriter& rewriter,
-                                  bool retry, size_t limit) {
+// A Pauli spider with d H edges enforces even (0) or odd (π) parity,
+// scaled by sqrt(2)^(2-d). Try the even constraints first.
+static LogicalResult reduceParity(ZSpiderOp center, int64_t phase,
+                                  IRRewriter& rewriter, bool retry,
+                                  size_t limit) {
+  const auto isConstraint = [limit](int64_t angle) {
+    return angle == 0 || (limit > MAX_ELIMINATION_DEGREE && angle == PI_PHASE);
+  };
+  if (!isConstraint(phase)) {
+    return failure();
+  }
   auto support = hadamardNeighbors(center, limit, {}, !retry);
   if (failed(support) || support->size() < 3) {
     return failure();
@@ -322,10 +333,8 @@ static LogicalResult reduceParity(ZSpiderOp center, IRRewriter& rewriter,
   });
   for (auto anchor : ArrayRef(bits).take_front(2)) {
     for (auto& use : anchor.getUses()) {
-      auto peer = use.getOwner()
-                      ->getOperand(1U - use.getOperandNumber())
-                      .getDefiningOp<ZSpiderOp>();
-      if (!peer || peer == center || constantPhase(peer) != 0 ||
+      auto peer = otherEnd(use).getDefiningOp<ZSpiderOp>();
+      if (!peer || peer == center || !isConstraint(constantPhase(peer)) ||
           llvm::is_contained(bits, peer.getNode())) {
         continue;
       }
@@ -340,12 +349,13 @@ static LogicalResult reduceParity(ZSpiderOp center, IRRewriter& rewriter,
         continue;
       }
       auto lhs = missing.empty() ? Value{} : *missing.begin();
-      if (other->size() > bits.size()) {
-        // XOR the shorter constraint into the longer one. At most one
+      if (retry) {
+        // XOR the support and parity into the other constraint. At most one
         // new edge replaces the shared edges, each normalized by 1/√2.
         if (failed(adjustScalar(peer, lhs ? delta : delta - 2))) {
           continue;
         }
+        shiftPhase(peer, phase);
         auto node = peer.getNode();
         for (auto* edge : llvm::make_early_inc_range(node.getUsers())) {
           if (llvm::is_contained(bits, otherEnd(cast<EdgeOp>(edge), node))) {
@@ -411,13 +421,13 @@ static LogicalResult simplifySpider(ZSpiderOp spider, IRRewriter& rewriter,
     auto right = rhs.getDefiningOp<ZSpiderOp>();
     if (phase == PI_PHASE && a.getHadamard() && b.getHadamard() && left &&
         right && left != right) {
-      if (succeeded(substitute(spider, a, left, right, rewriter)) ||
-          succeeded(substitute(spider, b, right, left, rewriter))) {
+      if (succeeded(substitute(spider, a, left, right, retry, rewriter)) ||
+          succeeded(substitute(spider, b, right, left, retry, rewriter))) {
         return success();
       }
     }
   }
-  if (phase == 0 && succeeded(reduceParity(spider, rewriter, retry, limit))) {
+  if (succeeded(reduceParity(spider, phase, rewriter, retry, limit))) {
     return success();
   }
   return pivot(spider, phase, rewriter, limit);
@@ -427,6 +437,23 @@ namespace {
 // A rule can erase the next operation as well as its root.
 struct Cursor final : RewriterBase::Listener {
   Operation* next = nullptr;
+
+  // A new parallel pair shares both endpoints. Marking one endpoint
+  // suffices if we check both when visiting an H edge. Keep the mark for
+  // the next sweep as the cursor may already have passed the other edge.
+  DenseMap<Value, size_t> recheckThrough;
+  size_t sweep = 0;
+
+  void notifyOperationModified(Operation* op) override {
+    if (auto edge = dyn_cast<EdgeOp>(op)) {
+      recheckThrough[edge.getLhs()] = sweep + 1;
+    }
+  }
+
+  void notifyOperationInserted(Operation* op, OpBuilder::InsertPoint) override {
+    notifyOperationModified(op);
+  }
+
   void notifyOperationErased(Operation* op) override {
     if (op == next) {
       next = op->getNextNode();
@@ -454,7 +481,7 @@ LogicalResult detail::simplifyWithBudget(DiagramOp diagram, int64_t& remaining,
   IRRewriter rewriter(diagram.getContext(), &cursor);
   rewriter.setInsertionPointToEnd(&body.front());
   // A rewrite removes a spider or, at equal spider count, removes edges.
-  // Rescan for changes to use-lists, including newly created edges.
+  // Ordinary edges can fuse after a phase change even if neither end moves.
   size_t limit = MAX_ELIMINATION_DEGREE;
   bool changed;
   do {
@@ -466,7 +493,17 @@ LogicalResult detail::simplifyWithBudget(DiagramOp diagram, int64_t& remaining,
         return failure();
       }
       if (auto edge = dyn_cast<EdgeOp>(op)) {
+        if (edge.getHadamard() &&
+            cursor.recheckThrough.lookup(edge.getLhs()) < cursor.sweep &&
+            cursor.recheckThrough.lookup(edge.getRhs()) < cursor.sweep) {
+          continue;
+        }
         if (failed(simplifyEdge(edge, rewriter))) {
+          // A later rewrite may make room for the scalar of an H pair.
+          if (diagram.getSqrt2Power() <
+              std::numeric_limits<int64_t>::min() + 2) {
+            cursor.recheckThrough[edge.getLhs()] = cursor.sweep + 1;
+          }
           continue;
         }
       } else {
@@ -478,6 +515,7 @@ LogicalResult detail::simplifyWithBudget(DiagramOp diagram, int64_t& remaining,
       --remaining;
       changed = true;
     }
+    ++cursor.sweep;
     if (!changed && retry && limit < MAX_TRACE_DEGREE) {
       limit *= 2;
       changed = true;

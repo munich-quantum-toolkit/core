@@ -854,6 +854,11 @@ VerificationVerdict detail::verifyOverlap(DiagramOp left, DiagramOp right,
         return Equivalent;
       }
     }
+    // Reduce the trace once before summing it or cloning it for bindings.
+    if (failed(detail::simplifyWithBudget(right, remaining, stop,
+                                          /*retry=*/true))) {
+      return Inconclusive;
+    }
     if (auto result = parityTrace(right, target, remaining, stop, minGap);
         result != Inconclusive) {
       return result;
@@ -861,20 +866,6 @@ VerificationVerdict detail::verifyOverlap(DiagramOp left, DiagramOp right,
     if (refuteAtBinding(right, target, remaining, stop,
                         [minGap](int64_t) { return minGap; })) {
       return NotEquivalent;
-    }
-    // A different elimination order can hide a proof. Retry only after
-    // the usual reductions and binding trials leave the trace undecided.
-    // shortcut: skip dense traces until pivoting can limit edge growth.
-    // A per-wire bound still admits independent copies of a small circuit.
-    constexpr size_t maxTraceEdgesPerQubit = 128;
-    const auto before = remaining;
-    if (remaining > 0 && !stop.stop_requested() &&
-        llvm::range_size(right.getBody().getOps<EdgeOp>()) <=
-            maxTraceEdgesPerQubit * width &&
-        succeeded(detail::simplifyWithBudget(right, remaining, stop,
-                                             /*retry=*/true)) &&
-        remaining != before) {
-      return parityTrace(right, target, remaining, stop, minGap);
     }
     return Inconclusive;
   };

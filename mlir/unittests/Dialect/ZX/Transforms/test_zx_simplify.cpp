@@ -175,6 +175,41 @@ TEST(ZXSimplify, OppositePhasesOnTheSameParityCancel) {
   }
 }
 
+TEST(ZXSimplify, ComplementaryParitiesContributeOneGlobalPhase) {
+  MLIRContext context;
+  context.loadDialect<zx::ZXDialect>();
+  auto moduleOp = parseSourceString<ModuleOp>(R"mlir(
+    zx.diagram params ["theta"] sqrt2_pow 2 {
+      %u = zx.z(pi)
+      %v = zx.z
+      %a = zx.z(theta)
+      %b = zx.z(theta)
+      %x = zx.z(pi/4)
+      %y = zx.z(pi/4)
+      zx.edge %u - H - %x
+      zx.edge %u - H - %y
+      zx.edge %u - H - %a
+      zx.edge %v - H - %x
+      zx.edge %v - H - %y
+      zx.edge %v - H - %b
+    }
+  )mlir",
+                                              &context);
+  ASSERT_TRUE(moduleOp);
+  auto diagram = *moduleOp->getOps<zx::DiagramOp>().begin();
+  int64_t budget = 100;
+  ASSERT_TRUE(
+      succeeded(zx::detail::simplifyWithBudget(diagram, budget, {}, true)));
+  ASSERT_TRUE(succeeded(verify(diagram)));
+  // For each x and y, exactly one of a and b contributes theta.
+  auto theta = diagram.getScalarCoefficients().getAs<IntegerAttr>("theta");
+  ASSERT_TRUE(theta);
+  EXPECT_EQ(theta.getInt(), 2);
+  EXPECT_EQ(diagram.getSqrt2Power(), 0);
+  EXPECT_EQ(diagram.getScalarPiEighths(), 0);
+  EXPECT_EQ(llvm::range_size(diagram.getBody().getOps<zx::ZSpiderOp>()), 2);
+}
+
 TEST(ZXSimplify, ResumesAfterExhaustionAndRetriesOverflow) {
   MLIRContext context;
   context.loadDialect<zx::ZXDialect>();
@@ -186,10 +221,18 @@ TEST(ZXSimplify, ResumesAfterExhaustionAndRetriesOverflow) {
       zx.edge %a - %b
       zx.edge %b - %c
     }
+    zx.diagram sqrt2_pow -9223372036854775808 {
+      %a = zx.z(pi/4)
+      %b = zx.z(pi/4)
+      zx.edge %a - H - %b
+      zx.edge %b - H - %a
+      %c = zx.z
+    }
   )mlir",
                                               &context);
   ASSERT_TRUE(moduleOp);
-  auto diagram = *moduleOp->getOps<zx::DiagramOp>().begin();
+  auto diagrams = moduleOp->getOps<zx::DiagramOp>();
+  auto diagram = *diagrams.begin();
   std::stop_source stop;
   stop.request_stop();
   int64_t remaining = 10;
@@ -211,5 +254,11 @@ TEST(ZXSimplify, ResumesAfterExhaustionAndRetriesOverflow) {
   EXPECT_EQ(diagram.getSqrt2Power(), 2);
   EXPECT_EQ(diagram.getScalarPiEighths(), 0);
   EXPECT_TRUE(diagram.getScalarCoefficients().empty());
+
+  // Removing the isolated spider makes room to cancel the two H edges.
+  auto parallel = *std::next(diagrams.begin());
+  ASSERT_TRUE(succeeded(zx::simplifyZX(parallel, 10)));
+  EXPECT_TRUE(parallel.getBody().getOps<zx::EdgeOp>().empty());
+  EXPECT_EQ(parallel.getSqrt2Power(), std::numeric_limits<int64_t>::min());
 }
 } // namespace
