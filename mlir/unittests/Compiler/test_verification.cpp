@@ -632,6 +632,34 @@ TEST(CompilerVerification, AccountsForUnitarityOfResolvedPowers) {
 
 constexpr auto READOUT = qco::VerificationRelation::TerminalProbabilities;
 
+TEST(CompilerVerification, LocalizedPhaseAfterRepeatedBasisChanges) {
+  // Each pair of T gates implements S, and S H S H S = exp(i pi/4) H.
+  const std::string pairs = "for int i in [0:11] { h q; h q; } ";
+  const auto prefix =
+      "qubit[49] q; for int j in [0:48] { t q[j]; t q[j]; h q[j]; "
+      "t q[j]; t q[j]; h q[j]; t q[j]; t q[j]; } " +
+      pairs;
+  std::string phase = "ctrl(48) @ z q[0]";
+  for (size_t i = 1; i < 49; ++i) {
+    phase += ", q[" + std::to_string(i) + "]";
+  }
+  phase += ';';
+  auto a = fromQASM("qubit[49] q; h q; " + pairs + phase);
+  auto b = fromQASM(prefix + phase);
+  ASSERT_TRUE(succeeded(a));
+  ASSERT_TRUE(succeeded(b));
+  const qco::VerificationOptions options{.method = Method::Alternating};
+  EXPECT_EQ(value(verify(*a, *b, options)).verdict,
+            Verdict::EquivalentUpToGlobalPhase);
+  // Moving the phase flips the sign of two diagonal entries.
+  auto changed = fromQASM(prefix + "x q[0]; " + phase + " x q[0];");
+  ASSERT_TRUE(succeeded(changed));
+  const auto result = value(verify(*a, *changed, options));
+  ASSERT_EQ(result.verdict, Verdict::NotEquivalent);
+  ASSERT_TRUE(result.distance);
+  EXPECT_NEAR(*result.distance, std::sqrt(8. / std::exp2(49.)), 1e-12);
+}
+
 TEST(CompilerVerification, ChecksReadoutAfterRepeatedHadamards) {
   // Each pair acts as identity. Rounding affects only the diagonal of H†H.
   auto source = fromQASM("qubit q; bit c; c = measure q;");
