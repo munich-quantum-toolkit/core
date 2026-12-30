@@ -58,7 +58,10 @@ extensions = [
 ]
 
 llms_txt_markdown_docinfo = True
-llms_txt_description = f"MQT Core {release} provides C++20 and Python libraries for quantum computing."
+llms_txt_description = (
+    f"MQT Core {release} compiles and optimizes quantum programs with MLIR. "
+    "It maps circuits to target devices and runs them on simulators and quantum hardware through QDMI."
+)
 # Build Markdown after HTML to reuse its doctrees and native API output.
 llms_txt_build_parallel = False
 # sphinx-llm preserves the * and / signature separators as inline code.
