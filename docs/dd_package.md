@@ -150,11 +150,9 @@ Request `VerificationMethod.ZX` to use ZX on concrete programs. ZX applies the
 same tolerance to every assignment. Set `tolerance=0` to compare stored angles
 exactly.
 
-For terminal measurements, you can ask whether the programs give the same joint
-probabilities for the returned bits on every allowed input. This is a form of
-_partial equivalence_ {cite:p}`chenPartialEquivalenceChecking2022`. A phase
-change just before measurement in the computational basis leaves these
-probabilities unchanged.
+For terminal measurements, compare the joint probabilities of returned bits
+{cite:p}`chenPartialEquivalenceChecking2022`. A phase change just before
+measurement in the computational basis leaves these probabilities unchanged.
 
 ```{code-cell} ipython3
 from mqt.core.mlir import VerificationRelation
@@ -187,41 +185,24 @@ execution limits can give `INCONCLUSIVE`. For `UNSUPPORTED` or `INCONCLUSIVE`,
 `result.diagnostic` gives the checker's explanation when available. Use the
 verdict to make decisions, as diagnostic wording can change.
 
+The alternating checker combines gates from one program and adjoints from the
+other in a single DD so that matching gates can cancel early
+{cite:p}`burgholzerAdvancedEquivalenceChecking2021`. On larger coherent
+comparisons, automatic verification can search for a counterexample in parallel.
+
+When some inputs are fixed to zero, the second worker first tries all zeros, all
+ones, and all plus on the active free qubits. A superposition can reveal a
+relative phase {cite:p}`burgholzerRandomStimuliGeneration2021`. For example, $I$
+and $Z$ agree up to phase on each basis state but send $\ket{+}$ to orthogonal
+states. If no probe refutes equivalence, the worker constructs the two maps on
+the allowed inputs. Set `max_simulation_samples=0` to skip the probes.
+
 For repeated checks, convert to QCO once. Verification borrows QCO programs and
 lowers other inputs without optimization. Use separate program objects for
 concurrent calls. Set `workers=1` to disable parallel checking within a call.
 Numerical verification shares the DD worker budget with sampling. ZX runs on the
 calling thread and does not reserve a DD worker. The step and qubit limits do
 not bound the time or memory of a single DD operation.
-
-### How the DD checker compares programs
-
-For coherent comparisons, `VerificationMethod.CONSTRUCTION` builds a separate DD
-for each program. `VerificationMethod.ALTERNATING` combines gates from one
-program with the adjoints of gates from the other in a single DD
-{cite:p}`burgholzerAdvancedEquivalenceChecking2021`. Matching gates can then
-cancel before either full matrix is built. MQT Core works backward from the
-outputs and restricts the resulting comparison to the inputs allowed by
-`zero_inputs`. This method requires every wire to be a program qubit.
-
-On larger coherent comparisons, automatic verification can search for a
-counterexample while the alternating checker runs. A superposition can reveal a
-relative phase that goes unnoticed when testing basis states individually
-{cite:p}`burgholzerRandomStimuliGeneration2021`. For example, the identity and Z
-gates agree up to phase on each of $\ket{0}$ and $\ket{1}$, but send $\ket{+}$
-to orthogonal states.
-
-When some inputs are fixed to zero, the second worker first tries all zeros, all
-ones, and all plus on the active free qubits. If none refutes equivalence, it
-constructs the two maps on the allowed inputs. Set `max_simulation_samples=0` to
-skip the probes.
-
-For terminal readout, the checker compares the measurement effects for the
-selected bits. Each effect determines the probability of one joint outcome for
-every input. When all inputs are free and the measured wires align up to a
-permutation, the checker can instead test whether the product of one program and
-the other's adjoint mixes states with different outcomes. These criteria
-correspond to Theorems 1 and 2 of {cite:t}`chenPartialEquivalenceChecking2022`.
 
 ## Memory and Cache Growth
 
@@ -249,42 +230,38 @@ memory but can slow down workloads that reuse many distinct results.
 
 ## How do Quantum Decision Diagrams Work?
 
-A decision diagram represents a large vector or matrix by splitting it into
-smaller parts and sharing repeated parts. Complex edge weights let two parts
-share a subgraph even when one is a scalar multiple of the other
-{cite:p}`millerQMDDDecisionDiagram2006,niemannQMDDsEfficientQuantum2016`. The
-following examples show how this works for quantum states and operations.
+A decision diagram splits a vector or matrix into smaller parts. Complex edge
+weights let parts that differ only by a scalar factor share a subgraph
+{cite:p}`millerQMDDDecisionDiagram2006,niemannQMDDsEfficientQuantum2016`.
 
 :::{dropdown} Background and further reading
-Binary decision diagrams share subgraphs to represent Boolean functions
-{cite:p}`bryantGraphbasedAlgorithmsBoolean1986,bryantSymbolicBooleanManipulation1992,wegenerBranchingProgramsBinary2000`.
-Variants relax the variable order or change the decomposition
-{cite:p}`gergovEfficientBooleanManipulation1994,drechslerEfficientRepresentationManipulation1994`,
-allow non-Boolean values {cite:p}`baharAlgebraicDecisionDiagrams1993`, or
-represent families of sets {cite:p}`minatoZerosuppressedBDDsSet1993`.
 
-For an overview of DDs in quantum computing, see
-{cite:p}`willeDecisionDiagramsQuantum2023,willeToolsQuantumComputing2022`. Other
-representations use tensor networks {cite:p}`hongTensorNetworkBased2020` or
-share states related by local invertible maps
-{cite:p}`vinkhuijzenLIMDDDecisionDiagram2021`.
-
-- **Simulation.** Gate-level simulators can represent the state as a DD
-  {cite:p}`viamontesImprovingGatelevelSimulation2003`. The cost can depend on
-  how the simulator partitions the circuit and orders the operations
-  {cite:p}`burgholzerHybridSchrodingerFeynmanSimulation2021,burgholzerSimulationPathsQuantum2022`.
-  Other applications include approximation and noise models
+- **Classical DDs.** Binary DDs
+  {cite:p}`bryantGraphbasedAlgorithmsBoolean1986,bryantSymbolicBooleanManipulation1992,wegenerBranchingProgramsBinary2000`,
+  variable ordering and decomposition
+  {cite:p}`gergovEfficientBooleanManipulation1994,drechslerEfficientRepresentationManipulation1994`,
+  algebraic DDs {cite:p}`baharAlgebraicDecisionDiagrams1993`, and
+  zero-suppressed DDs {cite:p}`minatoZerosuppressedBDDsSet1993`.
+- **Quantum DDs.** Overviews
+  {cite:p}`willeDecisionDiagramsQuantum2023,willeToolsQuantumComputing2022`,
+  tensor networks {cite:p}`hongTensorNetworkBased2020`, and local invertible
+  maps {cite:p}`vinkhuijzenLIMDDDecisionDiagram2021`.
+- **Simulation.** Gate-level simulation
+  {cite:p}`viamontesImprovingGatelevelSimulation2003`, circuit partitioning and
+  simulation paths
+  {cite:p}`burgholzerHybridSchrodingerFeynmanSimulation2021,burgholzerSimulationPathsQuantum2022`,
+  approximation and noise models
   {cite:p}`hillmichApproximatingDecisionDiagrams2022,grurlNoiseawareQuantumCircuit2023`,
   mixed-dimensional circuits {cite:p}`matoMixeddimensionalQuantumCircuit2023`,
   and Hamiltonian simulation {cite:p}`sanderHamiltonianSimulationDecision2023`.
-- **Synthesis.** DDs can guide the synthesis of quantum circuits
+- **Synthesis.** Quantum circuits
   {cite:p}`abdollahiAnalysisSynthesisQuantum2006,niemannEfficientSynthesisQuantum2014`,
   reversible circuits
   {cite:p}`soekenSynthesisReversibleCircuits2012,zulehnerOnepassDesignReversible2018,adarshSyReCSynthesizerMQT2022`,
   and qudit state preparation {cite:p}`matoMixeddimensionalQuditState2024`.
-- **Verification.** Applications include checking quantum circuits
-  {cite:p}`wangXQDDbasedVerificationMethod2008`, verifying synthesis results
-  {cite:p}`smithQuantumLogicSynthesis2019`, and comparing dynamic circuits
+- **Verification.** Quantum circuits
+  {cite:p}`wangXQDDbasedVerificationMethod2008`, synthesis results
+  {cite:p}`smithQuantumLogicSynthesis2019`, and dynamic circuits
   {cite:p}`hongEquivalenceCheckingDynamic2021`.
 :::
 
@@ -692,10 +669,9 @@ Again, some interesting properties to point out:
 ### Fundamental Operations on Decision Diagrams
 
 DD operations recursively split computations along the graph structure and cache
-shared subproblems. Sections 3.1 and 3.2 of
-{cite:t}`willeDecisionDiagramsQuantum2023` describe this approach for Kronecker
-products, addition, and multiplication. The examples use vectors, but the same
-recursive approach extends to matrices.
+shared subproblems {cite:p}`willeDecisionDiagramsQuantum2023`. Their cost
+depends on the distinct subproblems visited and the size of the result. The
+examples use vectors, but the same recursive approach extends to matrices.
 
 Use vectors with the same number of qubits for addition, inner products, and
 fidelity. If two nonzero vectors have different widths, Python raises
@@ -760,10 +736,9 @@ again (accumulating the results of the recursive computations). More precisely,
 
 where the dashed nodes represent the respective successor decision diagrams. The
 cost depends on the distinct weighted subproblems and the resulting DD. Even two
-compact inputs can produce an exponentially large sum because addition can
-remove common factors {cite:p}`vinkhuijzenLIMDDDecisionDiagram2021`. The
-[product-state example](#compact-inputs-can-have-a-large-sum) illustrates the
-effect on the node count.
+compact inputs can produce an
+[exponentially large sum](#compact-inputs-can-have-a-large-sum)
+{cite:p}`vinkhuijzenLIMDDDecisionDiagram2021`.
 
 #### Matrix-Vector Multiplication
 

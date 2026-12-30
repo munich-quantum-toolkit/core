@@ -388,12 +388,11 @@ use the coupling graph to avoid routing a dense block.
 
 ### CNOT-phase resynthesis
 
-The default QCO pipeline uses GraySynth
-{cite:p}`amyControlledNOTComplexityControlledNOTPhase2019` to share parity
-computations when this saves CNOTs without increasing wire depth. For OpenQASM 3
-programs with helpers, an additional pass after inlining lets fusion merge
-rotations across call boundaries. The explicit `resynthesize-cnot-phase` pass
-also optimizes nested blocks and can increase depth. Target compilation compares
+The default QCO pipeline shares CNOT-phase computations when this saves CNOTs
+without increasing wire depth. For OpenQASM 3 programs with helpers, an
+additional pass after inlining lets fusion merge rotations across call
+boundaries. The explicit `resynthesize-cnot-phase` pass also optimizes nested
+blocks and can increase depth. Target compilation compares
 [native circuits](target_compilation.md#cnot-phase-resynthesis) after lowering.
 
 ## Verify compilation
@@ -423,12 +422,9 @@ tolerance is `1e-10`. See
 [verification semantics](../dd_package.md#verify-a-compiled-program) for limits
 and the standalone API.
 
-Placement and routing can change which device qubit carries each program qubit.
-To compare coherent programs, the verifier uses the input and output layouts to
-match corresponding wires {cite:p}`burgholzerVerifyingResultsIBM2020`. Terminal
-measurements already identify the device qubits they read.
-
-Use `verify=True` during compilation if optimization can remove idle qubits. The
+For coherent comparisons, the verifier uses the input and output layouts to
+match wires after routing {cite:p}`burgholzerVerifyingResultsIBM2020`. Use
+`verify=True` during compilation if optimization can remove idle qubits. The
 compiler retains their original positions for this check. A later check of the
 exported program alone may lack that information.
 

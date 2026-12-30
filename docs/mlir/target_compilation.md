@@ -709,15 +709,16 @@ regardless of the number of blocks.
 
 ### CNOT-phase resynthesis
 
-After early decomposition, GraySynth looks for shared parities that save CNOTs.
-When it finds a shorter network, the compiler compares that network with the
-original. The compiler also tries canceling commuting controlled gates before
-routing. This can save SWAPs for interactions that would disappear after native
-synthesis. Logical Clifford rewrites can expose or hide shared parities, so each
-logical network gets this opportunity. The connected candidate goes directly to
-mapping. If a separate Clifford rewrite exists and the source exceeds the
-64-qubit parity window, only the fully rewritten circuit undergoes phase
-synthesis and the separate cancellation trial is skipped.
+After early decomposition, GraySynth
+{cite:p}`amyControlledNOTComplexityControlledNOTPhase2019` looks for shared
+parities that save CNOTs. When it finds a shorter network, the compiler compares
+that network with the original. The compiler also tries canceling commuting
+controlled gates before routing. This can save SWAPs for interactions that would
+disappear after native synthesis. Logical Clifford rewrites can expose or hide
+shared parities, so each logical network gets this opportunity. The connected
+candidate goes directly to mapping. If a separate Clifford rewrite exists and
+the source exceeds the 64-qubit parity window, only the fully rewritten circuit
+undergoes phase synthesis and the separate cancellation trial is skipped.
 
 On an explicit coupling graph, the compiler can focus the search on a single
 Clifford rewrite. It must save more than one two-qubit gate per program qubit
@@ -856,15 +857,12 @@ The mapper saves the SWAP sequences found by each trial and replays the winner
 without repeating the searches. The extra storage scales with the wire records
 and saved SWAPs.
 
-To move between two given layouts, the mapper uses the token swapping algorithm
-of {cite:t}`miltzowApproximationHardnessToken2016`. Each token represents a
-qubit that must reach its destination site through SWAPs between adjacent sites.
-
-The two arms of an `if` must exit with the same layout. The mapper finds one
-SWAP sequence between their layouts and splits it at the midpoint. One arm
-applies the first half and the other applies the remaining SWAPs in reverse. The
-layouts determine the direction of the search, so exchanging the arms keeps the
-same meeting point. A loop restores its entry layout for the next iteration.
+The two arms of an `if` must exit with the same layout. The mapper uses the
+token swapping algorithm of {cite:t}`miltzowApproximationHardnessToken2016` to
+find a SWAP sequence between their layouts and splits it at the midpoint. One
+arm applies the first half and the other applies the remaining SWAPs in reverse.
+The layouts determine the direction of the search, so exchanging the arms keeps
+the same meeting point. A loop restores its entry layout for the next iteration.
 When the entry block has no two-qubit gates and its only control flow is
 `scf.for`, the mapper skips the backward traversal. It would leave the starting
 layout unchanged.

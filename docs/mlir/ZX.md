@@ -31,11 +31,11 @@ zx.diagram sqrt2_pow -2 {
 The rules fuse adjacent spiders, remove identities and loops, commute Pauli
 phases, and combine equal parities. Local complementation and pivoting eliminate
 internal Clifford spiders
-{cite:p}`duncanGraphtheoreticSimplificationQuantum2020`. Figure 2 of
-{cite:t}`sutcliffeProcedurallyOptimisedZXDiagram2024` shows the scalar factors
-for both rules. To limit graph growth, local complementation requires at most
-eight neighbors. Pivoting allows eight per endpoint in addition to the pivot
-edge. The simplifier skips rewrites whose scalar or phase would overflow.
+{cite:p}`duncanGraphtheoreticSimplificationQuantum2020`. For the scalar factors,
+see Figure 2 of {cite:t}`sutcliffeProcedurallyOptimisedZXDiagram2024`. To limit
+graph growth, local complementation requires at most eight neighbors. Pivoting
+allows eight per endpoint in addition to the pivot edge. The simplifier skips
+rewrites whose scalar or phase would overflow.
 
 `simplifyZX(diagram, maxRewrites)` changes the diagram in place. Success means
 that no rule applies. A negative budget or exhaustion before convergence returns
@@ -47,16 +47,12 @@ simplification.
 ## Check equivalence
 
 Use [program verification](../dd_package.md#verify-a-compiled-program) to
-compare compiler inputs. Automatic selection chooses ZX when either input
-declares a named `f64` angle and neither input has explicit bindings. Parameter
-IDs must match even for unused angles. The checker uses `mqt.input_id` when
-present and otherwise the input name.
-
-The checker keeps angles symbolic so that a single simplification can prove
-equivalence for every assignment. For example, two opposite rotations about the
-same axis cancel even when their angle is unknown. Section 4.1 of
-{cite:t}`pehamEquivalenceCheckingParameterized2023` describes how to apply ZX
-rules to symbolic phases.
+compare compiler inputs. ZX can check all parameter values at once by
+simplifying symbolic phases {cite:p}`pehamEquivalenceCheckingParameterized2023`.
+Automatic selection chooses ZX when either input declares a named `f64` angle
+and neither input has explicit bindings. Parameter IDs must match even for
+unused angles. The checker uses `mqt.input_id` when present and otherwise the
+input name.
 
 Program verification follows
 [direct calls and counted loops](Conversions.md#qco-to-zx). It also accepts
@@ -230,8 +226,8 @@ the joint distribution. For example, a Bell pair yields only 00 or 11, whereas
 measuring two independent $|+\rangle$ states gives all four outcomes.
 
 For each program map $A$ and outcome $y$, let $\Pi_y$ select the output rows
-that report $y$. The two programs agree on all joint probabilities exactly when
-their effects $A^\dagger \Pi_y A$ agree for every $y$ (Theorem 1 of
+that report $y$. Two programs agree on the joint distribution exactly when their
+effects $A^\dagger \Pi_y A$ agree for every $y$ (Theorem 1 of
 {cite:t}`chenPartialEquivalenceChecking2022`). ZX keeps one open wire for each
 selected bit that adds a constraint. For example, if both programs copy one
 measurement to several destinations, one wire suffices for all those copies.
