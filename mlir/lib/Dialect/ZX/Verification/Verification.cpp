@@ -211,7 +211,7 @@ static bool traceTooSmall(DiagramOp miter, int64_t target, double minGap) {
       return true;
     }
     // An isolated spider contributes |cos(phase/2)|. A free phase can
-    // reach π. Otherwise 1 - cos(x/2) >= x²/32 for 0 <= x <= π.
+    // reach π. Use the fourth-order Taylor bound on cos(x/2) for 0 <= x <= π.
     return llvm::any_of(spiders, [minGap](ZSpiderOp z) {
       if (!z.getCoefficients().empty()) {
         return true;
@@ -231,7 +231,7 @@ static bool traceTooSmall(DiagramOp miter, int64_t target, double minGap) {
       // Allow for rounding the sum, the π constant and the period.
       const double x = std::abs(std::remainder(phase, 2 * pi)) -
                        (std::abs(offset) + 1.) * 0x1p-48;
-      return x > 0. && x * x / 32 > minGap;
+      return x > 0. && x * x * (48. - x * x) / 384. > minGap;
     });
   }
 

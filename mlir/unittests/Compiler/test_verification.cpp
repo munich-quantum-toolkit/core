@@ -145,7 +145,7 @@ TEST(CompilerVerification, BoundsPhaseRoundingForAllBindings) {
   EXPECT_EQ(value(verify(*direct, *shifted)).verdict, Verdict::Equivalent);
   EXPECT_EQ(value(verify(*direct, *shifted, {.tolerance = 0.})).verdict,
             Verdict::NotEquivalent);
-  auto changed = fromQASM(decl + "p(a + 0.01) q; z q;");
+  auto changed = fromQASM(decl + "p(a + 0.00021) q; z q;");
   ASSERT_TRUE(succeeded(changed));
   EXPECT_EQ(value(verify(*direct, *changed, {.tolerance = 1e-4})).verdict,
             Verdict::NotEquivalent);
@@ -154,6 +154,18 @@ TEST(CompilerVerification, BoundsPhaseRoundingForAllBindings) {
   EXPECT_NE(value(verify(*direct, *nearby, {.tolerance = 1e-4})).verdict,
             Verdict::NotEquivalent);
   EXPECT_EQ(value(verify(*direct, *nearby)).verdict, Verdict::NotEquivalent);
+}
+
+TEST(CompilerVerification, MatchesControlledPhasesWithTheirHalfAngles) {
+  const std::string decl = "qubit[2] q; ";
+  auto source = fromQASM(decl + "cp(pi/4) q[0], q[1]; cp(pi/8) q[1], q[0];");
+  auto expanded = fromQASM(decl + R"(
+    p(pi/8) q[0]; cx q[0], q[1]; p(-pi/8) q[1]; cx q[0], q[1]; p(pi/8) q[1];
+    p(pi/16) q[1]; cx q[1], q[0]; p(-pi/16) q[0]; cx q[1], q[0]; p(pi/16) q[0];
+  )");
+  ASSERT_TRUE(succeeded(source) && succeeded(expanded));
+  EXPECT_EQ(value(verify(*source, *expanded, {.method = Method::ZX})).verdict,
+            Verdict::Equivalent);
 }
 
 TEST(CompilerVerification, PreservesTheRelativeSignOfAFullTurn) {

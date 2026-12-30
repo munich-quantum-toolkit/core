@@ -92,14 +92,21 @@ tolerance is `1e-10`. Set `tolerance=0` for exact verification of the stored
 angles. For example, a phase of `1e-14` radians differs from the identity
 exactly but lies within the default tolerance.
 
-A positive tolerance lets ZX split each literal offset into a multiple of
-$\pi/4$ and a rounded remainder. The parameter coefficients stay exact. Each
-primitive contributes at most its absolute angle change to the operator norm
-error. Unitary composition and projection preserve this bound, so the sum over
-both expanded circuits bounds the normalized distance. A controlled rotation
-takes its half-angle before phase reduction. This keeps the relative sign of a
-full turn. The bound covers ideal real parameter expressions, not rounding on a
-downstream device.
+ZX and DD verification use the same distance tolerance. The DD package also has
+a separate tolerance for comparing individual weights. Its default, $2^{-42}$,
+is the grid spacing in radians for ZX phase remainders. Changing the DD weight
+tolerance does not change ZX verification.
+
+For a positive tolerance, ZX separates multiples of $\pi/4$ from literal
+offsets. It also recognizes odd multiples of $\pi/8$ when the primitive needs no
+further division. A controlled phase rounds on twice the grid spacing so that
+its half-angles match an explicit decomposition. The parameter coefficients stay
+exact. Each primitive contributes at most its absolute angle change to the
+operator norm error. Unitary composition and projection preserve this bound, so
+the sum over both expanded circuits bounds the normalized distance. A controlled
+rotation takes its half-angle before phase reduction. This keeps the relative
+sign of a full turn. The bound covers ideal real parameter expressions, not
+rounding on a downstream device.
 
 ZX accepts a match only when the accumulated error fits the tolerance. For joint
 readout it charges twice the error because the map occurs twice in each effect.
