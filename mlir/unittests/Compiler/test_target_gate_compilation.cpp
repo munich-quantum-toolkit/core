@@ -18,6 +18,7 @@
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/MQT/Utils/Modifiers.h"
+#include "mqt/Dialect/MQT/Utils/Parameters.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
@@ -56,6 +57,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
+#include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/LogicalResult.h"
 
@@ -1005,6 +1007,119 @@ TEST_F(CompilerPipelineTest, ChecksEachNativeRotationAtItsOwnAxis) {
       TargetEnvironment(target, makePayloadSpecification()))));
   EXPECT_EQ(program->inspect().numTwoQubitGates, 2U);
   expectStaticUnitaryEqual(expected.module(), program->module(), 2);
+}
+
+TEST_F(CompilerPipelineTest, WrapsAnglesIntoNativeBounds) {
+  using Capability = CompilerTarget::OperationCapability;
+  using Bounds = Capability::ParameterBounds;
+  constexpr double pi = std::numbers::pi;
+  struct Gate {
+    StringRef name;
+    size_t arity;
+    std::vector<std::optional<Bounds>> bounds;
+  };
+  constexpr Bounds signedTurn{-pi, pi};
+  constexpr Bounds turn{0., 2. * pi};
+  constexpr Bounds half{0., pi};
+  const std::vector<std::vector<Gate>> gateSets{
+      {
+          {"r", 1, {half, turn}},
+          {"rz", 1, {Bounds{-6. * pi, 6. * pi}}},
+          {"rxx", 2, {signedTurn}},
+      },
+      {{"r", 1, {Bounds{-pi, 0.}, signedTurn}}, {"rzz", 2, {turn}}},
+      {
+          {"rx", 1, {signedTurn}},
+          {"rz", 1, {Bounds{0.3, 0.3 + 2. * pi}}},
+          {"cz", 2, {}},
+      },
+      {
+          {"u", 1, {half, signedTurn, turn}},
+          {"ryy", 2, {Bounds{12000., 12007.}}},
+      },
+  };
+  const auto makeTarget = [](ArrayRef<Gate> gates, bool bounded) {
+    std::vector<Capability> operations;
+    for (const auto& [name, arity, bounds] : gates) {
+      operations.push_back(llvm::cantFail(Capability::create(
+          name.str(), arity, bounds.size(), {}, std::nullopt, std::nullopt, {},
+          std::nullopt,
+          bounded ? bounds : std::vector<std::optional<Bounds>>{})));
+    }
+    operations.push_back(llvm::cantFail(Capability::create("gphase", 0, 1)));
+    return llvm::cantFail(CompilerTarget::create(
+        2, CompilerTarget::Connectivity::allToAll(),
+        CompilerTarget::NativeOperations::fromOperations(operations)));
+  };
+  auto input = QCProgram::fromOpenQASMString(R"(OPENQASM 3.1;
+include "stdgates.inc";
+input float[64] a;
+input float[64] b;
+ry(-0.3) $0;
+rz(7.4) $0;
+rx(-2.5) $0;
+rxx(-0.7) $0, $1;
+ry(3.9) $1;
+rzz(5.1) $1, $0;
+u3(-1.2, 4.5, -0.4) $1;
+barrier $0, $1;
+r(-0.7, 1e20) $0;
+rz(1e20) $1;
+barrier $0, $1;
+ry(a) $0;
+rz(b) $0;
+rx(a) $0;
+rzz(a) $0, $1;
+rx(b) $1;
+rz(a) $1;
+barrier $0, $1;
+r(a, b) $0;
+)");
+  MQT_ASSERT_SUCCESS(input);
+  auto original = std::move(*input).intoQCO();
+  ASSERT_TRUE(succeeded(original));
+  for (const auto& [index, gates] : llvm::enumerate(gateSets)) {
+    SCOPED_TRACE(index);
+    auto program = original->copy();
+    ASSERT_TRUE(succeeded(program.synthesizeForTarget(TargetEnvironment(
+        makeTarget(gates, true), makePayloadSpecification()))));
+    auto unbounded = original->copy();
+    ASSERT_TRUE(succeeded(unbounded.synthesizeForTarget(TargetEnvironment(
+        makeTarget(gates, false), makePayloadSpecification()))));
+    EXPECT_EQ(program.inspect().numSingleQubitGates,
+              unbounded.inspect().numSingleQubitGates);
+    EXPECT_EQ(program.inspect().numTwoQubitGates,
+              unbounded.inspect().numTwoQubitGates);
+    for (const auto& [a, b] : {
+             std::pair{0., 0.},
+             std::pair{-0.37, 1.2},
+             std::pair{pi, -pi},
+             std::pair{-2.9, 9.7},
+             std::pair{1e300, -1e20},
+             std::pair{-0.7, 1e20},
+         }) {
+      SCOPED_TRACE(a);
+      auto expected = original->copy();
+      auto bound = program.copy();
+      ASSERT_TRUE(succeeded(expected.bindParameters({{"a", a}, {"b", b}})));
+      ASSERT_TRUE(succeeded(bound.bindParameters({{"a", a}, {"b", b}})));
+      expectStaticUnitaryEqual(expected.module(), bound.module(), 2);
+      bound.module().walk([&](qco::UnitaryOpInterface gate) {
+        for (const auto& native : gates) {
+          if (gate.getBaseSymbol() != native.name) {
+            continue;
+          }
+          for (const auto [i, bounds] : llvm::enumerate(native.bounds)) {
+            const auto angle =
+                ::mlir::mqt::valueToConstantDouble(gate.getParameter(i));
+            ASSERT_TRUE(angle.has_value());
+            EXPECT_GE(*angle, bounds->first);
+            EXPECT_LE(*angle, bounds->second);
+          }
+        }
+      });
+    }
+  }
 }
 
 TEST_F(CompilerPipelineTest, NativeRotationsWithRuntimeAxisSurviveCXBasis) {

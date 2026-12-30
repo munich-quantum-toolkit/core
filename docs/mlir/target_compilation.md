@@ -1269,6 +1269,12 @@ For example, an RZZ gate that supports angles from 0 to π/2 radians, inclusive,
 reports `[0, π/2]`. An RX gate that supports only −π/2 and π/2 radians reports
 `[−π/2, −π/2, π/2, π/2]`, with one pair of equal bounds for each angle.
 
+For uncontrolled rotations the compiler wraps constant and runtime angles after
+synthesis and tracks the global phase. A full turn ($2\pi$) suffices if rounding
+within that turn costs at most $10^{-12}$ radians. The first angle of R and U
+only needs $[0, \pi]$ or $[-\pi, 0]$ if the other angles cover a full turn. For
+example, $R(-\theta, \phi) = R(\theta, \phi + \pi)$.
+
 An unbound angle can use a native operation when its entire known range fits the
 reported domain. For a two-qubit Pauli rotation with a native angle range of
 $[0, \pi/2]$, the compiler reduces the runtime angle modulo $\pi$ and uses the

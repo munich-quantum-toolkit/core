@@ -264,6 +264,13 @@ public:
     [[nodiscard]] bool acceptsParameter(size_t index,
                                         std::optional<double> value) const;
 
+    /// Check a constant, or the entire known range of an SSA value.
+    [[nodiscard]] bool acceptsRange(size_t index,
+                                    const mqt::FloatParameter& parameter) const;
+
+    /// Can synthesis satisfy the bounds by wrapping this angle?
+    [[nodiscard]] bool canWrap(size_t index) const;
+
     /// Return all supported ordered placements, or empty for general support.
     [[nodiscard]] llvm::ArrayRef<SiteTuple> siteTuples() const noexcept;
 
@@ -603,11 +610,23 @@ public:
                      nullptr) const;
 
   /// Return whether a QCO operation is supported without knowing its sites.
+  ///
+  /// Angles that only need wrapping count as supported. Native synthesis wraps
+  /// them before checking conformance.
   [[nodiscard]] bool supports(::mlir::Operation* operation) const;
 
   /// Return whether a QCO operation is supported on ordered target sites.
   [[nodiscard]] bool supports(::mlir::Operation* operation,
                               llvm::ArrayRef<SiteId> sites) const;
+
+  /// Check native support, optionally recording a fallback for angle wrapping.
+  [[nodiscard]] bool
+  conforms(::mlir::Operation* operation,
+           std::optional<llvm::ArrayRef<SiteId>> sites,
+           const OperationCapability** fallback = nullptr) const;
+
+  /// Whether some capability can require wrapping angles.
+  [[nodiscard]] bool wrapsAngles() const noexcept;
 
   /// Return whether a recognized gate is supported by the target.
   ///
@@ -615,7 +634,7 @@ public:
   /// Square-root iSWAP also accepts XXPlusYY(-pi/2, 0).
   [[nodiscard]] bool supports(GateKind gate) const;
 
-  /// Whether a gate accepts arbitrary parameters at every legal placement.
+  /// Whether a gate covers arbitrary parameters at every legal placement.
   [[nodiscard]] bool supportsUnrestricted(GateKind gate) const;
 
   /// Return whether a recognized gate is supported on ordered target sites.
@@ -683,10 +702,6 @@ private:
              Connectivity connectivity, NativeOperations nativeOperations,
              std::optional<DurationUnit> durationUnit, std::optional<double> dt,
              bool deviceConstraints = true);
-
-  [[nodiscard]] bool
-  supportsImpl(::mlir::Operation* operation,
-               std::optional<llvm::ArrayRef<SiteId>> sites) const;
 
   std::shared_ptr<const Storage> storage_;
 };
