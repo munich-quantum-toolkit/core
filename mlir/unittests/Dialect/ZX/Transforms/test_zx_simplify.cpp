@@ -215,6 +215,7 @@ TEST(ZXSimplify, ResumesAfterExhaustionAndRetriesOverflow) {
   context.loadDialect<zx::ZXDialect>();
   auto moduleOp = parseSourceString<ModuleOp>(R"mlir(
     zx.diagram params ["theta"] {
+      %z = zx.z
       %a = zx.z(9223372036854775807*theta/2)
       %b = zx.z(theta/2)
       %c = zx.z(-9223372036854775808*theta/2)
@@ -240,8 +241,9 @@ TEST(ZXSimplify, ResumesAfterExhaustionAndRetriesOverflow) {
       zx::detail::simplifyWithBudget(diagram, remaining, stop.get_token())));
   EXPECT_EQ(remaining, 10);
   // a + b overflows. Once b + c fuses the remaining sum fits.
-  EXPECT_TRUE(failed(zx::simplifyZX(diagram, 1)));
+  EXPECT_TRUE(failed(zx::simplifyZX(diagram, 2)));
   ASSERT_TRUE(succeeded(verify(diagram)));
+  EXPECT_EQ(diagram.getSqrt2Power(), 2);
   EXPECT_TRUE(llvm::hasSingleElement(diagram.getBody().getOps<zx::EdgeOp>()));
   for (auto z : diagram.getBody().getOps<zx::ZSpiderOp>()) {
     auto theta = z.getCoefficients().getAs<IntegerAttr>("theta");
@@ -251,7 +253,7 @@ TEST(ZXSimplify, ResumesAfterExhaustionAndRetriesOverflow) {
   ASSERT_TRUE(succeeded(zx::simplifyZX(diagram, 10)));
   ASSERT_TRUE(succeeded(verify(diagram)));
   EXPECT_TRUE(diagram.getBody().getOps().empty());
-  EXPECT_EQ(diagram.getSqrt2Power(), 2);
+  EXPECT_EQ(diagram.getSqrt2Power(), 4);
   EXPECT_EQ(diagram.getScalarPiEighths(), 0);
   EXPECT_TRUE(diagram.getScalarCoefficients().empty());
 

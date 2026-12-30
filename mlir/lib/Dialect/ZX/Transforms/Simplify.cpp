@@ -22,6 +22,7 @@
 #include "mlir/Support/LogicalResult.h"
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
@@ -45,7 +46,7 @@ static Value otherEnd(EdgeOp edge, Value node) {
 }
 
 static Value otherEnd(OpOperand& use) {
-  return use.getOwner()->getOperand(1U - use.getOperandNumber());
+  return otherEnd(cast<EdgeOp>(use.getOwner()), use.get());
 }
 
 static int64_t constantPhase(ZSpiderOp spider) {
@@ -55,24 +56,33 @@ static int64_t constantPhase(ZSpiderOp spider) {
   return llvm::mod(spider.getPiEighths(), PHASE_PERIOD);
 }
 
-static LogicalResult adjustScalar(Operation* anchor, int64_t delta,
-                                  int64_t phaseShift = 0) {
-  if (delta == 0 && phaseShift == 0) {
+namespace {
+// Accumulate the normalization exponent without interning an integer
+// attribute per rewrite. Keep completed rewrites on early exit too.
+struct Rewriter final : IRRewriter {
+  DiagramOp diagram;
+  int64_t power;
+
+  explicit Rewriter(DiagramOp op, RewriterBase::Listener* listener)
+      : IRRewriter(op.getContext(), listener), diagram(op),
+        power(op.getSqrt2Power()) {}
+  ~Rewriter() override { diagram.setSqrt2Power(power); }
+
+  LogicalResult adjustScalar(int64_t delta, int64_t phaseShift = 0) {
+    int64_t next = 0;
+    if (llvm::AddOverflow(power, delta, next) != 0) {
+      return failure();
+    }
+    power = next;
+    if (phaseShift != 0) {
+      diagram.setScalarPiEighths(
+          (diagram.getScalarPiEighths() % PHASE_PERIOD + phaseShift) %
+          PHASE_PERIOD);
+    }
     return success();
   }
-  auto diagram = cast<DiagramOp>(anchor->getParentOp());
-  int64_t power = 0;
-  if (llvm::AddOverflow(diagram.getSqrt2Power(), delta, power) != 0) {
-    return failure();
-  }
-  diagram.setSqrt2Power(power);
-  if (phaseShift != 0) {
-    diagram.setScalarPiEighths(
-        (diagram.getScalarPiEighths() % PHASE_PERIOD + phaseShift) %
-        PHASE_PERIOD);
-  }
-  return success();
-}
+};
+} // namespace
 
 static void shiftPhase(ZSpiderOp spider, int64_t shift) {
   if (shift != 0) {
@@ -105,7 +115,7 @@ static FailureOr<Neighbors> hadamardNeighbors(ZSpiderOp spider, size_t limit,
   return neighbors;
 }
 
-static void eraseSpider(IRRewriter& rewriter, ZSpiderOp spider) {
+static void eraseSpider(Rewriter& rewriter, ZSpiderOp spider) {
   auto node = spider.getNode();
   while (!node.use_empty()) {
     rewriter.eraseOp(*node.user_begin());
@@ -136,23 +146,30 @@ static void shorterFirst(Value& x, Value& y) {
   }
 }
 
-static LogicalResult simplifyEdge(EdgeOp edge, IRRewriter& rewriter) {
+// A boundary has one use, so a loop or parallel pair joins only spiders.
+static EdgeOp parallelEdge(EdgeOp edge) {
+  auto x = edge.getLhs();
+  auto y = edge.getRhs();
+  shorterFirst(x, y);
+  for (auto* op : x.getUsers()) {
+    auto other = cast<EdgeOp>(op);
+    if (other != edge && otherEnd(other, x) == y && other.getHadamard()) {
+      return other;
+    }
+  }
+  return {};
+}
+
+static LogicalResult simplifyEdge(EdgeOp edge, Rewriter& rewriter) {
   Value x = edge.getLhs();
   Value y = edge.getRhs();
-  shorterFirst(x, y);
-  auto lhs = x.getDefiningOp<ZSpiderOp>();
-  auto rhs = y.getDefiningOp<ZSpiderOp>();
-  if (!lhs || !rhs) {
-    return failure();
-  }
-
-  if (lhs == rhs) {
+  if (x == y) {
     // H[x,x] = (-1)^x / sqrt(2). An ordinary loop contributes one.
     if (edge.getHadamard()) {
-      if (failed(adjustScalar(edge, -1))) {
+      if (failed(rewriter.adjustScalar(-1))) {
         return failure();
       }
-      shiftPhase(lhs, PI_PHASE);
+      shiftPhase(x.getDefiningOp<ZSpiderOp>(), PI_PHASE);
     }
     rewriter.eraseOp(edge);
     return success();
@@ -160,15 +177,19 @@ static LogicalResult simplifyEdge(EdgeOp edge, IRRewriter& rewriter) {
 
   if (edge.getHadamard()) {
     // Two parallel H entries contribute 1/2 for all label assignments.
-    for (auto& use : x.getUses()) {
-      auto other = cast<EdgeOp>(use.getOwner());
-      if (other != edge && otherEnd(use) == y && other.getHadamard() &&
-          succeeded(adjustScalar(edge, -2))) {
-        rewriter.eraseOp(other);
-        rewriter.eraseOp(edge);
-        return success();
-      }
+    auto other = parallelEdge(edge);
+    if (!other || failed(rewriter.adjustScalar(-2))) {
+      return failure();
     }
+    rewriter.eraseOp(other);
+    rewriter.eraseOp(edge);
+    return success();
+  }
+
+  shorterFirst(x, y);
+  auto lhs = x.getDefiningOp<ZSpiderOp>();
+  auto rhs = y.getDefiningOp<ZSpiderOp>();
+  if (!lhs || !rhs) {
     return failure();
   }
 
@@ -192,7 +213,7 @@ static LogicalResult simplifyEdge(EdgeOp edge, IRRewriter& rewriter) {
 
 static LogicalResult substitute(ZSpiderOp center, EdgeOp join,
                                 ZSpiderOp flipped, ZSpiderOp survivor,
-                                bool retry, IRRewriter& rewriter) {
+                                bool retry, Rewriter& rewriter) {
   // Substitution adds no edges, so the retry can use its full limit.
   const auto limit = retry ? MAX_TRACE_DEGREE : MAX_ELIMINATION_DEGREE;
   auto targets = hadamardNeighbors(flipped, limit, join);
@@ -202,7 +223,7 @@ static LogicalResult substitute(ZSpiderOp center, EdgeOp join,
 
   // H Z(pi) H is X. Substituting 1-x for the flipped bit contributes
   // its phase to the scalar and a pi shift at each remaining H neighbor.
-  auto diagram = cast<DiagramOp>(center->getParentOp());
+  auto diagram = rewriter.diagram;
   auto original = angle(flipped);
   AngleSum phase;
   AngleSum scalar;
@@ -234,7 +255,7 @@ static LogicalResult substitute(ZSpiderOp center, EdgeOp join,
 }
 
 static LogicalResult complement(ZSpiderOp spider, int64_t phase,
-                                IRRewriter& rewriter, size_t limit) {
+                                Rewriter& rewriter, size_t limit) {
   auto neighbors = hadamardNeighbors(spider, limit);
   if (failed(neighbors)) {
     return failure();
@@ -243,7 +264,8 @@ static LogicalResult complement(ZSpiderOp spider, int64_t phase,
   const int64_t sign = phase == 4 ? 1 : -1;
   // The center contributes sqrt(2) exp(±i pi/4). Account for the d
   // removed and d(d-1)/2 new normalized H edges (arXiv:2403.10964).
-  if (failed(adjustScalar(spider, (degree - 1) * (degree - 2) / 2, 2 * sign))) {
+  if (failed(
+          rewriter.adjustScalar((degree - 1) * (degree - 2) / 2, 2 * sign))) {
     return failure();
   }
   for (auto [index, lhs] : llvm::enumerate(*neighbors)) {
@@ -256,8 +278,8 @@ static LogicalResult complement(ZSpiderOp spider, int64_t phase,
   return success();
 }
 
-static LogicalResult pivot(ZSpiderOp lhs, int64_t lhsPhase,
-                           IRRewriter& rewriter, size_t limit) {
+static LogicalResult pivot(ZSpiderOp lhs, int64_t lhsPhase, Rewriter& rewriter,
+                           size_t limit) {
   auto node = lhs.getNode();
   if (node.hasNUsesOrMore(limit + 2)) {
     return failure();
@@ -288,8 +310,8 @@ static LogicalResult pivot(ZSpiderOp lhs, int64_t lhsPhase,
     const auto q = static_cast<int64_t>(right->size());
     // The two labels sum to 2*(-1)^((L+lhsPi)*(R+rhsPi)) for neighbor
     // parities L and R. A shared neighbor contributes a self-loop.
-    if (failed(adjustScalar(
-            edge, (p - 1) * (q - 1),
+    if (failed(rewriter.adjustScalar(
+            (p - 1) * (q - 1),
             lhsPhase == PI_PHASE && rhsPhase == PI_PHASE ? PI_PHASE : 0))) {
       continue;
     }
@@ -312,7 +334,7 @@ static LogicalResult pivot(ZSpiderOp lhs, int64_t lhsPhase,
 // A Pauli spider with d H edges enforces even (0) or odd (π) parity,
 // scaled by sqrt(2)^(2-d). Try the even constraints first.
 static LogicalResult reduceParity(ZSpiderOp center, int64_t phase,
-                                  IRRewriter& rewriter, bool retry,
+                                  Rewriter& rewriter, bool retry,
                                   size_t limit) {
   const auto isConstraint = [limit](int64_t angle) {
     return angle == 0 || (limit > MAX_ELIMINATION_DEGREE && angle == PI_PHASE);
@@ -352,7 +374,7 @@ static LogicalResult reduceParity(ZSpiderOp center, int64_t phase,
       if (retry) {
         // XOR the support and parity into the other constraint. At most one
         // new edge replaces the shared edges, each normalized by 1/√2.
-        if (failed(adjustScalar(peer, lhs ? delta : delta - 2))) {
+        if (failed(rewriter.adjustScalar(lhs ? delta : delta - 2))) {
           continue;
         }
         shiftPhase(peer, phase);
@@ -367,7 +389,7 @@ static LogicalResult reduceParity(ZSpiderOp center, int64_t phase,
         }
         return success();
       }
-      if (failed(adjustScalar(center, delta))) {
+      if (failed(rewriter.adjustScalar(delta))) {
         return failure();
       }
       eraseSpider(rewriter, peer);
@@ -389,7 +411,7 @@ static LogicalResult reduceParity(ZSpiderOp center, int64_t phase,
   return failure();
 }
 
-static LogicalResult simplifySpider(ZSpiderOp spider, IRRewriter& rewriter,
+static LogicalResult simplifySpider(ZSpiderOp spider, Rewriter& rewriter,
                                     bool retry, size_t limit) {
   auto node = spider.getNode();
   const auto phase = constantPhase(spider);
@@ -400,7 +422,7 @@ static LogicalResult simplifySpider(ZSpiderOp spider, IRRewriter& rewriter,
     return failure();
   }
   if (phase == 0 && node.use_empty()) {
-    if (failed(adjustScalar(spider, 2))) {
+    if (failed(rewriter.adjustScalar(2))) {
       return failure();
     }
     rewriter.eraseOp(spider);
@@ -434,30 +456,58 @@ static LogicalResult simplifySpider(ZSpiderOp spider, IRRewriter& rewriter,
 }
 
 namespace {
-// A rule can erase the next operation as well as its root.
-struct Cursor final : RewriterBase::Listener {
-  Operation* next = nullptr;
+// Keep candidates in diagram order. A rewrite can erase any of them,
+// and the rewriter appends new operations at the end of the block.
+struct Candidates final : RewriterBase::Listener {
+  DenseMap<Operation*, unsigned> index;
+  SmallVector<Operation*> ops;
+  llvm::BitVector active;
 
-  // A new parallel pair shares both endpoints. Marking one endpoint
-  // suffices if we check both when visiting an H edge. Keep the mark for
-  // the next sweep as the cursor may already have passed the other edge.
-  DenseMap<Value, size_t> recheckThrough;
-  size_t sweep = 0;
-
-  void notifyOperationModified(Operation* op) override {
-    if (auto edge = dyn_cast<EdgeOp>(op)) {
-      recheckThrough[edge.getLhs()] = sweep + 1;
+  explicit Candidates(Block& block) {
+    const auto size = static_cast<unsigned>(block.getOperations().size());
+    index.reserve(size);
+    ops.reserve(size);
+    active.reserve(size);
+    for (auto& op : block) {
+      append(&op);
     }
   }
 
-  void notifyOperationInserted(Operation* op, OpBuilder::InsertPoint) override {
-    notifyOperationModified(op);
+  void append(Operation* op) {
+    index.try_emplace(op, static_cast<unsigned>(ops.size()));
+    ops.push_back(op);
+    active.push_back(true);
   }
 
   void notifyOperationErased(Operation* op) override {
-    if (op == next) {
-      next = op->getNextNode();
+    const auto i = index.at(op);
+    active.reset(i);
+    ops[i] = nullptr;
+    index.erase(op);
+  }
+
+  void notifyOperationReplaced(Operation*, ValueRange replacement) override {
+    // Fusion and substitution can turn a non-Clifford phase into a Clifford.
+    active.set(index.at(replacement.front().getDefiningOp()));
+  }
+
+  void notifyOperationModified(Operation* op) override {
+    auto edge = dyn_cast<EdgeOp>(op);
+    if (!edge || !edge.getHadamard()) {
+      return;
     }
+    // A changed H edge can form a loop or a parallel pair.
+    // Revisit both edges in diagram order.
+    auto other = parallelEdge(edge);
+    if (other) {
+      active.set(index.at(other));
+    }
+    active[index.at(op)] = other || edge.getLhs() == edge.getRhs();
+  }
+
+  void notifyOperationInserted(Operation* op, OpBuilder::InsertPoint) override {
+    append(op);
+    notifyOperationModified(op);
   }
 };
 } // namespace
@@ -476,51 +526,51 @@ LogicalResult detail::simplifyWithBudget(DiagramOp diagram, int64_t& remaining,
   if (body.empty() || body.front().empty()) {
     return success();
   }
-
-  Cursor cursor;
-  IRRewriter rewriter(diagram.getContext(), &cursor);
+  Candidates candidates(body.front());
+  Rewriter rewriter(diagram, &candidates);
   rewriter.setInsertionPointToEnd(&body.front());
-  // A rewrite removes a spider or, at equal spider count, removes edges.
-  // Ordinary edges can fuse after a phase change even if neither end moves.
   size_t limit = MAX_ELIMINATION_DEGREE;
-  bool changed;
-  do {
-    changed = false;
-    cursor.next = &body.front().front();
-    while (auto* op = cursor.next) {
-      cursor.next = op->getNextNode();
+  auto& active = candidates.active;
+  while (active.any()) {
+    const auto before = remaining;
+    // Appending an edge can invalidate bit iterators. Read the next bit
+    // after each rewrite so we also visit new edges in this round.
+    for (int bit = active.find_first(); bit >= 0;
+         bit = active.find_next(static_cast<unsigned>(bit))) {
+      const auto i = static_cast<unsigned>(bit);
       if (remaining == 0 || stop.stop_requested()) {
         return failure();
       }
+      auto* op = candidates.ops[i];
       if (auto edge = dyn_cast<EdgeOp>(op)) {
-        if (edge.getHadamard() &&
-            cursor.recheckThrough.lookup(edge.getLhs()) < cursor.sweep &&
-            cursor.recheckThrough.lookup(edge.getRhs()) < cursor.sweep) {
-          continue;
-        }
         if (failed(simplifyEdge(edge, rewriter))) {
-          // A later rewrite may make room for the scalar of an H pair.
-          if (diagram.getSqrt2Power() <
-              std::numeric_limits<int64_t>::min() + 2) {
-            cursor.recheckThrough[edge.getLhs()] = cursor.sweep + 1;
+          // A scalar underflow can clear after another rewrite.
+          if (edge.getHadamard() &&
+              rewriter.power >= std::numeric_limits<int64_t>::min() + 2) {
+            active.reset(i);
           }
           continue;
         }
       } else {
         auto spider = dyn_cast<ZSpiderOp>(op);
-        if (!spider || failed(simplifySpider(spider, rewriter, retry, limit))) {
+        // Clifford shifts preserve non-Clifford phases.
+        if (!spider || constantPhase(spider) % 4 != 0) {
+          active.reset(i);
+          continue;
+        }
+        if (failed(simplifySpider(spider, rewriter, retry, limit))) {
           continue;
         }
       }
       --remaining;
-      changed = true;
     }
-    ++cursor.sweep;
-    if (!changed && retry && limit < MAX_TRACE_DEGREE) {
+    if (remaining == before) {
+      if (!retry || limit == MAX_TRACE_DEGREE) {
+        break;
+      }
       limit *= 2;
-      changed = true;
     }
-  } while (changed && !body.front().empty());
+  }
   return success();
 }
 } // namespace mlir::zx
