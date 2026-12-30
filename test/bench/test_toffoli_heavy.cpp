@@ -16,12 +16,12 @@
 
 #include "gtest/gtest.h"
 
+#include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <string>
 #include <system_error>
 
 namespace mqt::bench {
@@ -73,16 +73,15 @@ TEST(ToffoliHeavy, RoundTripsJSON) {
   const auto restored = test::fromManifest<ToffoliHeavy>(manifest);
   EXPECT_EQ(toManifestJSON(restored), manifest);
   EXPECT_EQ(restored.options().triples, 5U);
-  EXPECT_NE(manifest.find(R"("model":"toffoli_heavy")"), std::string::npos);
-  EXPECT_NE(manifest.find(R"("parameters":{"triples":5})"), std::string::npos);
+  EXPECT_TRUE(llvm::StringRef(manifest).contains(R"("model":"toffoli_heavy")"));
+  EXPECT_TRUE(
+      llvm::StringRef(manifest).contains(R"("parameters":{"triples":5})"));
 }
 
 TEST(ToffoliHeavy, DescribesJSONSchema) {
   const auto schema = llvm::cantFail(describeBenchmarkJSON("toffoli-heavy"));
-  EXPECT_NE(
-      schema.find(
-          R"("triples":{"default":2,"maximum":3074457345618258602,"minimum":1,"type":"integer"})"),
-      std::string::npos);
+  EXPECT_TRUE(llvm::StringRef(schema).contains(
+      R"("triples":{"default":2,"maximum":3074457345618258602,"minimum":1,"type":"integer"})"));
 }
 
 TEST(ToffoliHeavy, RejectsInvalidJSONParameters) {
