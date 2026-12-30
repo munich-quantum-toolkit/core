@@ -533,7 +533,8 @@ private:
 
 /// Parsed programs accepted by the default compiler pipeline.
 /// Use QCProgram::fromOpenQASMString() for OpenQASM source.
-using CompilerInput = std::variant<QCProgram, QCOProgram, JeffProgram>;
+using CompilerInput =
+    std::variant<QCProgram, QCOProgram, JeffProgram, QIRProgram>;
 
 /// The program variants returned by the default compiler pipeline.
 using CompilerProgram =

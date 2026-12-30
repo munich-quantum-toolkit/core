@@ -513,15 +513,8 @@ programFromInput(PythonInputTypes& types, const nb::handle program,
   }
   if (nb::isinstance<mlir::QIRProgram>(program)) {
     auto value = copiedOrConsumed(nb::cast<mlir::QIRProgram&>(program), copy);
-    const auto context = value.context();
-    const nb::gil_scoped_release release;
     const auto format = qirOutputFormat(value.profile());
-    return {
-        .program = withDiagnostics<nb::exception_type::runtime_error>(
-            context.get(), "cannot import QIR",
-            [&] { return std::move(value).intoQC(); }),
-        .format = format,
-    };
+    return {.program = std::move(value), .format = format};
   }
   if (nb::hasattr(program, "__fspath__")) {
     const auto path = nb::cast<std::filesystem::path>(program);
