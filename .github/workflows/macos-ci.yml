@@ -1,5 +1,9 @@
 name: macOS CI
 on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+    paths:
+      - ".github/workflows/macos-ci.yml"
   workflow_dispatch:
 
 permissions: {}
