@@ -16,7 +16,6 @@
 #include "Programs.h"
 #include "VQEUtils.h"
 
-#include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Support/LLVM.h"
 
@@ -40,9 +39,7 @@ SmallVector<Value> vqeAnsatz(qc::QCProgramBuilder& builder,
   auto qubits = builder.allocQubitRegisterStorage(size, "qubits");
   auto result =
       builder.allocClassicalBitRegister(size, benchmark.output().name);
-  detail::prepareVQEAnsatz(builder, qubits, benchmark, [&](Value index) {
-    return tensor::ExtractOp::create(builder, thetas, index);
-  });
+  detail::prepareVQEAnsatz(builder, qubits, benchmark, thetas);
   builder.measureQubitRegister(qubits, result, size);
   return {result};
 }

@@ -14,10 +14,13 @@
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
+#include "mlir/Dialect/Tensor/IR/Tensor.h"
+#include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Support/LLVM.h"
 
-#include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/Support/Casting.h"
 
 #include <cstdint>
 
@@ -68,30 +71,28 @@ static void entangle(qc::QCProgramBuilder& builder, Value qubits, int64_t size,
 }
 
 void prepareVQEAnsatz(qc::QCProgramBuilder& builder, Value qubits,
-                      const VQEAnsatz& benchmark,
-                      const function_ref<Value(Value)>& readAngle) {
+                      const VQEAnsatz& benchmark, Value angles) {
   const auto& options = benchmark.options();
   const auto size = static_cast<int64_t>(options.qubits);
   const auto stride = size * static_cast<int64_t>(options.rotationsPerQubit());
   const auto count = static_cast<int64_t>(benchmark.numParameters());
   auto zero = builder.indexConstant(0);
   auto width = builder.indexConstant(size);
-  builder.scfFor(zero, count, stride, [&](Value offset) {
-    auto afterFirst =
-        arith::CmpIOp::create(builder, arith::CmpIPredicate::ne, offset, zero);
-    builder.scfIf(afterFirst, [&] {
-      entangle(builder, qubits, size, options.entanglement);
-    });
+  const auto rotate = [&](Value offset) {
     builder.scfFor(zero, width, 1, [&](Value iv) {
       auto qubit = builder.loadQubit(qubits, iv);
-      auto first = arith::AddIOp::create(builder, offset, iv);
-      const auto angle = [&](int64_t block) {
+      auto first =
+          builder.createOrFold<arith::AddIOp>(builder.getLoc(), iv, offset);
+      const auto angle = [&](int64_t block) -> Value {
         Value index = first;
         if (block != 0) {
           index = arith::AddIOp::create(builder, first,
                                         builder.indexConstant(block * size));
         }
-        return readAngle(index);
+        if (isa<MemRefType>(angles.getType())) {
+          return memref::LoadOp::create(builder, angles, index);
+        }
+        return tensor::ExtractOp::create(builder, angles, index);
       };
       switch (options.rotation) {
       case VQERotation::RY:
@@ -111,6 +112,11 @@ void prepareVQEAnsatz(qc::QCProgramBuilder& builder, Value qubits,
         break;
       }
     });
+  };
+  rotate(zero);
+  builder.scfFor(stride, count, stride, [&](Value offset) {
+    entangle(builder, qubits, size, options.entanglement);
+    rotate(offset);
   });
 }
 

@@ -62,9 +62,7 @@ SmallVector<Value> vqe(qc::QCProgramBuilder& builder, const VQE& benchmark) {
     builder.scfFor(zero, width, one, [&](Value i) {
       builder.reset(builder.loadQubit(qubits, i));
     });
-    detail::prepareVQEAnsatz(builder, qubits, ansatz, [&](Value index) {
-      return memref::LoadOp::create(builder, angles, index);
-    });
+    detail::prepareVQEAnsatz(builder, qubits, ansatz, angles);
     auto xBasis =
         arith::CmpIOp::create(builder, arith::CmpIPredicate::eq, basis, one);
     builder.scfIf(xBasis, [&] {

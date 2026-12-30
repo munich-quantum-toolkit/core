@@ -10,10 +10,6 @@
 
 #pragma once
 
-#include "mlir/Support/LLVM.h"
-
-#include "llvm/ADT/STLFunctionalExtras.h"
-
 namespace mlir {
 class Value;
 
@@ -28,12 +24,8 @@ class VQEAnsatz;
 namespace detail {
 
 /// Prepare the trial state on a register initialized to zero.
-///
-/// The callback reads angles in radians by layer, rotation, then qubit.
-void prepareVQEAnsatz(
-    mlir::qc::QCProgramBuilder& builder, mlir::Value qubits,
-    const VQEAnsatz& benchmark,
-    const mlir::function_ref<mlir::Value(mlir::Value index)>& readAngle);
+void prepareVQEAnsatz(mlir::qc::QCProgramBuilder& builder, mlir::Value qubits,
+                      const VQEAnsatz& benchmark, mlir::Value angles);
 
 } // namespace detail
 } // namespace mqt::bench
