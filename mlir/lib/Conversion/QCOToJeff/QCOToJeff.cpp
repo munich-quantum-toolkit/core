@@ -554,17 +554,14 @@ static LogicalResult cleanUp(ModuleOp moduleOp, StringRef entryPointName) {
   uint16_t entryPoint = 0;
   for (auto [index, function] :
        llvm::enumerate(moduleOp.getOps<func::FuncOp>())) {
-    if (index > std::numeric_limits<uint16_t>::max()) {
-      return moduleOp.emitError(
-          "too many functions for the jeff function table");
+    // Each function adds a string, so this also bounds the function index.
+    if (!std::in_range<uint16_t>(strings.size())) {
+      return moduleOp.emitError("too many strings for the jeff string table");
     }
     strings.emplace_back(function.getSymName());
     if (function.getSymName() == entryPointName) {
       entryPoint = static_cast<uint16_t>(index);
     }
-  }
-  if (strings.size() > size_t{std::numeric_limits<uint16_t>::max()} + 1) {
-    return moduleOp.emitError("too many strings for the jeff string table");
   }
 
   OpBuilder builder(moduleOp.getContext());
@@ -579,9 +576,9 @@ static LogicalResult cleanUp(ModuleOp moduleOp, StringRef entryPointName) {
   moduleOp->setAttr("jeff.toolVersion",
                     builder.getStringAttr(MQT_CORE_VERSION));
 
-  moduleOp->setAttr("jeff.version", builder.getIntegerAttr(uint16Type, 0));
-  moduleOp->setAttr("jeff.versionMinor", builder.getIntegerAttr(uint16Type, 3));
-  moduleOp->setAttr("jeff.versionPatch", builder.getIntegerAttr(uint16Type, 0));
+  moduleOp->setAttr("jeff.version", builder.getUI32IntegerAttr(0));
+  moduleOp->setAttr("jeff.versionMinor", builder.getUI32IntegerAttr(3));
+  moduleOp->setAttr("jeff.versionPatch", builder.getUI32IntegerAttr(0));
 
   return success();
 }
