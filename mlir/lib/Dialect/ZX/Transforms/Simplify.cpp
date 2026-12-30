@@ -42,6 +42,10 @@ static Value otherEnd(EdgeOp edge, Value node) {
   return edge.getLhs() == node ? edge.getRhs() : edge.getLhs();
 }
 
+static Value otherEnd(OpOperand& use) {
+  return use.getOwner()->getOperand(1U - use.getOperandNumber());
+}
+
 static int64_t constantPhase(ZSpiderOp spider) {
   if (spider.getRadianOffsetAttr() || !spider.getCoefficients().empty()) {
     return -1;
@@ -82,12 +86,12 @@ static FailureOr<Neighbors> hadamardNeighbors(ZSpiderOp spider, size_t limit,
                                               bool allowPorts = false) {
   Neighbors neighbors;
   auto node = spider.getNode();
-  for (auto* user : node.getUsers()) {
-    auto edge = cast<EdgeOp>(user);
+  for (auto& use : node.getUses()) {
+    auto edge = cast<EdgeOp>(use.getOwner());
     if (edge == excluded) {
       continue;
     }
-    auto neighbor = otherEnd(edge, node);
+    auto neighbor = otherEnd(use);
     if (!edge.getHadamard() || neighbor == node ||
         (!allowPorts && !neighbor.getDefiningOp<ZSpiderOp>()) ||
         (excluded && neighbor == otherEnd(excluded, node)) ||
@@ -117,28 +121,25 @@ static void setPhase(ZSpiderOp spider, int64_t eighths, Angle phase) {
   spider.setRadianOffsetAttr(phase.radians);
 }
 
-// Every parallel edge occurs in both use-lists, in either orientation.
-// Stop as soon as the shorter list ends.
-static EdgeOp parallelHadamard(EdgeOp edge) {
-  for (auto [left, right] :
-       llvm::zip(edge.getLhs().getUsers(), edge.getRhs().getUsers())) {
-    for (auto [user, opposite] : {
-             std::pair{left, edge.getRhs()},
-             std::pair{right, edge.getLhs()},
-         }) {
-      auto other = cast<EdgeOp>(user);
-      if (other != edge && other.getHadamard() &&
-          (other.getLhs() == opposite || other.getRhs() == opposite)) {
-        return other;
-      }
-    }
+// Moving or searching the shorter use-list limits work on high-degree spiders.
+static void shorterFirst(Value& x, Value& y) {
+  auto left = x.use_begin();
+  auto right = y.use_begin();
+  while (left != x.use_end() && right != y.use_end()) {
+    ++left;
+    ++right;
   }
-  return {};
+  if (left != x.use_end()) {
+    std::swap(x, y);
+  }
 }
 
 static LogicalResult simplifyEdge(EdgeOp edge, IRRewriter& rewriter) {
-  auto lhs = edge.getLhs().getDefiningOp<ZSpiderOp>();
-  auto rhs = edge.getRhs().getDefiningOp<ZSpiderOp>();
+  Value x = edge.getLhs();
+  Value y = edge.getRhs();
+  shorterFirst(x, y);
+  auto lhs = x.getDefiningOp<ZSpiderOp>();
+  auto rhs = y.getDefiningOp<ZSpiderOp>();
   if (!lhs || !rhs) {
     return failure();
   }
@@ -157,26 +158,18 @@ static LogicalResult simplifyEdge(EdgeOp edge, IRRewriter& rewriter) {
 
   if (edge.getHadamard()) {
     // Two parallel H entries contribute 1/2 for all label assignments.
-    auto other = parallelHadamard(edge);
-    if (!other || failed(adjustScalar(edge, -2))) {
-      return failure();
+    for (auto& use : x.getUses()) {
+      auto other = cast<EdgeOp>(use.getOwner());
+      if (other != edge && otherEnd(use) == y && other.getHadamard() &&
+          succeeded(adjustScalar(edge, -2))) {
+        rewriter.eraseOp(other);
+        rewriter.eraseOp(edge);
+        return success();
+      }
     }
-    rewriter.eraseOp(other);
-    rewriter.eraseOp(edge);
-    return success();
+    return failure();
   }
 
-  // An ordinary edge equates the labels. Move the shorter use-list.
-  auto left = lhs.getNode().user_begin();
-  auto right = rhs.getNode().user_begin();
-  while (left != lhs.getNode().user_end() &&
-         right != rhs.getNode().user_end()) {
-    ++left;
-    ++right;
-  }
-  if (left != lhs.getNode().user_end()) {
-    std::swap(lhs, rhs);
-  }
   const auto eighths =
       lhs.getPiEighths() % PHASE_PERIOD + rhs.getPiEighths() % PHASE_PERIOD;
   if (constantPhase(lhs) >= 0) {
@@ -265,9 +258,9 @@ static LogicalResult pivot(ZSpiderOp lhs, int64_t lhsPhase,
   if (node.hasNUsesOrMore(limit + 2)) {
     return failure();
   }
-  for (auto* user : node.getUsers()) {
-    auto edge = cast<EdgeOp>(user);
-    auto rhs = otherEnd(edge, node).getDefiningOp<ZSpiderOp>();
+  for (auto& use : node.getUses()) {
+    auto edge = cast<EdgeOp>(use.getOwner());
+    auto rhs = otherEnd(use).getDefiningOp<ZSpiderOp>();
     if (!edge.getHadamard() || !rhs || lhs == rhs) {
       continue;
     }
@@ -328,9 +321,10 @@ static LogicalResult reduceParity(ZSpiderOp center, IRRewriter& rewriter,
     return !bit.hasNUsesOrMore(MAX_ELIMINATION_DEGREE + 1);
   });
   for (auto anchor : ArrayRef(bits).take_front(2)) {
-    for (auto* user : anchor.getUsers()) {
-      auto peer =
-          otherEnd(cast<EdgeOp>(user), anchor).getDefiningOp<ZSpiderOp>();
+    for (auto& use : anchor.getUses()) {
+      auto peer = use.getOwner()
+                      ->getOperand(1U - use.getOperandNumber())
+                      .getDefiningOp<ZSpiderOp>();
       if (!peer || peer == center || constantPhase(peer) != 0 ||
           llvm::is_contained(bits, peer.getNode())) {
         continue;
