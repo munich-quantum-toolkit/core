@@ -433,7 +433,7 @@ We recommend [Nox][nox] for development. This Python tool lets you define tasks
 in {code}`noxfile.py` and run them with a single command. For setup, see the
 {ref}`installation guide for developers <development-setup>`.
 
-MQT Core defines the following Nox sessions.
+MQT Core defines the following Nox sessions:
 
 - {code}`tests` to run the Python tests
 - {code}`minimums` to run the Python tests with the minimum dependencies
