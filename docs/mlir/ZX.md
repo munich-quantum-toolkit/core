@@ -40,7 +40,8 @@ failure. Each completed rewrite preserves the map, so you can resume with
 another call. Different diagrams can represent the same map even after
 simplification.
 
-## Check exact equivalence
+(check-exact-equivalence)=
+## Check equivalence
 
 Use [program verification](../dd_package.md#verify-a-compiled-program) to
 compare compiler inputs. Automatic selection chooses ZX when either input
@@ -85,11 +86,34 @@ applying X to that control changes the output.
 Bind parameters for branches or other control flow. Computing angles from an
 induction variable is outside the supported angle arithmetic.
 
-ZX runs on the calling thread and reports no numerical distance. Leave the
-tolerance at its default or set it to zero. A custom positive tolerance gives
-`Unsupported`. For an unsupported or inconclusive result, check the optional
-`diagnostic` field. Compilation errors also include this explanation when
-available.
+ZX runs on the calling thread. It bounds the normalized Frobenius distance
+without computing its value, so `result.distance` is absent. The default
+tolerance is `1e-10`. Set `tolerance=0` for exact verification of the stored
+angles. For example, a phase of `1e-14` radians differs from the identity
+exactly but lies within the default tolerance.
+
+ZX and DD verification use the same distance tolerance. The DD package also has
+a separate tolerance for comparing individual weights. Its default, $2^{-42}$,
+is the grid spacing in radians for ZX phase remainders. Changing the DD weight
+tolerance does not change ZX verification.
+
+For a positive tolerance, ZX separates multiples of $\pi/4$ from literal
+offsets. It also recognizes odd multiples of $\pi/8$ when the primitive needs no
+further division. A controlled phase rounds on twice the grid spacing so that
+its half-angles match an explicit decomposition. The parameter coefficients stay
+exact. Each primitive contributes at most its absolute angle change to the
+operator norm error. Unitary composition and projection preserve this bound, so
+the sum over both expanded circuits bounds the normalized distance. A controlled
+rotation takes its half-angle before phase reduction. This keeps the relative
+sign of a full turn. The bound covers ideal real parameter expressions, not
+rounding on a downstream device.
+
+ZX accepts a match only when the accumulated error fits the tolerance. For joint
+readout it charges twice the error because the map occurs twice in each effect.
+A mismatch requires a lower bound beyond the tolerance. If neither bound decides
+the comparison, ZX returns `Inconclusive`. For an unsupported or inconclusive
+result, check the optional `diagnostic` field. Compilation errors also include
+this explanation when available.
 
 For example, [angle conversion](Conversions.md#qco-to-zx) reports an unresolved
 denominator for `rz(theta / 2)`. For a check over all real parameters, you can
@@ -106,19 +130,19 @@ while summing a residual costs one unit. Set `max_zx_rewrites` in Python or
 
 To compare QCO functions in C++, link `MLIRQCOVerification` and include
 `mqt/Dialect/QCO/Utils/Verification.h`. Call
-`mlir::qco::verify(left, right, {.method = mlir::qco::VerificationMethod::ZX})`
+`mlir::qco::verify(left, right, {.tolerance = 0., .method = mlir::qco::VerificationMethod::ZX})`
 for an exact comparison. The functions must belong to valid modules and have the
 same number of program qubits. Check that the call succeeded before reading the
 verdict.
 
 For example, $H R_Z(\theta) H$ and $R_X(\theta)$ agree exactly. Replacing
 $R_Z(\theta)$ with $P(\theta)$ adds the global phase $e^{i\theta/2}$. The
-checker distinguishes these cases even when the parameter values are unknown. It
-uses exact phases, so even a small synthesis error can change the verdict.
+checker distinguishes these cases even when the parameter values are unknown. At
+zero tolerance even a small synthesis error can change the verdict.
 
 | `mlir::qco::VerificationVerdict` | Meaning                                                                                               |
 | -------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `Equivalent`                     | The functions agree exactly. Require this result if the function may later be controlled.             |
+| `Equivalent`                     | The functions agree within tolerance. Require this result if the function may later be controlled.    |
 | `EquivalentUpToGlobalPhase`      | The functions agree up to a global phase that may depend on the parameters.                           |
 | `NotEquivalent`                  | For some assignment, the functions differ even up to global phase.                                    |
 | `Unsupported`                    | Conversion failed, the interfaces differ or an ancilla does not return to zero.                       |
@@ -141,6 +165,12 @@ and simplifies again. This computes the trace. For isometries on $n$ free
 inputs, $|\operatorname{tr}(L^\dagger R)| = 2^n$ exactly when the functions
 agree up to global phase. If the graph reduces to a scalar of this magnitude,
 its phase distinguishes the two positive verdicts.
+
+For normalized trace magnitude $t$, the squared distance after phase alignment
+is $2(1-t)$. If rounding costs $\epsilon$, rejection requires
+$1-t > (\tau+\epsilon)^2/2$ for tolerance $\tau$. For projected maps, place the
+two leakage components in orthogonal subspaces. This preserves the projected
+overlap. The cleanup proof ensures that both original leakage components vanish.
 
 Even when spiders remain, a strict upper bound on the trace magnitude for some
 parameter assignment refutes equivalence. When the bound is insufficient, the
@@ -165,6 +195,7 @@ $$
 
 Reaching $d$ proves equality up to phase and rules out leakage from either
 program. A smaller overlap can also mean that an ancilla did not return to zero.
+When rounding could hide leakage, ZX checks the original maps without rounding.
 Before reporting a mismatch, ZX checks that each map with ancillas satisfies
 $\operatorname{tr}(A^\dagger A)=d$ for every parameter assignment. Proven
 leakage gives `Unsupported`, even for identical programs. An unfinished proof
@@ -201,9 +232,17 @@ $$
 $$
 
 These inner products are real and nonnegative. Their common value may depend on
-the parameters. A direct match of the simplified graphs up to a scalar also
-suffices because each collection of effects sums to the identity. Both proofs
-require a separate [cleanup check](#clean-ancillas) for any ancillas.
+the parameters. A direct match of the simplified graphs with the same scalar
+magnitude also suffices because every effect is positive semidefinite. Both
+proofs require a separate [cleanup check](#clean-ancillas) for any ancillas.
+
+For a numerical rejection, let $M$ be the largest of the three inner products.
+If any two differ by a fraction $g$ of the larger one, the full spread is at
+least $gM$. Cauchy-Schwarz bounds the spread by $2\sqrt M \lVert E-F\rVert_F$.
+Thus any known inner product $p$ gives a lower bound $g\sqrt{p/d}/(2\sqrt 2)$ on
+the normalized distance before charging rounding. The verifier uses the actual
+scalar power even when a parameter assignment supplies the first known inner
+product.
 
 With all inputs free, ZX uses a single comparison. For maps $L$ and $R$, form
 $M = (R L^\dagger)^T$ by joining the input wires. Each entry connects a right
@@ -250,6 +289,15 @@ autocorrelation proportional to a product of cosines of the spider phases at
 even internal degree and sines at odd internal degree. Non-Clifford phases admit
 a common assignment where every factor is nonzero, making the bound strict.
 
+For a quantitative bound, each fixed non-Clifford multiple of $\pi/8$
+contributes at least $1/4$ in magnitude. A free phase contributes a geometric
+mean of $1/2$ over a common period of the parameters. Averaging the logarithm of
+the product needs no independence. Let $c$ be the resulting lower bound on the
+autocorrelation magnitude for some assignment. For the normalized Walsh
+magnitude $X$, $\mathbb E X^2=1$ and
+$c \le \mathbb E |X^2-1| \le \sqrt{8(1-\mathbb E X)}$. This gives a relative
+deficit of at least $c^2/8$. A fixed radian offset may make this bound vanish.
+
 ### Summing a residual graph
 
 Some controlled gates leave many spiders but very few independent bits. Summing
@@ -281,7 +329,16 @@ each extreme fixes every bit with a nonzero exponent vector. Each remaining bit
 independently contributes $1 \pm e^{i\alpha}$, which cannot vanish. If any
 exponent vector is nonzero, the two extremes are distinct. Their difference
 occurs exactly once in the squared magnitude of the trace. Its coefficient
-survives, ruling out equivalence even up to global phase.
+survives, ruling out exact equivalence even up to global phase.
+
+For a positive tolerance, the checker uses genuine parameter frequencies for
+this argument. Each independent constant contributes magnitude at least
+$2\sin(\pi/16)>1/4$. The extreme cross term is also a Fourier coefficient of the
+nonnegative squared-magnitude deficit, up to sign. Its magnitude therefore
+bounds the mean deficit from below. When enumeration gives a polynomial with a
+common constant offset, Parseval's identity gives the mean squared magnitude
+directly from the sum of squared counts. At some binding the magnitude deficit
+is at least half the mean squared-magnitude deficit.
 
 Both checks handle at most 64 spiders. Enumeration also needs at most 12
 independent bits after parity elimination. Larger graphs and incompatible

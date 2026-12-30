@@ -130,9 +130,9 @@ program can also accept `EQUIVALENT_UP_TO_GLOBAL_PHASE`. Require `EQUIVALENT` if
 the program may later run under quantum control.
 
 With unbound angles, `AUTO` selects the
-[exact ZX checker](mlir/ZX.md#check-exact-equivalence). It compares all real
-assignments of the same parameter IDs. For example, the following identity holds
-for every angle.
+[ZX checker](mlir/ZX.md#check-equivalence). It compares all real assignments of
+the same parameter IDs. For example, the following identity holds for every
+angle.
 
 ```{code-cell} ipython3
 from mqt.core.mlir import verify
@@ -146,9 +146,9 @@ assert result.distance is None
 For concrete programs, `AUTO` uses numerical decision diagrams. Use
 `bind_parameters` to check particular values or `zero_inputs` to fix selected
 program qubits to zero. The numerical verdict applies only to those inputs.
-Request `VerificationMethod.ZX` for an exact comparison of concrete programs. A
-small literal difference can then change the verdict even if a numerical check
-accepts it.
+Request `VerificationMethod.ZX` to use ZX on concrete programs. ZX applies the
+same tolerance to every assignment. Set `tolerance=0` to compare stored angles
+exactly.
 
 For terminal measurements, compare the joint probabilities of returned bits. A
 phase change just before measurement in the computational basis leaves these
@@ -173,7 +173,7 @@ assert result.verdict == VerificationVerdict.EQUIVALENT
 Use `observed_outputs=[(0, 1)]` to check only bit 1 of the first result.
 Unselected register bits may be undefined at return. An empty selection checks
 all bits. Readout equivalence says nothing about the remaining quantum state.
-[Exact ZX readout](mlir/ZX.md#joint-terminal-readout) accepts `zero_inputs` and
+[ZX readout](mlir/ZX.md#joint-terminal-readout) accepts `zero_inputs` and
 requires clean ancillas. Resets and measurement-dependent control give
 `UNSUPPORTED`.
 

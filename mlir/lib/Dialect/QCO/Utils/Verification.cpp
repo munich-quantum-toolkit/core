@@ -1499,6 +1499,9 @@ verifyZX(func::FuncOp left, func::FuncOp right,
     return VerificationResult{Verdict::Unsupported};
   }
   zx::detail::Lowering visit{.limits = limits};
+  if (options.tolerance > 0.) {
+    visit.error = 0.;
+  }
   if (!options.zeroInputs.empty()) {
     visit.zeroInputs.resize(a.inputs.size());
     if (failed(markZeroInputs(left, options.zeroInputs, visit.zeroInputs))) {
@@ -1538,13 +1541,14 @@ verifyZX(func::FuncOp left, func::FuncOp right,
     return VerificationResult{Verdict::Inconclusive};
   }
   zx::detail::Readout mask;
+  const bool differentLabels = readout && !sameLabels(leftBits, rightBits);
   if (readout) {
     if (failed(checkOutputs(left, leftBits, options)) ||
         failed(checkOutputs(right, rightBits, options))) {
       return failure();
     }
     mask.fixed = !options.zeroInputs.empty();
-    mask.mismatch = !sameLabels(leftBits, rightBits);
+    mask.mismatch = differentLabels;
     if (!mask.mismatch) {
       const auto width = static_cast<unsigned>(a.inputs.size());
       const auto stride = width + 2;
@@ -1553,9 +1557,10 @@ verifyZX(func::FuncOp left, func::FuncOp right,
       for (const auto& [l, r] : llvm::zip_equal(leftBits, rightBits)) {
         const auto x = bitSource(l, width);
         const auto y = bitSource(r, width);
-        if (x >= width && y >= width) {
-          mask.mismatch |= x != y;
-        } else if (!mask.fixed && (x >= width || y >= width)) {
+        if (x >= width && x == y) {
+          continue;
+        }
+        if (!mask.fixed && (x >= width || y >= width)) {
           mask.mismatch = true;
         } else if (addOutcomeLabel(groups, x, stride + y)) {
           mask.wires.emplace_back(x, y);
@@ -1565,38 +1570,53 @@ verifyZX(func::FuncOp left, func::FuncOp right,
   }
   const bool hasAncillas = a.hasAncillas() || b.hasAncillas();
   auto remaining = options.maxZXRewrites;
-  const auto overlap = [&](zx::DiagramOp x, zx::DiagramOp y,
-                           const zx::detail::Readout* labels = nullptr) {
-    auto result = zx::detail::verifyOverlap(x, y, a.inputs.size(), hasAncillas,
-                                            remaining, labels, limits.stop);
-    return limits.stop.stop_requested() ? Verdict::Inconclusive : result;
-  };
-  // Consume a graph without ancillas when possible. Only two projected
-  // maps require a copy to retain both for a possible cleanliness check.
-  OwningOpRef<zx::DiagramOp> saved;
-  if (a.hasAncillas() && b.hasAncillas()) {
-    saved = rhs->clone();
-  } else if (b.hasAncillas()) {
-    std::swap(lhs, rhs);
-    for (auto& [l, r] : mask.wires) {
-      std::swap(l, r);
-    }
+  // The coherent trace deficit is half the squared distance. Extend
+  // projected maps to isometries with disjoint leakage spaces. Since the
+  // original maps are clean, the same rounding bound applies there.
+  const double tolerance = options.tolerance;
+  const double rounding = visit.error.value_or(0.) * (readout ? 2 : 1);
+  double gap = 0.;
+  if (tolerance > 0. && !differentLabels) {
+    const double limit = std::nextafter(
+        tolerance + rounding, std::numeric_limits<double>::infinity());
+    // Each map occurs twice in the unrestricted readout overlap.
+    // For fixed inputs compare the distance between stacks of effects.
+    gap = mask.fixed ? limit
+          : readout  ? std::fma(tolerance, tolerance, rounding)
+                     : limit * limit / 2;
+    gap = std::nextafter(gap, std::numeric_limits<double>::infinity());
   }
-
-  auto verdict = overlap(*lhs, *rhs, readout ? &mask : nullptr);
-  // A unit overlap proves cleanup. Equality of restricted effects alone
-  // does not, so check the ancillas even on a positive result.
-  const bool checkCleanup = verdict == Verdict::NotEquivalent ||
-                            (mask.fixed && verdict != Verdict::Unsupported);
-  if (checkCleanup && hasAncillas && !limits.stop.stop_requested()) {
-    for (auto map : {*lhs, saved.get()}) {
-      if (!map) {
-        break;
+  auto verdict = zx::detail::verifyOverlap(
+      *lhs, *rhs, a.inputs.size(), hasAncillas, remaining,
+      readout ? &mask : nullptr, limits.stop, gap);
+  if ((verdict == Verdict::Equivalent ||
+       verdict == Verdict::EquivalentUpToGlobalPhase) &&
+      rounding > tolerance) {
+    verdict = Verdict::Inconclusive;
+  }
+  // Neither restricted effects nor a nearby circuit prove exact restoration.
+  if (hasAncillas &&
+      (mask.fixed || rounding > 0. || verdict == Verdict::NotEquivalent) &&
+      verdict != Verdict::Unsupported && !limits.stop.stop_requested()) {
+    visit.error.reset();
+    for (auto [func, layout] : {std::pair{left, &a}, std::pair{right, &b}}) {
+      if (!layout->hasAncillas()) {
+        continue;
       }
-      OwningOpRef<zx::DiagramOp> copy(map.clone());
-      auto clean = overlap(map, *copy);
+      zx::detail::CircuitWires wires{layout->origins};
+      if (auto error = prepareZX(func, wires, limits, readout)) {
+        return std::move(*error);
+      }
+      SmallVector<DDReadoutBit> bits;
+      auto map = lower(func, wires, bits);
+      if (!map) {
+        return VerificationResult{Verdict::Inconclusive};
+      }
+      OwningOpRef<zx::DiagramOp> copy(map->clone());
+      auto clean = zx::detail::verifyOverlap(*map, *copy, a.inputs.size(), true,
+                                             remaining, nullptr, limits.stop);
       if (clean == Verdict::NotEquivalent) {
-        map.emitError("an ancilla does not return to zero");
+        func.emitError("an ancilla does not return to zero");
         return VerificationResult{Verdict::Unsupported};
       }
       if (clean != Verdict::Equivalent) {
@@ -1605,8 +1625,10 @@ verifyZX(func::FuncOp left, func::FuncOp right,
       }
     }
   }
-  if (verdict == Verdict::Inconclusive && remaining == 0 &&
-      !limits.stop.stop_requested()) {
+  if (limits.stop.stop_requested()) {
+    return VerificationResult{Verdict::Inconclusive};
+  }
+  if (verdict == Verdict::Inconclusive && remaining == 0) {
     return VerificationResult{
         .verdict = verdict,
         .diagnostic = "ZX verification exhausted the rewrite budget",
@@ -1651,14 +1673,14 @@ FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
     return false;
   };
   const bool unbound = leftBindings.empty() && rightBindings.empty();
-  const bool exact = options.method == Method::ZX ||
+  const bool useZX = options.method == Method::ZX ||
                      (options.method == Method::Auto && unbound &&
                       (symbolic(left) || symbolic(right)));
   DenseMap<Value, Value> leftOrigins;
   DenseMap<Value, Value> rightOrigins;
-  const auto linear = [exact](ModuleOp moduleOp,
+  const auto linear = [useZX](ModuleOp moduleOp,
                               DenseMap<Value, Value>& origins) {
-    return succeeded(exact ? verifyLinearity(moduleOp, origins)
+    return succeeded(useZX ? verifyLinearity(moduleOp, origins)
                            : verifyLinearity(moduleOp));
   };
   if (!linear(lhs, leftOrigins) || (lhs != rhs && !linear(rhs, rightOrigins))) {
@@ -1671,16 +1693,14 @@ FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
         .diagnostic = "simulation requires coherent verification",
     };
   }
-  if (exact) {
+  if (useZX) {
     if (options.limits.stop.stop_requested()) {
       return VerificationResult{Verdict::Inconclusive};
     }
-    if (!unbound || (options.tolerance != 0. &&
-                     options.tolerance != VerificationOptions{}.tolerance)) {
+    if (!unbound) {
       return VerificationResult{
           .verdict = Verdict::Unsupported,
-          .diagnostic =
-              "ZX requires unbound inputs and the default or zero tolerance",
+          .diagnostic = "ZX requires unbound inputs",
       };
     }
     return verifyZX(left, right, options, leftOrigins,

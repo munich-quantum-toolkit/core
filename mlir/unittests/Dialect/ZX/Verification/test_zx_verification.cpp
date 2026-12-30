@@ -271,10 +271,16 @@ TEST(ZXVerification, RefutesNonScalarMiters) {
   auto get = [&](StringRef name) {
     return moduleOp->lookupSymbol<func::FuncOp>(name);
   };
-  for (const auto* name : {"swap", "h", "cz", "tiny", "internal"}) {
+  for (const auto* name : {"swap", "h", "cz", "internal"}) {
     SCOPED_TRACE(name);
     expectZX(get("id"), get(name), NotEquivalent);
   }
+  expectZX(get("id"), get("tiny"), Equivalent);
+  auto exact =
+      qco::verify(get("id"), get("tiny"),
+                  {.tolerance = 0., .method = qco::VerificationMethod::ZX});
+  ASSERT_TRUE(succeeded(exact));
+  EXPECT_EQ(exact->verdict, NotEquivalent);
   expectZX(get("cz"), get("cz"), Equivalent);
   ScopedDiagnosticHandler silence(&context, [](Diagnostic&) {});
   auto result = qco::verify(

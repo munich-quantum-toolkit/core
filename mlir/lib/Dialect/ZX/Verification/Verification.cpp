@@ -37,9 +37,12 @@
 
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
+#include <numbers>
 #include <optional>
 #include <stop_token>
 #include <utility>
@@ -182,7 +185,10 @@ static void closeTrace(DiagramOp miter, size_t width) {
 // Each spider contributes at most 2 to the sum, each H edge 1/√2.
 // Saturation for all bindings would require no relative phases or
 // interactions, leaving the graph empty after simplification.
-static bool traceTooSmall(DiagramOp miter, int64_t target) {
+static bool traceTooSmall(DiagramOp miter, int64_t target, double minGap) {
+  if (minGap >= 0.25) {
+    return false;
+  }
   if (miter.getBody().getOps().empty()) {
     return miter.getSqrt2Power() < target;
   }
@@ -196,8 +202,37 @@ static bool traceTooSmall(DiagramOp miter, int64_t target) {
     ++target;
   }
   const auto power = miter.getSqrt2Power();
-  if (power <= target) {
+  if (power < target || (power == target && minGap == 0.)) {
     return true;
+  }
+  if (power == target) {
+    // Summing the endpoints of any H interaction saves a factor of √2.
+    if (!miter.getBody().getOps<EdgeOp>().empty()) {
+      return true;
+    }
+    // An isolated spider contributes |cos(phase/2)|. A free phase can
+    // reach π. Use the fourth-order Taylor bound on cos(x/2) for 0 <= x <= π.
+    return llvm::any_of(spiders, [minGap](ZSpiderOp z) {
+      if (!z.getCoefficients().empty()) {
+        return true;
+      }
+      double offset = 0.;
+      if (auto attr = z.getRadianOffsetAttr()) {
+        auto literal = dyn_cast<FloatAttr>(attr);
+        if (!literal) {
+          return false;
+        }
+        offset = literal.getValueAsDouble() / 2;
+      }
+      constexpr double pi = std::numbers::pi;
+      const double phase =
+          offset +
+          static_cast<double>(z.getPiEighths() % PHASE_PERIOD) * (pi / 8);
+      // Allow for rounding the sum, the π constant and the period.
+      const double x = std::abs(std::remainder(phase, 2 * pi)) -
+                       (std::abs(offset) + 1.) * 0x1p-48;
+      return x > 0. && x * x * (48. - x * x) / 384. > minGap;
+    });
   }
 
   if (power > target + count / 2) {
@@ -210,6 +245,7 @@ static bool traceTooSmall(DiagramOp miter, int64_t target) {
   // the bound strict for some binding (see the ZX verification docs).
   llvm::SmallDenseSet<Value> seen;
   llvm::SmallDenseSet<Value> reserved;
+  double cutGap = 0.125;
   for (auto z : spiders) {
     auto node = z.getNode();
     if (reserved.contains(node) ||
@@ -227,7 +263,16 @@ static bool traceTooSmall(DiagramOp miter, int64_t target) {
     if (pivot) {
       seen.insert(node);
       reserved.insert(pivot);
-      if (++target == power) {
+      // The all-bit autocorrelation gives a quantitative deficit when
+      // every selected phase is free or an exact non-Clifford eighth.
+      if (z.getCoefficients().empty()) {
+        cutGap *= z.getRadianOffsetAttr() ? 0. : 1. / 16;
+      } else {
+        cutGap *= 0.25;
+      }
+      ++target;
+      if (target > power ||
+          (target == power && (minGap == 0. || cutGap > minGap))) {
         return true;
       }
     }
@@ -264,7 +309,8 @@ static bool constrainParity(uint64_t neighbors, bool negative, uint64_t& state,
 // Each of them gives twice the indicator of one parity constraint.
 static VerificationVerdict parityTrace(DiagramOp trace, int64_t target,
                                        int64_t& remaining,
-                                       const std::stop_token& stop) {
+                                       const std::stop_token& stop,
+                                       double minGap) {
   using enum VerificationVerdict;
   struct Label {
     ZSpiderOp spider;
@@ -293,6 +339,7 @@ static VerificationVerdict parityTrace(DiagramOp trace, int64_t target,
   }
 
   uint64_t variable = 0;
+  bool fixedOffset = false;
   uint64_t constantNeighbors = 0;
   uint64_t eliminated = 0;
   SmallVector<uint64_t, 32> flips;
@@ -301,6 +348,7 @@ static VerificationVerdict parityTrace(DiagramOp trace, int64_t target,
     if (label.spider.getRadianOffsetAttr() ||
         !label.spider.getCoefficients().empty()) {
       variable |= bit;
+      fixedOffset |= label.spider.getCoefficients().empty();
     } else if (label.phase % PI_PHASE == 0 &&
                (label.neighbors & eliminated) == 0) {
       eliminated |= bit;
@@ -313,8 +361,24 @@ static VerificationVerdict parityTrace(DiagramOp trace, int64_t target,
   if (eliminated == 0 && !labels.empty()) {
     // At either extreme frequency the variable bits are fixed. Independent
     // non-Pauli bits contribute nonzero factors, so both extrema survive.
-    return variable != 0 && (constantNeighbors & ~variable) == 0 ? NotEquivalent
-                                                                 : Inconclusive;
+    if (variable == 0 || (constantNeighbors & ~variable) != 0) {
+      return Inconclusive;
+    }
+    if (minGap == 0.) {
+      return NotEquivalent;
+    }
+    // A fixed radian offset alone is not a free frequency. Each constant
+    // factor at either extreme has magnitude at least 2 sin(π/16) > 1/4.
+    if (fixedOffset) {
+      return Inconclusive;
+    }
+    const auto constants =
+        static_cast<int64_t>(labels.size()) - std::popcount(variable);
+    const auto exponent = trace.getSqrt2Power() - target - 4 * constants;
+    const double gap = exponent < std::numeric_limits<double>::min_exponent
+                           ? 0.
+                           : std::ldexp(0.5, static_cast<int>(exponent));
+    return gap > minGap ? NotEquivalent : Inconclusive;
   }
   uint64_t state = 0;
   for (; eliminated != 0; eliminated &= eliminated - 1) {
@@ -379,19 +443,30 @@ static VerificationVerdict parityTrace(DiagramOp trace, int64_t target,
           terms, [](const auto& entry) { return entry.first.second; }))) {
     return Inconclusive;
   }
-  // Distinct extreme frequencies give a unique nonzero cross term
-  // in the squared magnitude. Only a monomial has constant magnitude.
-  if (!llvm::hasSingleElement(terms)) {
+  // Parseval gives the mean squared normalized trace over all bindings.
+  // At most 4096 paths contribute, so their squared counts sum to at most 2^24
+  // and a smaller exponent already puts the mean at or below 1/2.
+  double sum = 0.;
+  for (const auto& entry : terms) {
+    sum += entry.second * entry.second;
+  }
+  const auto exponent = trace.getSqrt2Power() - target;
+  if (exponent < -24 || sum == 0.) {
     return NotEquivalent;
+  }
+  if (exponent > 0) {
+    return Inconclusive;
+  }
+  const double mean = std::ldexp(sum, static_cast<int>(exponent));
+  if (mean != 1.) {
+    return (1. - mean) / 2 > minGap ? NotEquivalent : Inconclusive;
+  }
+  // Constant unit magnitude requires a single frequency.
+  if (!llvm::hasSingleElement(terms)) {
+    return Inconclusive;
   }
   const auto& [key, count] = *terms.begin();
   auto [pi, radians] = key.second;
-  const auto magnitude = static_cast<unsigned>(std::abs(count));
-  if (!std::has_single_bit(magnitude) ||
-      int64_t{2} * std::countr_zero(magnitude) + trace.getSqrt2Power() !=
-          target) {
-    return NotEquivalent;
-  }
   AngleSum scalar;
   if (failed(scalar.add(scalarAngle(trace))) ||
       failed(scalar.add({key.first, radians}))) {
@@ -405,7 +480,8 @@ static VerificationVerdict parityTrace(DiagramOp trace, int64_t target,
 // One strict trace bound refutes a universal claim.
 static bool refuteAtBinding(ArrayRef<DiagramOp> traces,
                             std::optional<int64_t> target, int64_t& remaining,
-                            const std::stop_token& stop) {
+                            const std::stop_token& stop,
+                            function_ref<double(int64_t)> minGap) {
   auto first = traces.front();
   if (first.getSignature().empty()) {
     return false;
@@ -452,11 +528,12 @@ static bool refuteAtBinding(ArrayRef<DiagramOp> traces,
         return false;
       }
       if (sample->getBody().getOps().empty() && !target) {
-        if (power && *power != sample->getSqrt2Power()) {
+        if (power && *power != sample->getSqrt2Power() &&
+            minGap(std::max(*power, sample->getSqrt2Power())) < 0.25) {
           return true;
         }
         power = sample->getSqrt2Power();
-      } else if (power && traceTooSmall(*sample, *power)) {
+      } else if (power && traceTooSmall(*sample, *power, minGap(*power))) {
         return true;
       }
     }
@@ -466,7 +543,7 @@ static bool refuteAtBinding(ArrayRef<DiagramOp> traces,
 
 static VerificationVerdict
 classify(DiagramOp miter, size_t width, int64_t& remaining,
-         const std::stop_token& stop,
+         const std::stop_token& stop, double minGap = 0.,
          function_ref<VerificationVerdict(int64_t)> residual = {}) {
   using enum VerificationVerdict;
   auto& body = miter.getBody();
@@ -484,7 +561,8 @@ classify(DiagramOp miter, size_t width, int64_t& remaining,
   // A scalar identity has full rank, so no two inputs or outputs can
   // share a spider. At equality each spider carries one of each.
   int64_t target = 0;
-  if (indirect != llvm::range_size(body.getOps<ZSpiderOp>())) {
+  if ((minGap > 0. && indirect != 0) ||
+      indirect != llvm::range_size(body.getOps<ZSpiderOp>())) {
     closeTrace(miter, width);
     if (failed(detail::simplifyWithBudget(miter, remaining, stop))) {
       return Inconclusive;
@@ -609,7 +687,7 @@ static bool sameGraph(DiagramOp a, DiagramOp b) {
 static VerificationVerdict compareEffects(DiagramOp left, DiagramOp right,
                                           size_t width,
                                           const detail::Readout& readout,
-                                          int64_t& remaining,
+                                          double distance, int64_t& remaining,
                                           const std::stop_token& stop) {
   using enum VerificationVerdict;
   auto a = effects(left, width, readout, true, remaining, stop);
@@ -619,13 +697,21 @@ static VerificationVerdict compareEffects(DiagramOp left, DiagramOp right,
   if (!b) {
     return Inconclusive;
   }
-  // Proportional effects of a clean map agree since both sum to identity.
-  if (sameGraph(*a, *b)) {
+  // The effects are positive, so a phase cannot distinguish them.
+  if (a->getSqrt2Power() == b->getSqrt2Power() && sameGraph(*a, *b)) {
     return Equivalent;
   }
   // The two squared norms and the inner product are real and nonnegative.
   // They agree exactly when the two vectors coincide.
   const auto size = llvm::range_size(a->getBody().getOps<OutputOp>());
+  // For a known Gram entry p and relative spread g, Cauchy-Schwarz
+  // gives distance >= g sqrt(p/d) / (2 sqrt(2)). Round the required
+  // factor up to a power of two. The stack has two indices per free bit.
+  const auto twiceFree = static_cast<int64_t>(size - readout.wires.size());
+  const auto minGap = [distance, twiceFree](int64_t power) {
+    const auto shift = (twiceFree - power + 3) / 4;
+    return std::ldexp(distance, 2 + static_cast<int>(shift));
+  };
   std::optional<int64_t> power;
   OwningOpRef<DiagramOp> leftNorm(a->clone()), rightNorm(b->clone());
   SmallVector<DiagramOp, 3> residual;
@@ -641,7 +727,9 @@ static VerificationVerdict compareEffects(DiagramOp left, DiagramOp right,
     if (!scalar.getBody().getOps().empty()) {
       residual.push_back(scalar);
     } else if (power && *power != scalar.getSqrt2Power()) {
-      return NotEquivalent;
+      return minGap(std::max(*power, scalar.getSqrt2Power())) < 0.25
+                 ? NotEquivalent
+                 : Inconclusive;
     } else {
       power = scalar.getSqrt2Power();
     }
@@ -649,10 +737,11 @@ static VerificationVerdict compareEffects(DiagramOp left, DiagramOp right,
   if (residual.empty()) {
     return Equivalent;
   }
-  if ((power &&
-       llvm::any_of(residual,
-                    [&](DiagramOp op) { return traceTooSmall(op, *power); })) ||
-      refuteAtBinding(residual, power, remaining, stop)) {
+  if ((power && llvm::any_of(residual,
+                             [&](DiagramOp op) {
+                               return traceTooSmall(op, *power, minGap(*power));
+                             })) ||
+      refuteAtBinding(residual, power, remaining, stop, minGap)) {
     return NotEquivalent;
   }
   return Inconclusive;
@@ -696,15 +785,19 @@ VerificationVerdict detail::verifyOverlap(DiagramOp left, DiagramOp right,
                                           size_t width, bool hasAncillas,
                                           int64_t& remaining,
                                           const Readout* readout,
-                                          const std::stop_token& stop) {
+                                          const std::stop_token& stop,
+                                          double minGap) {
   using enum VerificationVerdict;
   if (!sameParameters(left.getSignature(), right.getSignature())) {
     left.emitError("ZX verification requires matching parameter IDs");
     return Unsupported;
   }
+  // An integer exponent shortfall saves at least 1 - 1/√2. Use a
+  // conservative cutoff for structural rejections throughout the proof.
+  const auto reject = minGap < 0.25 ? NotEquivalent : Inconclusive;
   if (readout != nullptr) {
     if (readout->mismatch) {
-      return NotEquivalent;
+      return reject;
     }
     if (readout->wires.empty() && (!hasAncillas || readout->fixed)) {
       return Equivalent;
@@ -726,7 +819,8 @@ VerificationVerdict detail::verifyOverlap(DiagramOp left, DiagramOp right,
     return EquivalentUpToGlobalPhase;
   }
   if (readout != nullptr && readout->fixed) {
-    return compareEffects(left, right, width, *readout, remaining, stop);
+    return compareEffects(left, right, width, *readout, minGap, remaining,
+                          stop);
   }
   const auto compose = [&](DiagramOp adjoint) {
     return succeeded(appendAdjoint(adjoint, right, width)) &&
@@ -748,8 +842,8 @@ VerificationVerdict detail::verifyOverlap(DiagramOp left, DiagramOp right,
       return Inconclusive;
     }
   }
-  return classify(right, width, remaining, stop, [&](int64_t target) {
-    if (traceTooSmall(right, target)) {
+  auto residual = [&](int64_t target) {
+    if (traceTooSmall(right, target, minGap)) {
       return NotEquivalent;
     }
     // A scalar identity suffices for aligned labels. A coherent difference
@@ -760,11 +854,12 @@ VerificationVerdict detail::verifyOverlap(DiagramOp left, DiagramOp right,
         return Equivalent;
       }
     }
-    if (auto result = parityTrace(right, target, remaining, stop);
+    if (auto result = parityTrace(right, target, remaining, stop, minGap);
         result != Inconclusive) {
       return result;
     }
-    if (refuteAtBinding(right, target, remaining, stop)) {
+    if (refuteAtBinding(right, target, remaining, stop,
+                        [minGap](int64_t) { return minGap; })) {
       return NotEquivalent;
     }
     // A different elimination order can hide a proof. Retry only after
@@ -779,9 +874,11 @@ VerificationVerdict detail::verifyOverlap(DiagramOp left, DiagramOp right,
         succeeded(detail::simplifyWithBudget(right, remaining, stop,
                                              /*retry=*/true)) &&
         remaining != before) {
-      return parityTrace(right, target, remaining, stop);
+      return parityTrace(right, target, remaining, stop, minGap);
     }
     return Inconclusive;
-  });
+  };
+  auto result = classify(right, width, remaining, stop, minGap, residual);
+  return result == NotEquivalent ? reject : result;
 }
 } // namespace mlir::zx

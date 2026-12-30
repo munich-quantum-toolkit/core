@@ -413,8 +413,8 @@ print(checked.source)
 
 The check starts at the marked QCO entry before optimization. It compares all
 quantum inputs, allowing a global phase. Unbound angles select
-[exact ZX verification](ZX.md#check-exact-equivalence) for all real assignments.
-Bind parameters first for numerical checks. Terminal readout compares the joint
+[ZX verification](ZX.md#check-equivalence) for all real assignments. Set the
+tolerance to zero for exact ZX verification. Terminal readout compares the joint
 probabilities of all returned bits. Resets and measurement-dependent control are
 unsupported. To allow numerical synthesis error, set `verification_tolerance` or
 `--verification-tolerance` with `--verify`. The default normalized distance

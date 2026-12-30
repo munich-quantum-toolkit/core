@@ -29,10 +29,10 @@ namespace mlir::qco {
 /// Choose how to compare the two executions.
 ///
 /// Auto selects ZX for named f64 inputs when neither side supplies bindings.
-/// ZX checks exact equality on the allowed quantum inputs for every real
+/// ZX checks the allowed quantum inputs for every real
 /// assignment of matching parameter IDs. A global phase can depend on the
-/// assignment. Explicit ZX also accepts concrete circuits. ZX requires no
-/// parameter bindings and the default tolerance or zero.
+/// assignment. Explicit ZX also accepts concrete circuits. ZX requires unbound
+/// inputs. Set tolerance to zero for exact ZX verification.
 ///
 /// For numerical comparisons, Auto uses construction for circuits with
 /// ancillas or small input domains. For larger coherent checks it prefers
@@ -73,7 +73,7 @@ enum class VerificationRelation : uint8_t { Coherent, TerminalProbabilities };
 /// Compare all quantum inputs with the listed program wires fixed to zero.
 ///
 /// The zero input positions must be distinct and in range. The tolerance
-/// applies to the normalized Frobenius distance in numerical checks.
+/// bounds the normalized Frobenius distance.
 /// Visit limits apply per side and include ancillas and restored idle wires.
 /// Cancellation is cooperative between DD operations. A single DD operation
 /// can take exponential time and memory.
@@ -124,8 +124,8 @@ struct SimulationCounterexample {
 ///
 /// ZX reports only a verdict. NotEquivalent means that some real assignment
 /// distinguishes the coherent maps even up to phase, the joint readout
-/// probabilities differ, or the selected output labels differ. Numerical
-/// results apply only to the supplied bindings.
+/// probabilities differ, or the selected output labels differ. DD results apply
+/// only to the supplied bindings.
 ///
 /// Coherent distance is ||A - B||_F / sqrt(d) for d allowed input columns. If
 /// this exceeds the tolerance plus the numerical guard, report the minimum over
@@ -174,8 +174,8 @@ struct VerificationResult {
 /// result position, register name and bit index. Measured wires may not be
 /// used by later gates. Resets, measurement-dependent control and unresolved
 /// numerical inputs are unsupported. No external change to the DD tolerance may
-/// overlap a call. Invalid IR or options return failure. Distances within 1e-12
-/// of the threshold are inconclusive. Checks that rely on unitarity or DD
+/// overlap a call. Invalid IR or options return failure. DD distances within
+/// 1e-12 of the threshold are inconclusive. Checks that rely on unitarity or DD
 /// compression widen this guard to account for the additional error.
 /// Excessive unitarity error is inconclusive. The guard is not a certified
 /// error bound.

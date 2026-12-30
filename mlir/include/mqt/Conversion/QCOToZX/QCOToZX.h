@@ -26,6 +26,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 
 namespace mlir::zx {
 
@@ -74,6 +75,8 @@ struct Lowering {
   qco::VerificationLimits limits{};
   llvm::SmallBitVector zeroInputs{};
   bool interrupted = false;
+  /// Accumulate the operator norm bound across both expanded circuits.
+  std::optional<double> error = std::nullopt;
 
   /// Lower an already verified function with resolved logical boundaries.
   /// Transpose for readout only when all program inputs are free.

@@ -36,11 +36,13 @@ struct Readout {
 /// program outputs. Set hasAncillas if either map projects ancillas
 /// onto zero. Such a map need not be an isometry. Transpose the maps only
 /// for readout on unrestricted inputs. With fixed inputs, compare joint
-/// effects on the free inputs.
+/// effects on the free inputs. For a rejection, require a normalized
+/// overlap deficit above minGap, or a distance above minGap for fixed
+/// readout. Zero selects exact comparison.
 /// Consumes the right graph and charges the shared rewrite budget.
 [[nodiscard]] qco::VerificationVerdict
 verifyOverlap(DiagramOp left, DiagramOp right, size_t width, bool hasAncillas,
               int64_t& remaining, const Readout* readout = nullptr,
-              const std::stop_token& stop = {});
+              const std::stop_token& stop = {}, double minGap = 0.);
 
 } // namespace mlir::zx::detail
