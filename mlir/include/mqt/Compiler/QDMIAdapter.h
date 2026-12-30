@@ -18,6 +18,7 @@
 #include "qdmi/common/Common.hpp"
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
@@ -122,6 +123,17 @@ public:
   compile(llvm::MutableArrayRef<CompilerInput> programs,
           const TargetEnvironment& environment,
           const CompilationOptions& options = {});
+
+  /// Compile inputs on demand and deliver each result in input order.
+  ///
+  /// Both callbacks run on the caller. The compiler can read ahead but
+  /// stops delivery at the first error in input order. Earlier results
+  /// remain with the consumer. Return std::nullopt from load at end of input.
+  [[nodiscard]] static llvm::Error compileEach(
+      llvm::function_ref<llvm::Expected<std::optional<CompilerInput>>()> load,
+      const TargetEnvironment& environment,
+      llvm::function_ref<llvm::Error(CompiledProgram)> emit,
+      const CompilationOptions& options = {});
 
   /// Serialize an already native program without routing or gate synthesis.
   ///

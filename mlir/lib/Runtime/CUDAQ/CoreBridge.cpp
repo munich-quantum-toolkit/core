@@ -29,7 +29,6 @@
 #include "llvm/Support/raw_ostream.h"
 
 #include <exception>
-#include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -85,21 +84,29 @@ void executeMQTCUDAQRequestV1(const MQT_CUDAQ_Request* input, void* context,
   const auto count = request.programCount;
   compiled.reserve(count);
   programs.reserve(count);
-  // Amortize dialect initialization while bounding the IR retained by MLIR.
-  constexpr size_t programsPerContext = 16;
-  for (std::shared_ptr<mlir::MLIRContext> compiler;
-       const auto& source : std::span(request.programs, count)) {
-    if (compiled.size() % programsPerContext == 0) {
-      compiler = mlir::createCompilerContext();
+  auto inputs = llvm::ArrayRef(request.programs, count);
+  const auto load =
+      [&]() -> llvm::Expected<std::optional<mlir::CompilerInput>> {
+    if (inputs.empty()) {
+      return std::nullopt;
     }
-    auto quake = unwrap(
-        mlir::QCProgram::fromQuakeString({source.data, source.size}, compiler));
-    const auto& program = compiled.emplace_back(
-        unwrap(mlir::CompiledProgram::compile(std::move(quake), target)));
+    const auto source = inputs.consume_front();
+    auto program = mlir::QCProgram::fromQuakeString({source.data, source.size});
+    if (!program) {
+      return program.takeError();
+    }
+    return std::move(*program);
+  };
+  const auto collect = [&](mlir::CompiledProgram program) -> llvm::Error {
     if (!program.resultWidth()) {
-      throw std::runtime_error("CUDA-Q kernels require binary QDMI results.");
+      return llvm::createStringError(
+          "CUDA-Q kernels require binary QDMI results.");
     }
-    programs.push_back(&program);
+    programs.push_back(&compiled.emplace_back(std::move(program)));
+    return llvm::Error::success();
+  };
+  if (auto error = mlir::CompiledProgram::compileEach(load, target, collect)) {
+    throw std::runtime_error(llvm::toString(std::move(error)));
   }
 
   qdmi::JobParameters parameters{.shots = request.shots};

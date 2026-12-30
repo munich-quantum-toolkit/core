@@ -577,7 +577,7 @@ parseCompilerInput(llvm::SourceMgr& sourceMgr,
                    std::shared_ptr<MLIRContext> context, InputFormat format,
                    QIRProfile* profile = nullptr);
 
-/// Load a compiler input from a file in a new compiler context.
+/// Load a compiler input from a file.
 ///
 /// Without @p format, select it with inputFormatForPath().
 /// For QIR, set @p profile to the default profile for re-export if requested.

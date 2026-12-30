@@ -20,6 +20,7 @@
 
 #include "Array.hpp"
 #include "CircuitRecorder.h"
+#include "Compiler/ProgramAccess.h"
 #include "QDMIContext.h"
 #include "QDMIDevice.h"
 #include "QDMIReadout.h"
@@ -337,10 +338,15 @@ static void recordCircuit(mqt::pennylane::CircuitRecorder& recorder,
 }
 
 mlir::QCProgram importCircuit(const nb::object& tape, const nb::object& wires) {
-  mqt::pennylane::CircuitRecorder recorder;
+  auto slot = mlir::ImportContext::acquire();
+  mqt::pennylane::CircuitRecorder recorder(slot.context);
   recordCircuit(recorder, tape, wires);
   const nb::gil_scoped_release release;
-  return recorder.takeProgram();
+  auto program = recorder.takeProgram();
+  if (recorder.wires().size() <= mlir::ImportContext::MAX_OPERATIONS) {
+    slot.retain(program);
+  }
+  return program;
 }
 
 /// Compile a tape for the context's target, or return nothing if no wire is

@@ -35,6 +35,7 @@
 
 #include "Array.hpp"
 #include "Compiler/Diagnostics.h"
+#include "Compiler/ProgramAccess.h"
 #include "NativeCommands.h"
 #include "QDMIRuntime.h"
 #include "Result.hpp"
@@ -71,7 +72,6 @@
 #include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/LogicalResult.h"
 #include "llvm/Support/MemoryBuffer.h"
-#include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <atomic>
@@ -453,15 +453,10 @@ importedProgram(mlir::CompilerInput program, mlir::InputFormat format,
 
 [[nodiscard]] static ImportedProgram
 programFromSource(llvm::StringRef input, mlir::InputFormat format) {
-  llvm::SourceMgr source;
-  source.AddNewSourceBuffer(llvm::MemoryBuffer::getMemBuffer(input, "<input>"),
-                            llvm::SMLoc());
-  auto context = mlir::createCompilerContext();
   mlir::QIRProfile profile{};
-  auto program = withDiagnostics<nb::exception_type::runtime_error>(
-      context.get(), "cannot import program", [&] {
-        return mlir::parseCompilerInput(source, context, format, &profile);
-      });
+  auto program = unwrap(mlir::importCompilerBuffer(
+      llvm::MemoryBuffer::getMemBuffer(input, "<input>"), format, {},
+      &profile));
   return importedProgram(std::move(program), format, profile);
 }
 

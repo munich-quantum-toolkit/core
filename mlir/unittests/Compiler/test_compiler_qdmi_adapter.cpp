@@ -874,6 +874,24 @@ TEST(CompilerQDMIAdapterTest, CompilesOrderedBatchesWithSharedContexts) {
   EXPECT_NE((*results)[0].payload(), (*results)[1].payload());
 }
 
+TEST(CompilerQDMIAdapterTest, ReportsFirstFailureInInputOrder) {
+  const auto environment = llvm::cantFail(
+      mlir::targetEnvironmentFromDevice(openTwoQubitDdsimDevice()));
+  size_t index = 0;
+  const auto load =
+      [&]() -> llvm::Expected<std::optional<mlir::CompilerInput>> {
+    if (index++ == 1) {
+      return llvm::createStringError("second input failed");
+    }
+    return parseQC("OPENQASM 3; qubit q; bit c = measure q;");
+  };
+  auto error = mlir::CompiledProgram::compileEach(
+      load, environment, [](const mlir::CompiledProgram&) {
+        return llvm::createStringError("first output failed");
+      });
+  EXPECT_EQ(llvm::toString(std::move(error)), "first output failed");
+}
+
 TEST(CompilerQDMIAdapterTest,
      CompilationCreatesNoJobAndSubmissionChecksContract) {
   const auto device = openTwoQubitDdsimDevice();

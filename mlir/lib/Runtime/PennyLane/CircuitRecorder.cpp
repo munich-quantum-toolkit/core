@@ -83,6 +83,8 @@ constexpr std::array GATES{
 } // namespace
 
 CircuitRecorder::CircuitRecorder() = default;
+CircuitRecorder::CircuitRecorder(std::shared_ptr<mlir::MLIRContext> context)
+    : compiler_(std::move(context)) {}
 CircuitRecorder::CircuitRecorder(size_t count) {
   [[maybe_unused]] const auto wires = allocate(count);
 }
@@ -113,9 +115,11 @@ std::vector<intptr_t> CircuitRecorder::allocate(size_t count) {
           "Qubit allocation exceeds the supported range.");
   if (ids_.empty()) {
     // Bound the lifetime of uniqued attributes across recordings.
-    if (recordings_++ % 256 == 0) {
+    if (!compiler_ || recordings_ == 256) {
       compiler_ = mlir::createCompilerContext();
+      recordings_ = 0;
     }
+    ++recordings_;
     builder_ = std::make_unique<mlir::qc::QCProgramBuilder>(compiler_.get());
     initialState_ = true;
   }

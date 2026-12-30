@@ -13,12 +13,15 @@
 #include "mqt/Compiler/CompilationOptions.h"
 #include "mqt/Compiler/Programs.h"
 
+#include "ProgramAccess.h"
+
 #include "mlir/IR/MLIRContext.h"
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Error.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/ThreadPool.h"
 
 #include <deque>
@@ -83,6 +86,8 @@ llvm::Error compileBatch(const CompilationOptions& options, Next next,
     return error;
   };
 
+  const llvm::SaveAndRestore cache(ImportCache::current(),
+                                   ImportCache{.batch = true});
   for (;;) {
     llvm::Expected<std::optional<Job>> input = next();
     auto context = input && *input ? std::visit(&Program::context,

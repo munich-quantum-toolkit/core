@@ -1068,20 +1068,41 @@ CompiledProgram::compile(CompilerInput program,
       });
 }
 
+static bool requiresCallingThread(const TargetEnvironment& environment) {
+  // The QPY exporter calls Python. A caller that holds the GIL cannot
+  // wait for a worker that needs it to finish serialization.
+  return environment.payloadSpecification().format().id == mqt::QPY_FORMAT_ID;
+}
+
 Expected<llvm::SmallVector<CompiledProgram, 0>>
 CompiledProgram::compile(llvm::MutableArrayRef<CompilerInput> programs,
                          const TargetEnvironment& environment,
                          const CompilationOptions& options) {
-  // The QPY exporter calls Python. A caller that holds the GIL cannot
-  // wait for a worker that needs it to finish serialization.
-  const bool callerOnly =
-      environment.payloadSpecification().format().id == mqt::QPY_FORMAT_ID;
   return detail::collectBatch<CompiledProgram>(
       programs, options,
       [&](CompilerInput& input) {
         return compile(std::move(input), environment, options);
       },
-      callerOnly);
+      requiresCallingThread(environment));
+}
+
+llvm::Error CompiledProgram::compileEach(
+    llvm::function_ref<Expected<std::optional<CompilerInput>>()> load,
+    const TargetEnvironment& environment,
+    llvm::function_ref<llvm::Error(CompiledProgram)> emit,
+    const CompilationOptions& options) {
+  if (auto error = detail::checkBatchOptions(options)) {
+    return error;
+  }
+  return detail::compileBatch<CompilerInput>(
+      options, load,
+      [&](CompilerInput& input) {
+        return compile(std::move(input), environment, options);
+      },
+      [&](CompilerInput&, CompiledProgram result) {
+        return emit(std::move(result));
+      },
+      requiresCallingThread(environment));
 }
 
 // Some payload formats and barriers accept any static site, so reject sites

@@ -1251,6 +1251,13 @@ environment and a mutable array of `mlir::CompilerInput` values to
 the serialized programs in input order. For an intermediate representation, use
 the batch overloads of `mlir::runDefaultPipeline`.
 
+To avoid holding all inputs and outputs at once, use
+`mlir::CompiledProgram::compileEach`. Both callbacks run on the calling thread.
+The compiler can request several inputs before delivering the first result. It
+stops delivery at the first error in input order. The consumer keeps any earlier
+results. To validate the entire batch before submission, collect the compiled
+programs and submit them only after compilation succeeds.
+
 ## Qiskit export
 
 Qiskit output for a device uses physical qubit indices. By default, MQT Core
