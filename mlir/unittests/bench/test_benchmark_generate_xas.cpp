@@ -16,12 +16,9 @@
 
 #include "gtest/gtest.h"
 
-#include "llvm/Support/LogicalResult.h"
-
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <utility>
 
 namespace mqt::bench {
 
@@ -37,13 +34,10 @@ TEST(GenerateProgramTest, SamplesXASAgainstReference) {
 
 TEST(GenerateProgramTest, SerializesWideXASWithCompactLoops) {
   constexpr size_t sites = std::numeric_limits<int32_t>::max();
-  auto program =
-      test::expectStructuredCircuit(value(XAS::create({.sites = sites})));
-  EXPECT_EQ(program.inspect().numQubits, 2 * (sites + 1));
-  test::expectJeffRoundTrip(std::move(program));
-  auto oversized =
-      value(test::generateQCO(value(XAS::create({.sites = sites + 1}))));
-  EXPECT_TRUE(mlir::failed(std::move(oversized).intoJeff()));
+  const auto info =
+      test::expectJeffLoopLimit(value(XAS::create({.sites = sites})),
+                                value(XAS::create({.sites = sites + 1})));
+  EXPECT_EQ(info.numQubits, 2 * (sites + 2));
 }
 
 } // namespace mqt::bench

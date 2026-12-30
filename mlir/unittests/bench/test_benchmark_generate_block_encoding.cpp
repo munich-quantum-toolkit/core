@@ -16,12 +16,9 @@
 
 #include "gtest/gtest.h"
 
-#include "llvm/Support/LogicalResult.h"
-
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <utility>
 
 namespace mqt::bench {
 
@@ -35,14 +32,10 @@ TEST(GenerateProgramTest, SamplesBlockEncodingAgainstReference) {
 
 TEST(GenerateProgramTest, SerializesWideBlockEncodingWithCompactLoops) {
   constexpr size_t maxQubits = std::numeric_limits<int32_t>::max();
-  const auto wide = value(BlockEncoding::create({.dataQubits = maxQubits}));
-  test::expectJeffRoundTrip(test::expectStructuredCircuit(wide));
-
-  // The number of data qubits is a signed 32-bit loop bound in jeff.
-  auto oversized = value(test::generateQCO(
-      value(BlockEncoding::create({.dataQubits = maxQubits + 1}))));
-  EXPECT_EQ(oversized.inspect().numQubits, maxQubits + 2);
-  EXPECT_TRUE(mlir::failed(std::move(oversized).intoJeff()));
+  const auto info = test::expectJeffLoopLimit(
+      value(BlockEncoding::create({.dataQubits = maxQubits})),
+      value(BlockEncoding::create({.dataQubits = maxQubits + 1})));
+  EXPECT_EQ(info.numQubits, maxQubits + 2);
 }
 
 } // namespace mqt::bench

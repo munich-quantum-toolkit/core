@@ -169,13 +169,17 @@ inline void expectJeffRoundTrip(mlir::QCProgram&& program) {
   expectJeffRoundTrip(compileJeffBytes(std::move(program)));
 }
 
-/// Check both sides of the signed 32-bit loop bound in jeff.
+/// Check the signed 32-bit loop bound in `jeff` and return the oversized
+/// program’s statistics.
 template <class Benchmark>
-void expectJeffLoopLimit(const Benchmark& largest, const Benchmark& oversized,
-                         size_t maxOps = 100) {
+mlir::QuantumProgramInfo expectJeffLoopLimit(const Benchmark& largest,
+                                             const Benchmark& oversized,
+                                             size_t maxOps = 100) {
   expectJeffRoundTrip(expectStructuredCircuit(largest, maxOps));
   auto program = ::mqt::test::value(generateQCO(oversized));
+  auto info = program.inspect();
   EXPECT_TRUE(mlir::failed(std::move(program).intoJeff()));
+  return info;
 }
 
 } // namespace mqt::bench::test

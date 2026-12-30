@@ -16,12 +16,9 @@
 
 #include "gtest/gtest.h"
 
-#include "llvm/Support/LogicalResult.h"
-
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <utility>
 
 namespace mqt::bench {
 
@@ -37,13 +34,10 @@ TEST(GenerateProgramTest, ExecutesToffoliHeavyWithCleanScratch) {
 
 TEST(GenerateProgramTest, SerializesWideToffoliHeavyWithCompactLoops) {
   constexpr size_t maxTriples = std::numeric_limits<int32_t>::max() / 3;
-  const auto wide = value(ToffoliHeavy::create({.triples = maxTriples}));
-  test::expectJeffRoundTrip(test::expectStructuredCircuit(wide));
-  auto oversized = value(test::generateQCO(
-      value(ToffoliHeavy::create({.triples = maxTriples + 1}))));
-  const auto info = oversized.inspect();
+  const auto info = test::expectJeffLoopLimit(
+      value(ToffoliHeavy::create({.triples = maxTriples})),
+      value(ToffoliHeavy::create({.triples = maxTriples + 1})));
   EXPECT_EQ(info.numQubits, 3 * (maxTriples + 1) + 2);
-  EXPECT_TRUE(mlir::failed(std::move(oversized).intoJeff()));
 }
 
 } // namespace mqt::bench
