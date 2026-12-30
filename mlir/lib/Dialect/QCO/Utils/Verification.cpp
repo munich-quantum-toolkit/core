@@ -121,6 +121,7 @@ static LogicalResult checkOutputs(func::FuncOp func,
 }
 
 constexpr size_t MIN_PARALLEL_GATES = 64;
+constexpr size_t MAX_BLOCK_QUBITS = 3;
 
 namespace {
 // A recorded gate owns a DD root and a place on each wire it touches.
@@ -211,8 +212,31 @@ struct Circuit {
     }
   }
 
-  // Fuse on one or two wires. Gates can only pass disjoint
-  // operations because each must lead all its wire stacks.
+  [[nodiscard]] auto blockWires() const {
+    // Include adjacent interactions on up to three wires so a decomposed
+    // Toffoli can cancel before either side touches the full miter.
+    auto zone = llvm::to_vector<MAX_BLOCK_QUBITS>(gates.back().wires);
+    for (const auto& gate : llvm::reverse(gates)) {
+      if (zone.size() >= MAX_BLOCK_QUBITS || gate.wires.size() > 2) {
+        break;
+      }
+      if (gate.wires.empty()) {
+        continue;
+      }
+      const auto touches = [&](auto q) { return llvm::is_contained(zone, q); };
+      if (llvm::none_of(gate.wires, touches)) {
+        break;
+      }
+      for (auto wire : gate.wires) {
+        if (!touches(wire)) {
+          zone.push_back(wire);
+        }
+      }
+    }
+    return zone;
+  }
+
+  // A gate can only pass disjoint gates. It must lead all its wire stacks.
   dd::MatrixDD take(ArrayRef<dd::Qubit> zone, const std::stop_token& stop,
                     bool forward) {
     auto block = dd::MatrixDD::one();
@@ -248,7 +272,7 @@ struct Circuit {
       while (!gates.empty() && gates.back().wires.empty()) {
         gates.pop_back();
       }
-      if (zone.size() > 2) {
+      if (zone.size() > MAX_BLOCK_QUBITS) {
         break;
       }
     }
@@ -272,7 +296,20 @@ struct Comparison {
   FailureOr<VerificationResult> unfinished =
       VerificationResult{Verdict::Unsupported};
   double uncertainty = 0.;
-  double budget = NUMERICAL_GUARD / 2.;
+
+  // Only unrestricted coherent miters preserve normalized Frobenius error.
+  // Reserve half the margin above the guard for the final verdict and cap
+  // the accumulated error even for loose tolerances.
+  [[nodiscard]] double budget(double amplification = 1.) const {
+    if (amplification != 1. || !options.zeroInputs.empty() ||
+        options.relation != Relation::Coherent ||
+        (options.method != Method::Auto &&
+         options.method != Method::Alternating)) {
+      return NUMERICAL_GUARD / 2.;
+    }
+    return std::clamp((options.tolerance - NUMERICAL_GUARD) * .5,
+                      NUMERICAL_GUARD / 2., 4 * NUMERICAL_GUARD);
+  }
 
   LogicalResult interrupt() {
     unfinished = VerificationResult{Verdict::Inconclusive};
@@ -329,13 +366,6 @@ struct Comparison {
       // onto at most four columns. Alternation builds the full miter first.
       const bool useMiter = automatic && width == *inputs && width > 3 &&
                             width - zero.count() > 2;
-      // Unrestricted coherent miters preserve normalized Frobenius error.
-      // Reserve half the margin above the guard for the final verdict and
-      // cap the accumulated error even for loose tolerances.
-      if (!readout && (useMiter || alternating) && zero.none()) {
-        budget = std::clamp((options.tolerance - NUMERICAL_GUARD) * .5,
-                            NUMERICAL_GUARD / 2., 4 * NUMERICAL_GUARD);
-      }
       const bool alignOutputs =
           (alternating && !readout) || sampling || useMiter;
       if (alignOutputs || readout) {
@@ -397,7 +427,7 @@ struct Comparison {
         if ((automatic && !circuit.pending.empty()) || readout || sampling ||
             (alternating && !gate.targets.empty())) {
           uncertainty += 3. * *defect;
-          if (!automatic && uncertainty > budget) {
+          if (!automatic && uncertainty > budget()) {
             return interrupt();
           }
         }
@@ -481,6 +511,10 @@ struct CompressedBlock {
 // occupy disjoint blocks, so their squared Frobenius errors add.
 dd::MatrixDD Comparison::compress(dd::Package& package, dd::MatrixDD root,
                                   double amplification) {
+  const auto limit = budget(amplification);
+  if (root.isTerminal() || uncertainty >= limit) {
+    return root;
+  }
   DenseMap<dd::mNode*, CompressedBlock> cache;
   const auto scale = [&](dd::MatrixDD edge, Complex factor) {
     return package.cn.lookup(dd::mCachedEdge{
@@ -527,8 +561,7 @@ dd::MatrixDD Comparison::compress(dd::Package& package, dd::MatrixDD root,
   const auto block = visit(visit, root.p);
   const auto w = static_cast<Complex>(root.w);
   const auto error = uncertainty + amplification * std::abs(w) * block.error;
-  if (block.error != 0. &&
-      error <= (amplification == 1. ? budget : NUMERICAL_GUARD / 2.)) {
+  if (block.error != 0. && error <= limit) {
     uncertainty = error;
     return scale(block.matrix, w);
   }
@@ -613,10 +646,10 @@ static void cancelPrefix(Circuit& a, Circuit& b, Comparison& comparison,
         x.wires.size() != 1 || x.wires != y.wires) {
       break;
     }
-    auto l = left;
-    auto r = right;
+    auto lhs = left;
+    auto rhs = right;
     const auto relative =
-        package.multiply(take(l), package.conjugateTranspose(take(r)));
+        package.multiply(take(lhs), package.conjugateTranspose(take(rhs)));
     const auto prior = comparison.uncertainty;
     const auto phase = comparison.compress(package, relative, 1.);
     if (!phase.isTerminal() || phase.isZeroTerminal()) {
@@ -624,16 +657,16 @@ static void cancelPrefix(Circuit& a, Circuit& b, Comparison& comparison,
       break;
     }
     a.scale *= weight(phase);
-    left = l;
-    right = r;
+    left = lhs;
+    right = rhs;
   }
   const auto trim = [&](Circuit& circuit, ArrayRef<Gate> remaining) {
-    for (const auto& gate :
-         ArrayRef<Gate>(circuit.gates).drop_back(remaining.size())) {
+    auto& gates = circuit.gates;
+    auto* end = gates.end() - remaining.size();
+    for (const auto& gate : ArrayRef<Gate>(gates.begin(), end)) {
       package.decRef(gate.matrix);
     }
-    circuit.gates.erase(circuit.gates.begin(),
-                        circuit.gates.end() - remaining.size());
+    gates.erase(gates.begin(), end);
   };
   trim(a, left);
   trim(b, right);
@@ -675,7 +708,7 @@ static LogicalResult alternate(Circuit& a, Circuit& b, Comparison& comparison,
     const bool preferLeft = a.remaining * right >= b.remaining * left;
     const auto& anchor =
         b.gates.empty() || (!a.gates.empty() && preferLeft) ? a : b;
-    const auto zone = anchor.gates.back().wires;
+    const auto zone = anchor.blockWires();
     // Neither block needs a root until the next collection below.
     const auto lhs = a.take(zone, stop, forward);
     const auto rhs = b.take(zone, stop, forward);
@@ -1679,7 +1712,7 @@ FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
     return compareReadout(a, b, comparison, right);
   }
   const bool useMiter = !a.pending.empty() && !b.pending.empty() &&
-                        comparison.uncertainty <= comparison.budget;
+                        comparison.uncertainty <= comparison.budget();
   if (options.method == Method::Alternating ||
       (options.method == Method::Auto && useMiter)) {
     cancelSuffix(a, b);
@@ -1734,7 +1767,6 @@ FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
   const auto check = [&](Checker& worker, Method method) {
     Comparison state{local, comparison.inputs, comparison.zero};
     state.uncertainty = comparison.uncertainty;
-    state.budget = comparison.budget;
     VerificationResult result{Verdict::Inconclusive};
     // Reuse the fused probe gates if we need both projected maps.
     if (method == Method::Construction) {
