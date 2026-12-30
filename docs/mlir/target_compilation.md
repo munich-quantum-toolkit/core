@@ -856,6 +856,10 @@ The mapper saves the SWAP sequences found by each trial and replays the winner
 without repeating the searches. The extra storage scales with the wire records
 and saved SWAPs.
 
+To move between two given layouts, the mapper uses the token swapping algorithm
+of {cite:t}`miltzowApproximationHardnessToken2016`. Each token represents a
+qubit that must reach its destination site through SWAPs between adjacent sites.
+
 The two arms of an `if` must exit with the same layout. The mapper finds one
 SWAP sequence between their layouts and splits it at the midpoint. One arm
 applies the first half and the other applies the remaining SWAPs in reverse. The

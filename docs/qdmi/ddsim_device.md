@@ -122,11 +122,15 @@ a `uint32_t`. In Python, pass `seed=` and read the supplied value with
 from the system. The seed controls OpenQASM and QIR sampling. State extraction
 does not use this seed.
 
-Terminal sampling uses one simulation for all shots. QCO programs can share work
-before measurements and resets in function calls, loops, conditionals, and index
-switches. Other QCO programs and Adaptive QIR programs can run shots in
-parallel. For Adaptive QIR with local controlled-gate arguments, each worker can
-group shots that follow the same measurement path.
+When a program qualifies for terminal sampling, DDSIM simulates it once and
+samples all shots from the same DD. At each node, the two branch probabilities
+are proportional to the squared magnitudes of the outgoing edge weights
+{cite:p}`hillmichJustRealThing2020`.
+
+QCO programs can share work before measurements and resets in function calls,
+loops, conditionals, and index switches. Other QCO programs and Adaptive QIR
+programs can run shots in parallel. For Adaptive QIR with local controlled-gate
+arguments, each worker can group shots that follow the same measurement path.
 
 In Python, pass `custom_parameters=ddsim.job_parameters(max_workers=n)` to limit
 the number of workers. In C, set `QDMI_DEVICE_JOB_PARAMETER_CUSTOM3` to a

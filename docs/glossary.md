@@ -25,7 +25,8 @@ DDs
 decision diagram
 decision diagrams
   A graph representation that shares repeated substructures to store and
-  manipulate quantum states and operations compactly.
+  manipulate quantum states and operations compactly
+  {cite:p}`willeDecisionDiagramsQuantum2023`.
 
 program qubit
   A qubit in the input program before assignment to a physical qubit or device

@@ -150,8 +150,10 @@ Request `VerificationMethod.ZX` to use ZX on concrete programs. ZX applies the
 same tolerance to every assignment. Set `tolerance=0` to compare stored angles
 exactly.
 
-For terminal measurements, compare the joint probabilities of returned bits. A
-phase change just before measurement in the computational basis leaves these
+For terminal measurements, you can ask whether the programs give the same joint
+probabilities for the returned bits on every allowed input. This is a form of
+_partial equivalence_ {cite:p}`chenPartialEquivalenceChecking2022`. A phase
+change just before measurement in the computational basis leaves these
 probabilities unchanged.
 
 ```{code-cell} ipython3
@@ -185,12 +187,6 @@ execution limits can give `INCONCLUSIVE`. For `UNSUPPORTED` or `INCONCLUSIVE`,
 `result.diagnostic` gives the checker's explanation when available. Use the
 verdict to make decisions, as diagnostic wording can change.
 
-On larger coherent comparisons, automatic verification can search for a
-counterexample while the alternating checker runs. When some inputs are fixed to
-zero, the second worker first tries all zeros, all ones and all plus on the
-active free qubits. If none refutes equivalence, it constructs the two maps on
-the allowed inputs. Set `max_simulation_samples=0` to skip the probes.
-
 For repeated checks, convert to QCO once. Verification borrows QCO programs and
 lowers other inputs without optimization. Use separate program objects for
 concurrent calls. Set `workers=1` to disable parallel checking within a call.
@@ -198,15 +194,45 @@ Numerical verification shares the DD worker budget with sampling. ZX runs on the
 calling thread and does not reserve a DD worker. The step and qubit limits do
 not bound the time or memory of a single DD operation.
 
+### How the DD checker compares programs
+
+For coherent comparisons, `VerificationMethod.CONSTRUCTION` builds a separate DD
+for each program. `VerificationMethod.ALTERNATING` combines gates from one
+program with the adjoints of gates from the other in a single DD
+{cite:p}`burgholzerAdvancedEquivalenceChecking2021`. Matching gates can then
+cancel before either full matrix is built. MQT Core works backward from the
+outputs and restricts the resulting comparison to the inputs allowed by
+`zero_inputs`. This method requires every wire to be a program qubit.
+
+On larger coherent comparisons, automatic verification can search for a
+counterexample while the alternating checker runs. A superposition can reveal a
+relative phase that goes unnoticed when testing basis states individually
+{cite:p}`burgholzerRandomStimuliGeneration2021`. For example, the identity and Z
+gates agree up to phase on each of $\ket{0}$ and $\ket{1}$, but send $\ket{+}$
+to orthogonal states.
+
+When some inputs are fixed to zero, the second worker first tries all zeros, all
+ones, and all plus on the active free qubits. If none refutes equivalence, it
+constructs the two maps on the allowed inputs. Set `max_simulation_samples=0` to
+skip the probes.
+
+For terminal readout, the checker compares the measurement effects for the
+selected bits. Each effect determines the probability of one joint outcome for
+every input. When all inputs are free and the measured wires align up to a
+permutation, the checker can instead test whether the product of one program and
+the other's adjoint mixes states with different outcomes. These criteria
+correspond to Theorems 1 and 2 of {cite:t}`chenPartialEquivalenceChecking2022`.
+
 ## Memory and Cache Growth
 
 Decision diagrams share identical nodes through unique tables and reuse computed
-results through caches. Each unique table allocates buckets only when a node
-first uses a qubit level. By default, that level starts with 64 buckets and
-grows independently. The matrix-vector cache starts with 16,384 entries. After
-garbage collection, it can grow to accommodate surviving vector nodes when past
-cache hits indicate reuse. Automatic growth stops at 1,048,576 entries. Other
-compute caches keep their initial capacities.
+results through caches {cite:p}`zulehnerHowEfficientlyHandle2019`. Each unique
+table allocates buckets only when a node first uses a qubit level. By default,
+that level starts with 64 buckets and grows independently. The matrix-vector
+cache starts with 16,384 entries. After garbage collection, it can grow to
+accommodate surviving vector nodes when past cache hits indicate reuse.
+Automatic growth stops at 1,048,576 entries. Other compute caches keep their
+initial capacities.
 
 This policy trades memory for less recomputation. It can slow workloads whose
 useful cache entries already fit. The cache ceiling does not bound total package
@@ -223,26 +249,44 @@ memory but can slow down workloads that reuse many distinct results.
 
 ## How do Quantum Decision Diagrams Work?
 
-Decision diagrams were introduced in the 1980s as a data structure for the
-efficient representation and manipulation of Boolean functions
-{cite:p}`bryantGraphbasedAlgorithmsBoolean1986`. This led to the emergence of a
-wide variety of decision diagrams, including BDDs, FBDDs, KFDDs, MTBDDs, and
-ZDDs (see, for example,
-{cite:p}`bryantSymbolicBooleanManipulation1992,wegenerBranchingProgramsBinary2000,gergovEfficientBooleanManipulation1994,drechslerEfficientRepresentationManipulation1994,baharAlgebraicDecisionDiagrams1993,minatoZerosuppressedBDDsSet1993`),
-which made them a crucial tool in the development of modern circuits and
-systems. Because of their previous success, decision diagrams have been proposed
-for application in the realm of quantum computing
-{cite:p}`willeDecisionDiagramsQuantum2023,willeToolsQuantumComputing2022,millerQMDDDecisionDiagram2006,niemannQMDDsEfficientQuantum2016,zulehnerHowEfficientlyHandle2019,hongTensorNetworkBased2020,vinkhuijzenLIMDDDecisionDiagram2021`.
-Particularly for design tasks like _simulation_
-{cite:p}`viamontesImprovingGatelevelSimulation2003,zulehnerAdvancedSimulationQuantum2019,hillmichJustRealThing2020,burgholzerHybridSchrodingerFeynmanSimulation2021,vinkhuijzenLIMDDDecisionDiagram2021,hillmichApproximatingDecisionDiagrams2022,burgholzerSimulationPathsQuantum2022,grurlNoiseawareQuantumCircuit2023,matoMixeddimensionalQuantumCircuit2023,sanderHamiltonianSimulationDecision2023`,
-_synthesis_
-{cite:p}`niemannEfficientSynthesisQuantum2014,abdollahiAnalysisSynthesisQuantum2006,soekenSynthesisReversibleCircuits2012,zulehnerOnepassDesignReversible2018,adarshSyReCSynthesizerMQT2022,matoMixeddimensionalQuditState2024`,
-and _verification_
-{cite:p}`burgholzerAdvancedEquivalenceChecking2021,burgholzerRandomStimuliGeneration2021,burgholzerVerifyingResultsIBM2020,wangXQDDbasedVerificationMethod2008,smithQuantumLogicSynthesis2019,hongEquivalenceCheckingDynamic2021`
-of quantum circuits, they recently attracted great attention.
+A decision diagram represents a large vector or matrix by splitting it into
+smaller parts and sharing repeated parts. Complex edge weights let two parts
+share a subgraph even when one is a scalar multiple of the other
+{cite:p}`millerQMDDDecisionDiagram2006,niemannQMDDsEfficientQuantum2016`. The
+following examples show how this works for quantum states and operations.
 
-The following sections explain how decision diagrams represent quantum states
-and operations, and how computations act on those representations.
+:::{dropdown} Background and further reading
+Binary decision diagrams share subgraphs to represent Boolean functions
+{cite:p}`bryantGraphbasedAlgorithmsBoolean1986,bryantSymbolicBooleanManipulation1992,wegenerBranchingProgramsBinary2000`.
+Variants relax the variable order or change the decomposition
+{cite:p}`gergovEfficientBooleanManipulation1994,drechslerEfficientRepresentationManipulation1994`,
+allow non-Boolean values {cite:p}`baharAlgebraicDecisionDiagrams1993`, or
+represent families of sets {cite:p}`minatoZerosuppressedBDDsSet1993`.
+
+For an overview of DDs in quantum computing, see
+{cite:p}`willeDecisionDiagramsQuantum2023,willeToolsQuantumComputing2022`. Other
+representations use tensor networks {cite:p}`hongTensorNetworkBased2020` or
+share states related by local invertible maps
+{cite:p}`vinkhuijzenLIMDDDecisionDiagram2021`.
+
+- **Simulation.** Gate-level simulators can represent the state as a DD
+  {cite:p}`viamontesImprovingGatelevelSimulation2003`. The cost can depend on
+  how the simulator partitions the circuit and orders the operations
+  {cite:p}`burgholzerHybridSchrodingerFeynmanSimulation2021,burgholzerSimulationPathsQuantum2022`.
+  Other applications include approximation and noise models
+  {cite:p}`hillmichApproximatingDecisionDiagrams2022,grurlNoiseawareQuantumCircuit2023`,
+  mixed-dimensional circuits {cite:p}`matoMixeddimensionalQuantumCircuit2023`,
+  and Hamiltonian simulation {cite:p}`sanderHamiltonianSimulationDecision2023`.
+- **Synthesis.** DDs can guide the synthesis of quantum circuits
+  {cite:p}`abdollahiAnalysisSynthesisQuantum2006,niemannEfficientSynthesisQuantum2014`,
+  reversible circuits
+  {cite:p}`soekenSynthesisReversibleCircuits2012,zulehnerOnepassDesignReversible2018,adarshSyReCSynthesizerMQT2022`,
+  and qudit state preparation {cite:p}`matoMixeddimensionalQuditState2024`.
+- **Verification.** Applications include checking quantum circuits
+  {cite:p}`wangXQDDbasedVerificationMethod2008`, verifying synthesis results
+  {cite:p}`smithQuantumLogicSynthesis2019`, and comparing dynamic circuits
+  {cite:p}`hongEquivalenceCheckingDynamic2021`.
+:::
 
 ### Representation of Quantum States
 
@@ -648,8 +692,9 @@ Again, some interesting properties to point out:
 ### Fundamental Operations on Decision Diagrams
 
 DD operations recursively split computations along the graph structure and cache
-shared subproblems. Their cost depends on the distinct subproblems visited and
-the size of the result, as described below. The examples use vectors; the same
+shared subproblems. Sections 3.1 and 3.2 of
+{cite:t}`willeDecisionDiagramsQuantum2023` describe this approach for Kronecker
+products, addition, and multiplication. The examples use vectors, but the same
 recursive approach extends to matrices.
 
 Use vectors with the same number of qubits for addition, inner products, and
@@ -715,8 +760,10 @@ again (accumulating the results of the recursive computations). More precisely,
 
 where the dashed nodes represent the respective successor decision diagrams. The
 cost depends on the distinct weighted subproblems and the resulting DD. Even two
-compact inputs can produce an exponentially large sum; input node counts alone
-do not give a linear time bound.
+compact inputs can produce an exponentially large sum because addition can
+remove common factors {cite:p}`vinkhuijzenLIMDDDecisionDiagram2021`. The
+[product-state example](#compact-inputs-can-have-a-large-sum) illustrates the
+effect on the node count.
 
 #### Matrix-Vector Multiplication
 
@@ -738,8 +785,8 @@ u_{10} & u_{11} \end{bmatrix} w' \begin{bmatrix} \alpha_0 \\ \alpha_1 \end{bmatr
 u_{10} \cdot \alpha_0 + u_{11} \cdot \alpha_1 \end{bmatrix}.
 ```
 
-This implies that a multiplication boils down to four smaller multiplications
-and two additions. In the decision-diagram formalism, this has the form
+Each step requires four smaller multiplications and two additions, as shown in
+Figure 4 of {cite:t}`zulehnerAdvancedSimulationQuantum2019`.
 
 ```{image} _static/dd-figure-12.svg
 :alt: Matrix-vector product combining each matrix row with the vector.
@@ -747,10 +794,10 @@ and two additions. In the decision-diagram formalism, this has the form
 :width: 90%
 ```
 
-where the dashed nodes again represent the respective successor decision
-diagrams. Runtime depends on the distinct weighted subproblems, intermediate
-additions, and output size. Cache reuse can reduce repeated work; compact input
-DDs alone do not guarantee a compact result.
+The dashed nodes represent the corresponding successor diagrams. Runtime depends
+on the distinct weighted subproblems, intermediate additions, and output size.
+Cache reuse can reduce repeated work; compact input DDs alone do not guarantee a
+compact result.
 
 #### Inner Product
 
