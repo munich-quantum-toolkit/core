@@ -1571,8 +1571,7 @@ private:
       vertices = embedPositions(env, recorder, remaining);
     }
     if (!vertices) {
-      vertices =
-          findTopologyLayout(graph, target, remaining, 0, oddCycle, &partial);
+      vertices = findTopologyLayout(graph, target, remaining, 0, &partial);
     }
     bool adjacent = vertices.has_value() && !oddCycle;
     if (!vertices && cutoff != 0) {
@@ -1588,8 +1587,8 @@ private:
       llvm::erase_if(fixed[tree.back().wire], [&](const Interaction& edge) {
         return fixed[edge.neighbor].empty();
       });
-      vertices = findTopologyLayout(fixed, target, remaining, 0, false, nullptr,
-                                    fan->tree);
+      vertices =
+          findTopologyLayout(fixed, target, remaining, 0, nullptr, fan->tree);
       adjacent = vertices.has_value();
     }
     if (!vertices) {

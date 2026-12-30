@@ -556,9 +556,6 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     two occupants to reuse an edge. It favors the exchange that keeps
     more future partners adjacent. For zero net gain, it prefers the
     edge used less recently. Only the starting layout is retained.
-    If all program qubits form one odd cycle, the mapper can try
-    a cycle with one fewer vertex and place the last wire next to it.
-    This leaves one interaction at distance two.
     A complete embedding skips trials when scoring SWAPs or when only one
     distinct layout remains. When comparing layouts by native cost, the mapper
     scores a complete embedding in one forward traversal. On a target with

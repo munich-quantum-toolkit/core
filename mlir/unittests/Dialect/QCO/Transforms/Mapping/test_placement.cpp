@@ -63,8 +63,7 @@ TEST(TopologyEmbedding, MatchBruteForceOnEveryFiveWireGraph) {
     for (const size_t limit : {5U, 17U, 100'000U}) {
       auto budget = limit;
       SmallVector<size_t> partial;
-      auto result =
-          findTopologyLayout(graph, target, budget, 0, false, &partial);
+      auto result = findTopologyLayout(graph, target, budget, 0, &partial);
       ASSERT_LE(budget, limit);
       if (limit == 100'000U) {
         ASSERT_EQ(result.has_value(), embeds(permutation));
@@ -124,65 +123,6 @@ TEST(TopologyEmbedding, SkipShortCycleWhenGrowingFromBothEnds) {
     const auto next = cycle[(i + 1) % cycle.size()];
     EXPECT_TRUE(target.areAdjacent((*layout)[wire], (*layout)[next]));
   }
-}
-
-TEST(TopologyEmbedding, AttachOneWireToAnEvenCycle) {
-  // The target has a square with a two-site tail. The logical numbering
-  // alternates the search direction so the junction is not the first wire.
-  const auto target = llvm::cantFail(CompilerTarget::create(
-      6,
-      CompilerTarget::Connectivity::fromCouplings(
-          {{0, 1}, {1, 2}, {2, 3}, {3, 0}, {0, 4}, {4, 5}}),
-      CompilerTarget::NativeOperations::unrestricted()));
-  const SmallVector<size_t> cycle{0, 1, 3, 4, 2};
-  SmallVector<SmallVector<Interaction>, 0> graph(cycle.size());
-  for (const auto [i, wire] : llvm::enumerate(cycle)) {
-    const auto next = cycle[(i + 1) % cycle.size()];
-    graph[wire].emplace_back(next, 1);
-    graph[next].emplace_back(wire, 1);
-  }
-  // A complete target has no pair at distance two, regardless of how
-  // its connectivity is specified.
-  using Connectivity = CompilerTarget::Connectivity;
-  const auto explicitGraph = Connectivity::fromCouplings({
-      {0, 1},
-      {0, 2},
-      {0, 3},
-      {0, 4},
-      {1, 2},
-      {1, 3},
-      {1, 4},
-      {2, 3},
-      {2, 4},
-      {3, 4},
-  });
-  for (const auto& links : {Connectivity::allToAll(), explicitGraph}) {
-    const auto complete = llvm::cantFail(CompilerTarget::create(
-        5, links, CompilerTarget::NativeOperations::unrestricted()));
-    size_t completeBudget = 1000;
-    EXPECT_FALSE(findTopologyLayout(graph, complete, completeBudget,
-                                    /*cutoff=*/0,
-                                    /*attachLeaf=*/true));
-  }
-
-  size_t budget = 1000;
-  EXPECT_FALSE(findTopologyLayout(graph, target, budget));
-  auto layout = findTopologyLayout(graph, target, budget, /*cutoff=*/0,
-                                   /*attachLeaf=*/true);
-  ASSERT_TRUE(layout);
-  ASSERT_TRUE(std::ranges::is_permutation(
-      *layout, llvm::to_vector(llvm::seq(target.numSites()))));
-  size_t span = 0;
-  for (const auto [i, wire] : llvm::enumerate(cycle)) {
-    const auto next = cycle[(i + 1) % cycle.size()];
-    span += target.distanceBetween((*layout)[wire], (*layout)[next]);
-  }
-  EXPECT_EQ(span, cycle.size() + 1);
-
-  // With an idle wire the cycle must not displace another routing trial.
-  graph.emplace_back();
-  EXPECT_FALSE(findTopologyLayout(graph, target, budget, /*cutoff=*/0,
-                                  /*attachLeaf=*/true));
 }
 
 TEST(TopologyEmbedding, ReuseRemainingBudgetForFrequentEdges) {
