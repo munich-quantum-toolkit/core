@@ -89,6 +89,15 @@ class BatchEntry(Generic[_Result]):
         return self.attempts[-1].result if self.attempts else None
 
 
+def _with_attempts(
+    entry: BatchEntry[_Result], attempts: tuple[JobAttempt[_Result], ...], *, automatic: bool = False
+) -> BatchEntry[_Result]:
+    retries = entry.automatic_retries + automatic
+    if type(entry) is BatchEntry:
+        return BatchEntry(entry.input_index, entry.shot_index, attempts, retries)
+    return replace(entry, attempts=attempts, automatic_retries=retries)
+
+
 class Batch(ABC, Generic[_Result]):
     """Shared recovery engine for the QDMI adapters.
 
@@ -176,7 +185,7 @@ class Batch(ABC, Generic[_Result]):
         entry = self._entries[index]
         attempts = list(entry.attempts)
         attempts[position] = attempt
-        self._entries[index] = replace(entry, attempts=tuple(attempts))
+        self._entries[index] = _with_attempts(entry, tuple(attempts))
 
     def _record_failure(self, index: int, stage: FailureStage, cause: BaseException, position: int = -1) -> None:
         """Retain a failure without discarding the handle or a decoded result."""
@@ -312,11 +321,7 @@ class Batch(ABC, Generic[_Result]):
             attempt: JobAttempt[_Result] = JobAttempt(
                 handle=handle, program_index=program_index, program_count=len(indices)
             )
-            self._entries[index] = replace(
-                entry,
-                attempts=(*entry.attempts, attempt),
-                automatic_retries=entry.automatic_retries + int(automatic),
-            )
+            self._entries[index] = _with_attempts(entry, (*entry.attempts, attempt), automatic=automatic)
 
     def _submission_failure(self, indices: Sequence[int], stage: FailureStage, exc: BaseException) -> Exception:
         for index in indices:
