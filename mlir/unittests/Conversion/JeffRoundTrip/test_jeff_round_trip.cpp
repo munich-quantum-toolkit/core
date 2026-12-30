@@ -1815,9 +1815,11 @@ TEST_F(JeffRoundTripTest, MovesLoopBodyWithoutCarriedValues) {
       %zero = arith.constant 0 : index
       %one = arith.constant 1 : index
       %end = arith.constant 5 : index
+      %angle = arith.constant 0.125 : f64
       scf.for %i = %zero to %end step %one {
         %q = qco.alloc : !qco.qubit
-        %out, %bit = qco.measure %q : !qco.qubit
+        %r = qco.rx(%angle) %q : !qco.qubit
+        %out, %bit = qco.measure %r : !qco.qubit
         qco.sink %out : !qco.qubit
       }
       return
@@ -1832,6 +1834,7 @@ TEST_F(JeffRoundTripTest, MovesLoopBodyWithoutCarriedValues) {
   ASSERT_TRUE(succeeded(verify(*program)));
   auto loops = program->lookupSymbol<func::FuncOp>("main").getOps<scf::ForOp>();
   ASSERT_TRUE(llvm::hasSingleElement(loops));
+  EXPECT_TRUE((*loops.begin()).getInitArgs().empty());
   EXPECT_TRUE(llvm::hasSingleElement(
       (*loops.begin()).getBody()->getOps<qco::MeasureOp>()));
 }
