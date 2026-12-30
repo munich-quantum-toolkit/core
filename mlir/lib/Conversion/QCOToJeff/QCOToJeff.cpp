@@ -118,6 +118,13 @@ static std::optional<int64_t> arraySize(MemRefType type) {
   return size;
 }
 
+static bool exceedsArrayLimit(Type type) {
+  auto tensor = dyn_cast<RankedTensorType>(type);
+  return tensor && tensor.getRank() == 1 &&
+         tensor.getDimSize(0) > std::numeric_limits<int32_t>::max() &&
+         !isa<QubitType>(tensor.getElementType());
+}
+
 /// Create a named `jeff` text metadata entry.
 static FailureOr<DictionaryAttr>
 createTextMetadata(Location loc, StringRef name, StringRef text) {
@@ -1462,11 +1469,7 @@ public:
       if (isa<QubitType>(type.getElementType())) {
         return jeff::QuregType::get(ctx, type.getShape()[0]);
       }
-      if (type.getRank() == 1 &&
-          type.getDimSize(0) > std::numeric_limits<int32_t>::max()) {
-        return {};
-      }
-      return type;
+      return exceedsArrayLimit(type) ? Type{} : type;
     });
     addConversion([](cbit::RegisterType type) -> Type {
       return RankedTensorType::get({type.getWidth()},
@@ -1789,6 +1792,10 @@ protected:
                            "ending in func.return");
         signalPassFailure();
         return;
+      }
+      if (llvm::any_of(function.getArgumentTypes(), exceedsArrayLimit)) {
+        function.emitError("classical array size exceeds the jeff i32 limit");
+        return signalPassFailure();
       }
       if (mqt::isEntryPoint(function)) {
         entryPointName = function.getSymName();
