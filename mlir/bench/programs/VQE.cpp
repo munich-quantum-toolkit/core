@@ -13,8 +13,8 @@
 #include "bench/VQEAnsatz.hpp"
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
 
+#include "CircuitUtils.h"
 #include "Programs.h"
-#include "VQEUtils.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
@@ -96,10 +96,7 @@ SmallVector<Value> vqe(qc::QCProgramBuilder& builder, const VQE& benchmark) {
 
   builder.scfFor(zero, sweeps, one, [&](Value sweep) {
     auto iteration = arith::AddIOp::create(builder, sweep, one);
-    auto integer =
-        arith::IndexCastOp::create(builder, builder.getI64Type(), iteration);
-    auto divisor =
-        arith::SIToFPOp::create(builder, builder.getF64Type(), integer);
+    auto divisor = detail::indexToDouble(builder, iteration);
     auto step = arith::DivFOp::create(builder, firstStep, divisor);
     builder.scfFor(zero, count, one, [&](Value j) {
       auto current = memref::LoadOp::create(builder, angles, j);

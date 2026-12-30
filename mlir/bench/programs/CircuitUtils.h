@@ -21,7 +21,10 @@ class QCProgramBuilder;
 } // namespace qc
 } // namespace mlir
 
-namespace mqt::bench::detail {
+namespace mqt::bench {
+class VQEAnsatz;
+
+namespace detail {
 
 /// Apply controlled X to targets in [begin, end).
 void applyFanOut(mlir::qc::QCProgramBuilder& builder, mlir::Value control,
@@ -39,4 +42,9 @@ mlir::Value indexToDouble(mlir::qc::QCProgramBuilder& builder,
 void prepareWStates(mlir::qc::QCProgramBuilder& builder,
                     mlir::ValueRange registers, int64_t size);
 
-} // namespace mqt::bench::detail
+/// Prepare the trial state on a register initialized to zero.
+void prepareVQEAnsatz(mlir::qc::QCProgramBuilder& builder, mlir::Value qubits,
+                      const VQEAnsatz& benchmark, mlir::Value angles);
+
+} // namespace detail
+} // namespace mqt::bench

@@ -45,7 +45,6 @@ add_library(
     ToffoliHeavy.cpp
     VQE.cpp
     VQEAnsatz.cpp
-    VQEUtils.cpp
     WState.cpp
     XAS.cpp)
 target_link_libraries(
