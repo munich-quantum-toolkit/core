@@ -16,6 +16,11 @@ from importlib import metadata
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from docutils import nodes
+from sphinx import addnodes
+from sphinx.util.osutil import relative_uri
+from sphinx_design.shared import PassthroughTextElement
+
 if TYPE_CHECKING:
     from sphinx.application import Sphinx
 
@@ -52,18 +57,14 @@ extensions = [
     "sphinxext.opengraph",
 ]
 
+llms_txt_markdown_docinfo = True
+llms_txt_description = f"MQT Core {release} provides C++20 and Python libraries for quantum computing."
 # Build Markdown after HTML to reuse its doctrees and native API output.
 llms_txt_build_parallel = False
-
-# The Markdown builder omits these nodes; keep warnings for new unsupported types.
-# Remove each name when the builder gains support for it.
-llms_txt_suppress_unknown_node_warnings = [
-    "PassthroughTextElement",
-    "abbreviation",
-    "admonition",
-    "caption",
-    "citation",
-]
+# sphinx-llm preserves the * and / signature separators as inline code.
+llms_txt_suppress_unknown_node_warnings = ["abbreviation"]
+markdown_anchor_sections = True
+markdown_anchor_signatures = True
 
 source_suffix = [".rst", ".md"]
 
@@ -110,8 +111,12 @@ myst_heading_anchors = 3
 
 nb_execution_mode = "force"
 nb_execution_raise_on_error = True
-# Preserve textual notebook results in the LLM Markdown output.
-nb_mime_priority_overrides = [("llms-markdown", "text/plain", 0)]
+nb_mime_priority_overrides = [
+    ("llms-markdown", "text/markdown", 0),
+    ("llms-markdown", "image/svg+xml", 1),
+    ("llms-markdown", "image/png", 2),
+    ("llms-markdown", "text/plain", 3),
+]
 
 bibtex_bibfiles = ["lit_header.bib", "refs.bib"]
 bibtex_default_style = "unsrt"
@@ -221,8 +226,43 @@ html_theme_options = {
 }
 
 
+def _render_markdown_nodes(app: Sphinx, doctree: nodes.document, docname: str) -> None:
+    """Keep links, figures and formatted examples in the Markdown pages for llms.txt."""
+    if app.builder.name != "llms-markdown":
+        return
+
+    # Render the contents of these nodes instead of quoting their source as code.
+    for citation in doctree.findall(nodes.citation):
+        citation.replace_self(nodes.footnote("", *citation.children))
+    for admonition in doctree.findall(nodes.admonition):
+        admonition.replace_self(nodes.section("", *admonition.children))
+    for caption in doctree.findall(nodes.caption):
+        caption.replace_self(nodes.paragraph("", "", *caption.children))
+    for title in doctree.findall(PassthroughTextElement):
+        title.replace_self(nodes.rubric("", "", *title.children))
+
+    # Sphinx only publishes the general index as HTML.
+    index_uri = app.builder.get_relative_uri(docname, "genindex")
+    for reference in doctree.findall(nodes.reference):
+        if "refid" in reference:
+            # MyST supplies a target ID for same-page links without marking them as internal.
+            reference["internal"] = True
+        elif reference.get("refuri") == index_uri:
+            reference["refuri"] = relative_uri(docname, "genindex.html")
+
+    # Markdown pages share the HTML build's images and downloads.
+    for image in doctree.findall(nodes.image):
+        if asset := app.env.images.get(image["uri"]):
+            image["uri"] = relative_uri(docname, f"_images/{asset[1]}")
+    for download in doctree.findall(addnodes.download_reference):
+        if filename := download.get("filename"):
+            download["refuri"] = relative_uri(docname, f"_downloads/{filename}")
+
+
 def setup(app: Sphinx) -> None:
-    """Prepare executable notebooks."""
+    """Prepare executable notebooks and Markdown pages."""
+    app.connect("doctree-resolved", _render_markdown_nodes)
+
     # Execute notebooks with the packaged devices, independently of host registry settings.
     os.environ["MQT_CORE_QDMI_CONFIG_FILE"] = str(app.srcdir / "qdmi" / "empty-config.json")
     os.environ.pop("MQT_CORE_QDMI_CONFIG_JSON", None)

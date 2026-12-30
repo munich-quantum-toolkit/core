@@ -380,9 +380,9 @@ Then, $\ket{\Psi}$ can be recursively split into equally-sized parts similar to
 where $q_2, q_1, q_0 \in \{0, 1\}$. This directly translates to the
 decision-diagram formalism:
 
+(dd-three-qubits)=
 ```{image} _static/dd-figure-04.svg
 :alt: Unreduced three-qubit state with repeated branches.
-:name: dd-three-qubits
 :align: center
 :width: 65%
 ```

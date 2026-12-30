@@ -6,10 +6,10 @@ kernelspec:
 
 # C and C++ libraries and API reference
 
-The <a href="cpp/index.html">C and C++ API reference</a> covers decision
-diagrams, benchmarks, the {cpp-api:func}`QDMI client <QDMI_session_alloc>`, and
-the C interfaces for {cpp-api:func}`DDSIM <MQT_DDSIM_QDMI_device_initialize>`
-and the {cpp-api:func}`superconducting device <MQT_SC_QDMI_device_initialize>`.
+The {cpp-api:any}`C and C++ API reference <index>` covers decision diagrams,
+benchmarks, the {cpp-api:func}`QDMI client <QDMI_session_alloc>`, and the C
+interfaces for {cpp-api:func}`DDSIM <MQT_DDSIM_QDMI_device_initialize>` and the
+{cpp-api:func}`superconducting device <MQT_SC_QDMI_device_initialize>`.
 
 ## Use the wheel's native runtime
 
