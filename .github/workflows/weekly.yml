@@ -38,7 +38,7 @@ jobs:
   # -- Catalyst --------------------------------------------------------------
 
   catalyst-abi-check:
-    name: Catalyst device ABI
+    name: 🔍 Check Catalyst device ABI
     runs-on: ubuntu-26.04
     permissions:
       contents: read
@@ -51,7 +51,7 @@ jobs:
       - run: uv run scripts/catalyst_abi_check.py
 
   catalyst-upstream-tests:
-    name: 🐍⚛️ PennyLane 2 and Catalyst
+    name: 🐍⚛️ Test Catalyst with PennyLane 2
     uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-upstream-tests.yml@13350d1839a72acdcc87c1b12a9239faf5899b5d # v3.1.2
     with:
       runs-on: ubuntu-26.04
@@ -60,12 +60,12 @@ jobs:
       contents: read
 
   report-catalyst-failure:
-    name: Report Catalyst failure
-    needs: [catalyst-upstream-tests, catalyst-abi-check]
-    if: ${{ always() }}
+    name: 📣 Report Catalyst failure
+    needs: [catalyst-abi-check, catalyst-upstream-tests]
+    if: failure()
     uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-upstream-issue.yml@13350d1839a72acdcc87c1b12a9239faf5899b5d # v3.1.2
     with:
-      tests-result: ${{ contains(needs.*.result, 'failure') && 'failure' || contains(needs.*.result, 'cancelled') && 'cancelled' || 'success' }}
+      tests-result: failure
       name: Catalyst
       upstream-repository: PennyLaneAI/catalyst
     permissions:
@@ -74,18 +74,19 @@ jobs:
   # -- CUDA-Q ----------------------------------------------------------------
 
   cudaq-upstream-tests:
+    name: 🐍⚛️ Test CUDA-Q
     if: github.event_name != 'pull_request'
     uses: $/.github/workflows/upstream-cudaq.yml
     permissions:
       contents: read
 
   report-cudaq-failure:
-    name: Report CUDA-Q failure
-    needs: cudaq-upstream-tests
+    name: 📣 Report CUDA-Q failure
+    needs: [cudaq-upstream-tests]
     if: failure()
     uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-upstream-issue.yml@13350d1839a72acdcc87c1b12a9239faf5899b5d # v3.1.2
     with:
-      tests-result: ${{ needs.cudaq-upstream-tests.result }}
+      tests-result: failure
       name: CUDA-Q
       upstream-repository: NVIDIA/cuda-quantum
     permissions:
@@ -94,7 +95,7 @@ jobs:
   # -- Qiskit ----------------------------------------------------------------
 
   qiskit-c-api-check:
-    name: Qiskit C API snapshots
+    name: 🔍 Check Qiskit C API snapshots
     runs-on: ubuntu-26.04
     permissions:
       contents: read
@@ -106,7 +107,7 @@ jobs:
       - run: uv run --no-project --python 3.14 --with 'pytest>=9.0.1' --with 'packaging>=24' pytest -o addopts= -q -m qiskit_c_api test/python/test_qiskit_c_api_adopt.py
 
   qiskit-upstream-tests:
-    name: 🐍⚛️
+    name: 🐍⚛️ Test Qiskit
     strategy:
       fail-fast: false
       matrix:
@@ -119,12 +120,12 @@ jobs:
       contents: read
 
   report-qiskit-failure:
-    name: Report Qiskit failure
-    needs: qiskit-upstream-tests
-    if: ${{ always() }}
+    name: 📣 Report Qiskit failure
+    needs: [qiskit-c-api-check, qiskit-upstream-tests]
+    if: failure()
     uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-upstream-issue.yml@13350d1839a72acdcc87c1b12a9239faf5899b5d # v3.1.2
     with:
-      tests-result: ${{ needs.qiskit-upstream-tests.result }}
+      tests-result: failure
       name: Qiskit
       upstream-repository: Qiskit/qiskit
     permissions:
