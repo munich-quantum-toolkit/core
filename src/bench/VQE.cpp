@@ -68,12 +68,15 @@ llvm::Expected<VQEEvaluation> VQE::evaluate(const Counts& counts) const {
   if (!shots) {
     return shots.takeError();
   }
-  // A signed 64-bit score times the total shot count fits in 128 bits.
-  // Sum before rounding so that opposite scores cancel exactly.
-  llvm::APInt weightedEnergy(128, 0);
+  // Sum exactly, keeping APInt inline when even the worst case fits.
+  const auto width =
+      *shots <= std::numeric_limits<int64_t>::max() / (output_.width - 1)
+          ? 64U
+          : 128U;
+  llvm::APInt weightedEnergy(width, 0);
   for (const auto& [outcome, count] : counts) {
     const auto score = static_cast<uint64_t>(energy(outcome));
-    weightedEnergy += llvm::APInt(128, score, /*isSigned=*/true) * count;
+    weightedEnergy += llvm::APInt(width, score, /*isSigned=*/true) * count;
   }
   llvm::APFloat total(0.);
   total.convertFromAPInt(weightedEnergy, /*IsSigned=*/true,
