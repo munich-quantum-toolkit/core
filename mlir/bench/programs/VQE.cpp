@@ -59,9 +59,6 @@ SmallVector<Value> vqe(qc::QCProgramBuilder& builder, const VQE& benchmark) {
       builder, Type{}, initial, angles, /*restrict=*/false, /*writable=*/true);
 
   const auto prepare = [&](Value basis) -> Value {
-    builder.scfFor(zero, width, one, [&](Value i) {
-      builder.reset(builder.loadQubit(qubits, i));
-    });
     detail::prepareVQEAnsatz(builder, qubits, ansatz, angles);
     auto xBasis =
         arith::CmpIOp::create(builder, arith::CmpIPredicate::eq, basis, one);
@@ -78,10 +75,12 @@ SmallVector<Value> vqe(qc::QCProgramBuilder& builder, const VQE& benchmark) {
     auto measured = builder.scfFor(
         zero, width, one, {total.front(), builder.boolConstant(false)},
         [&](Value i, ValueRange state) {
-          auto bit = builder.measure(builder.loadQubit(qubits, i));
+          auto qubit = builder.loadQubit(qubits, i);
+          auto bit = builder.measure(qubit);
+          builder.reset(qubit);
           auto changed = arith::XOrIOp::create(builder, bit, state[1]);
-          auto hasNeighbor =
-              arith::CmpIOp::create(builder, arith::CmpIPredicate::ne, i, zero);
+          auto hasNeighbor = arith::CmpIOp::create(
+              builder, arith::CmpIPredicate::sgt, i, zero);
           auto bond = arith::AndIOp::create(builder, hasNeighbor, changed);
           auto score = arith::SelectOp::create(builder, xBasis, bit, bond);
           auto increment =
@@ -92,8 +91,7 @@ SmallVector<Value> vqe(qc::QCProgramBuilder& builder, const VQE& benchmark) {
     return SmallVector<Value>{measured.front()};
   };
   const auto sample = [&](Value, ValueRange total) {
-    auto scores = builder.scfFor(zero, two, one, total, measureBasis);
-    return SmallVector<Value>{scores.front()};
+    return llvm::to_vector(builder.scfFor(zero, two, one, total, measureBasis));
   };
 
   builder.scfFor(zero, sweeps, one, [&](Value sweep) {
@@ -120,19 +118,15 @@ SmallVector<Value> vqe(qc::QCProgramBuilder& builder, const VQE& benchmark) {
             return SmallVector<Value>{previous.back(), total.front()};
           });
 
-      auto different = arith::CmpIOp::create(builder, arith::CmpIPredicate::ne,
-                                             scores[0], scores[1]);
-      builder.scfIf(
-          different,
-          [&] {
-            auto increase = arith::CmpIOp::create(
-                builder, arith::CmpIPredicate::slt, scores[0], scores[1]);
-            auto up = arith::AddFOp::create(builder, current, step);
-            auto down = arith::SubFOp::create(builder, current, step);
-            auto updated = arith::SelectOp::create(builder, increase, up, down);
-            memref::StoreOp::create(builder, updated, angles, j);
-          },
-          [&] { memref::StoreOp::create(builder, current, angles, j); });
+      auto increase = arith::CmpIOp::create(builder, arith::CmpIPredicate::slt,
+                                            scores[0], scores[1]);
+      auto decrease = arith::CmpIOp::create(builder, arith::CmpIPredicate::sgt,
+                                            scores[0], scores[1]);
+      auto up = arith::AddFOp::create(builder, current, step);
+      auto down = arith::SubFOp::create(builder, current, step);
+      auto lower = arith::SelectOp::create(builder, decrease, down, current);
+      auto updated = arith::SelectOp::create(builder, increase, up, lower);
+      memref::StoreOp::create(builder, updated, angles, j);
     });
   });
 
@@ -142,7 +136,9 @@ SmallVector<Value> vqe(qc::QCProgramBuilder& builder, const VQE& benchmark) {
     auto offset = arith::SelectOp::create(builder, xBasis, zero, width);
     builder.scfFor(zero, width, one, [&](Value i) {
       auto bit = arith::AddIOp::create(builder, offset, i);
-      builder.measure(builder.loadQubit(qubits, i), result, bit);
+      auto qubit = builder.loadQubit(qubits, i);
+      builder.measure(qubit, result, bit);
+      builder.reset(qubit);
     });
   });
   return {result};
