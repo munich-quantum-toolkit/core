@@ -1878,7 +1878,9 @@ TEST(JeffRoundTripRegressionTest, PreservesConstantBitArrayInLoop) {
   ASSERT_TRUE(succeeded(verify(*program)));
   ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
   auto main = program->lookupSymbol<func::FuncOp>("main");
-  EXPECT_FALSE(main.getOps<scf::ForOp>().empty());
+  auto loops = main.getOps<scf::ForOp>();
+  ASSERT_TRUE(llvm::hasSingleElement(loops));
+  EXPECT_TRUE((*loops.begin()).getBody()->getOps<arith::IndexCastOp>().empty());
   // Literal bit arrays need at most one scalar constant, regardless of width.
   EXPECT_LE(llvm::count_if(
                 main.getOps<arith::ConstantOp>(),

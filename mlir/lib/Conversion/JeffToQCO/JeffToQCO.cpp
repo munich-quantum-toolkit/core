@@ -370,18 +370,14 @@ static LogicalResult importQubitOp(IRRewriter& rewriter, Operation* op) {
   return success();
 }
 
-/// Convert a `jeff` index operand to the MLIR index type.
-///
-/// Converting QCO to `jeff` narrows SCF induction variables to i32. When the
-/// `jeff` loop is converted back to QCO, the new SCF induction
-/// variable has index type again. Reuse that value directly because its bounds
-/// came from i32 values, so the intermediate narrowing is lossless.
+/// Reuse an SCF induction variable directly for indexing. Its bounds came
+/// from i32, so the round trip through i32 would preserve the value.
 static Value toIndex(Location loc, Value value,
                      ConversionPatternRewriter& rewriter) {
-  if (auto castOp = value.getDefiningOp<arith::IndexCastOp>()) {
-    const auto input = castOp.getIn();
-    if (isa<IndexType>(input.getType()) && value.getType().isInteger(32) &&
-        scf::getForInductionVarOwner(input)) {
+  if (auto cast = value.getDefiningOp<UnrealizedConversionCastOp>();
+      cast && cast.getNumOperands() == 1 && value.getType().isInteger(32)) {
+    auto input = cast.getOperand(0);
+    if (input.getType().isIndex() && scf::getForInductionVarOwner(input)) {
       return input;
     }
   }
@@ -1378,10 +1374,16 @@ struct ConvertJeffForOpToQCO final : OpConversionPattern<jeff::ForOp> {
 
     auto scfFor = scf::ForOp::create(
         rewriter, loc, start, stop, step, inits,
-        [&](OpBuilder& builder, Location bodyLoc, Value iv,
-            ValueRange iterArgs) {
-          inputs.front() = arith::IndexCastOp::create(
-              builder, bodyLoc, body.getArgument(0).getType(), iv);
+        [&](OpBuilder& builder, Location, Value iv, ValueRange iterArgs) {
+          auto arg = body.getArgument(0);
+          if (arg.use_empty()) {
+            inputs.front() = iv;
+          } else if (arg.getType().isInteger(32)) {
+            inputs.front() = rewriter.getRemappedValue(iv);
+          } else {
+            inputs.front() =
+                arith::IndexCastOp::create(builder, loc, arg.getType(), iv);
+          }
           setCarried(iterArgs);
           moveBody<scf::YieldOp>(&body, builder.getInsertionBlock(), inputs,
                                  carried, rewriter);
@@ -1687,6 +1689,20 @@ protected:
     target.addDynamicallyLegalOp<func::CallOp, func::ReturnOp>(
         [&](Operation* op) { return typeConverter.isLegal(op); });
 
+    // Only the loop pattern requests an i32 view of a new SCF index.
+    // MLIR materializes it only if integer uses remain after conversion.
+    TypeConverter loopConverter = typeConverter;
+    loopConverter.addConversion(
+        [context](IndexType) { return IntegerType::get(context, 32); });
+    loopConverter.addTargetMaterialization(
+        [](OpBuilder& builder, IntegerType type, ValueRange inputs,
+           Location loc) -> Value {
+          if (inputs.size() != 1 || !inputs.front().getType().isIndex()) {
+            return {};
+          }
+          return arith::IndexCastOp::create(builder, loc, type, inputs.front());
+        });
+    patterns.add<ConvertJeffForOpToQCO>(loopConverter, context);
     jeff::populateJeffToNativeConversionPatterns(patterns);
     populateFunctionOpInterfaceTypeConversionPattern<func::FuncOp>(
         patterns, typeConverter);
@@ -1721,8 +1737,8 @@ protected:
         ConvertRegisterOp<jeff::QuregJoinOp, qtensor::JoinOp>,
         ConvertRegisterOp<jeff::QuregFreeZeroOp, qtensor::DeallocOp>,
         ConvertRegisterOp<jeff::QuregFreeOp, qtensor::DeallocOp>,
-        ConvertJeffSwitchOpToQCO, ConvertJeffForOpToQCO,
-        ConvertJeffWhileOpToQCO>(typeConverter, context);
+        ConvertJeffSwitchOpToQCO, ConvertJeffWhileOpToQCO>(typeConverter,
+                                                           context);
 
     if (applyPartialConversion(moduleOp, target, std::move(patterns))
             .failed()) {
@@ -1736,13 +1752,6 @@ protected:
          failed(qco::normalizeQuantumReturns(moduleOp)))) {
       return signalPassFailure();
     }
-    // After conversion, loops used only for indexing no longer need the
-    // cast of their induction variable back to i32.
-    moduleOp.walk([](arith::IndexCastOp cast) {
-      if (cast->use_empty()) {
-        cast.erase();
-      }
-    });
     moduleOp->removeAttr("jeff.entrypoint");
     moduleOp->removeAttr("jeff.strings");
     moduleOp->removeAttr("jeff.tool");
