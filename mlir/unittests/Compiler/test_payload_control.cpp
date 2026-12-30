@@ -954,12 +954,18 @@ TEST_F(CompilerPipelineTest, UnrollsWideInductionValues) {
     func.func @main() attributes {mqt.entry_point} {
       %q = qco.alloc : !qco.qubit
       %lo = arith.constant 0 : i128
-      %hi = arith.constant 36893488147419103232 : i128
+      %hi = arith.constant 73786976294838206464 : i128
+      %span = arith.constant 36893488147419103232 : i128
       %step = arith.constant 18446744073709551616 : i128
-      %out = scf.for %i = %lo to %hi step %step
+      %out = scf.for %base = %lo to %hi step %span
           iter_args(%state = %q) -> !qco.qubit : i128 {
-        func.call @observe(%i) : (i128) -> ()
-        %next = qco.x %state : !qco.qubit
+        %end = arith.addi %base, %span overflow<nsw> : i128
+        %next = scf.for %i = %base to %end step %step
+            iter_args(%inner = %state) -> !qco.qubit : i128 {
+          func.call @observe(%i) : (i128) -> ()
+          %flipped = qco.x %inner : !qco.qubit
+          scf.yield %flipped : !qco.qubit
+        }
         scf.yield %next : !qco.qubit
       }
       qco.sink %out : !qco.qubit
@@ -976,7 +982,7 @@ TEST_F(CompilerPipelineTest, UnrollsWideInductionValues) {
     EXPECT_EQ(value.getValue(), llvm::APInt(128, calls).shl(64));
     ++calls;
   });
-  EXPECT_EQ(calls, 2U);
+  EXPECT_EQ(calls, 4U);
 }
 
 TEST_F(CompilerPipelineTest, PayloadControlBoundsTotalLoopCloning) {
