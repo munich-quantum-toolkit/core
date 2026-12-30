@@ -515,9 +515,9 @@ protected:
       }
       // Folding the outer induction values can expose more literal bounds.
       if (unrollFactor == -1 &&
-          failed(applyPatternsGreedily(getOperation(),
-                                       RewritePatternSet(&getContext()),
-                                       mqt::localRewriteConfig()))) {
+          failed(applyPatternsGreedily(
+              getOperation(), RewritePatternSet(&getContext()),
+              mqt::localRewriteConfig().setUseTopDownTraversal()))) {
         return signalPassFailure();
       }
     } while (unrollFactor == -1);
