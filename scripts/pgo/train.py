@@ -143,7 +143,7 @@ def verify_benchmarks() -> None:
     source = compile_program(qft.generate().to_openqasm2(), output=OutputFormat.QCO)
     optimized = compile_program(source, output=OutputFormat.QCO_OPTIMIZED, copy=True)
     relation = mlir.VerificationRelation.TERMINAL_PROBABILITIES
-    result = source.verify(optimized, method=VerificationMethod.ZX, relation=relation)
+    result = source.verify(optimized, method=VerificationMethod.ZX, relation=relation, tolerance=0)
     assert result.verdict == mlir.VerificationVerdict.EQUIVALENT, result.verdict
     result = source.verify(
         optimized, method=VerificationMethod.ALTERNATING, relation=relation, zero_inputs=range(qft.options.qubits)

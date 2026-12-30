@@ -168,6 +168,27 @@ TEST(CompilerVerification, MatchesControlledPhasesWithTheirHalfAngles) {
             Verdict::Equivalent);
 }
 
+TEST(CompilerVerification, VerifiesAnExcitationPreservingLayer) {
+  const auto layer = [](const std::string& gates) {
+    return fromQASM("input float[64] param; gate f(theta) a,b { " + gates +
+                    R"( } qubit[5] q;
+      f(param) q[0], q[1]; f(param) q[0], q[2]; f(param) q[0], q[3]; f(param) q[0], q[4];
+      f(param) q[1], q[2]; f(param) q[1], q[3]; f(param) q[1], q[4];
+      f(param) q[2], q[3]; f(param) q[2], q[4]; f(param) q[3], q[4];
+    )");
+  };
+  auto exchange = layer(R"(
+    sdg b; sx b; s b; s a; cx b,a; ry(-theta) b; ry(-theta) a;
+    cx b,a; sdg a; sdg b; sxdg b; s b;
+  )");
+  auto rotations = layer(R"(
+    h a; h b; cx a,b; rz(theta) b; cx a,b; h a; h b;
+    sx a; sx b; cx a,b; rz(theta) b; cx a,b; sxdg a; sxdg b;
+  )");
+  ASSERT_TRUE(succeeded(exchange) && succeeded(rotations));
+  EXPECT_EQ(value(verify(*exchange, *rotations)).verdict, Verdict::Equivalent);
+}
+
 TEST(CompilerVerification, PreservesTheRelativeSignOfAFullTurn) {
   auto program = QCOProgram::fromMLIRString(R"(
     module {
