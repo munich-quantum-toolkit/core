@@ -31,6 +31,7 @@
 #include "mqt/Target/OpenQASM/TranslateQCToOpenQASM.h"
 
 #include "ActionTrace.h"
+#include "Batch.h"
 #include "Diagnostics.h"
 #include "Export.h"
 #include "ProgramAccess.h"
@@ -47,8 +48,10 @@
 #include "mlir/Support/LLVM.h"
 #include "mlir/Transforms/Passes.h"
 
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/LogicalResult.h"
@@ -778,6 +781,29 @@ runDefaultPipeline(CompilerInput program, const TargetEnvironment& environment,
         "MQT Core cannot emit the selected payload format");
   }
   return runDefaultPipeline(std::move(program), *output, environment, options);
+}
+
+Expected<llvm::SmallVector<CompilerProgram, 0>>
+runDefaultPipeline(llvm::MutableArrayRef<CompilerInput> programs,
+                   ProgramFormat output,
+                   std::optional<std::string_view> qcoPipeline,
+                   const CompilationOptions& options) {
+  return detail::collectBatch<CompilerProgram>(
+      programs, options, [&](CompilerInput& input) {
+        return runDefaultPipeline(std::move(input), output, qcoPipeline,
+                                  options);
+      });
+}
+
+Expected<llvm::SmallVector<CompilerProgram, 0>>
+runDefaultPipeline(llvm::MutableArrayRef<CompilerInput> programs,
+                   ProgramFormat output, const TargetEnvironment& environment,
+                   const CompilationOptions& options) {
+  return detail::collectBatch<CompilerProgram>(
+      programs, options, [&](CompilerInput& input) {
+        return runDefaultPipeline(std::move(input), output, environment,
+                                  options);
+      });
 }
 
 } // namespace mlir

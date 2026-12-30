@@ -24,6 +24,7 @@
 #include "qdmi/common/Common.hpp"
 
 #include "ActionTrace.h"
+#include "Batch.h"
 #include "Diagnostics.h"
 #include "Export.h"
 #include "TerminalReadout.h"
@@ -1065,6 +1066,22 @@ CompiledProgram::compile(CompilerInput program,
         return serializeAttached(std::move(std::get<QCProgram>(*native)),
                                  environment, stepOptions);
       });
+}
+
+Expected<llvm::SmallVector<CompiledProgram, 0>>
+CompiledProgram::compile(llvm::MutableArrayRef<CompilerInput> programs,
+                         const TargetEnvironment& environment,
+                         const CompilationOptions& options) {
+  // The QPY exporter calls Python. A caller that holds the GIL cannot
+  // wait for a worker that needs it to finish serialization.
+  const bool callerOnly =
+      environment.payloadSpecification().format().id == mqt::QPY_FORMAT_ID;
+  return detail::collectBatch<CompiledProgram>(
+      programs, options,
+      [&](CompilerInput& input) {
+        return compile(std::move(input), environment, options);
+      },
+      callerOnly);
 }
 
 // Some payload formats and barriers accept any static site, so reject sites

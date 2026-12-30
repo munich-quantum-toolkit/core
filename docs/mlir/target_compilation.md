@@ -1244,9 +1244,12 @@ int main() {
 }
 ```
 
-Use `qdmi::Session::getDeviceIds()` to list the devices in a session. For staged
-compilation, pass an open device to `mlir::compilerTargetFromDevice` to snapshot
-its hardware capabilities for a `TargetEnvironment`.
+Use `qdmi::Session::getDeviceIds()` to list the devices in a session. For a
+batch, call `mlir::targetEnvironmentFromDevice` once and pass the resulting
+environment and a mutable array of `mlir::CompilerInput` values to
+`mlir::CompiledProgram::compile`. The compiler consumes the inputs and returns
+the serialized programs in input order. For an intermediate representation, use
+the batch overloads of `mlir::runDefaultPipeline`.
 
 ## Qiskit export
 

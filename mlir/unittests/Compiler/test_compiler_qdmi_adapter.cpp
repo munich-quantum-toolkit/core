@@ -58,6 +58,7 @@
 #include <string_view>
 #include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 using mlir::CompilerTarget;
@@ -848,6 +849,29 @@ TEST(CompilerQDMIAdapterTest,
       llvm::toString(rejected.takeError()).find("site name mapping differs"),
       std::string::npos);
   EXPECT_EQ(creations, 1);
+}
+
+TEST(CompilerQDMIAdapterTest, CompilesOrderedBatchesWithSharedContexts) {
+  const auto environment = llvm::cantFail(
+      mlir::targetEnvironmentFromDevice(openTwoQubitDdsimDevice()));
+  const auto zero = parseQC("OPENQASM 3; qubit q; bit c = measure q;");
+  const auto one = parseQC("OPENQASM 3; include \"stdgates.inc\"; "
+                           "qubit q; x q; bit c = measure q;");
+  std::vector<mlir::CompilerInput> inputs;
+  for (const auto* input : {&zero, &one, &zero}) {
+    inputs.emplace_back(input->copy());
+  }
+  auto circuits = mlir::runDefaultPipeline(inputs, mlir::ProgramFormat::QCO);
+  MQT_ASSERT_SUCCESS(circuits);
+  std::vector<mlir::CompilerInput> lowered;
+  for (auto& circuit : *circuits) {
+    lowered.emplace_back(std::get<mlir::QCOProgram>(std::move(circuit)));
+  }
+  auto results = mlir::CompiledProgram::compile(lowered, environment);
+  MQT_ASSERT_SUCCESS(results);
+  ASSERT_EQ(results->size(), 3U);
+  EXPECT_EQ((*results)[0].payload(), (*results)[2].payload());
+  EXPECT_NE((*results)[0].payload(), (*results)[1].payload());
 }
 
 TEST(CompilerQDMIAdapterTest,

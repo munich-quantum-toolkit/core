@@ -18,6 +18,7 @@
 #include "qdmi/common/Common.hpp"
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
 
@@ -113,6 +114,13 @@ public:
   /// Compile and serialize for the selected target and execution format.
   [[nodiscard]] static llvm::Expected<CompiledProgram>
   compile(CompilerInput program, const TargetEnvironment& environment,
+          const CompilationOptions& options = {});
+
+  /// Consume a batch, compiling and serializing against one target snapshot.
+  /// Results and errors follow input order. Tracing requires a scalar input.
+  [[nodiscard]] static llvm::Expected<llvm::SmallVector<CompiledProgram, 0>>
+  compile(llvm::MutableArrayRef<CompilerInput> programs,
+          const TargetEnvironment& environment,
           const CompilationOptions& options = {});
 
   /// Serialize an already native program without routing or gate synthesis.
