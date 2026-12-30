@@ -8,13 +8,11 @@ can be installed on all major operating systems with all
 :::::{tip}
 :name: uv-recommendation
 
-We recommend using [{code}`uv`][uv]. It is a fast Python package and project
-manager by [Astral](https://astral.sh/) (creators of [{code}`ruff`][ruff]). It
-can replace {code}`pip` and {code}`virtualenv`, automatically manages virtual
-environments, installs packages, and can install Python itself. It is
-significantly faster than {code}`pip`.
+We recommend [uv][uv], a Python package and project manager from
+[Astral](https://astral.sh/), the creators of [Ruff][ruff]. You can use uv to
+install Python, manage virtual environments and install packages.
 
-If you do not have {code}`uv` installed, install it with:
+If you need to install uv, run the command for your platform.
 
 ::::{tab-set}
 
@@ -43,7 +41,7 @@ See the [uv documentation][uv] for more information.
 ::::{tab-set}
 :sync-group: installer
 
-:::{tab-item} {code}`uv` _(recommended)_
+:::{tab-item} uv _(recommended)_
 :sync: uv
 
 ```console
@@ -237,7 +235,7 @@ Build from source to tune MQT Core for the machine that will run it:
 ::::{tab-set}
 :sync-group: installer
 
-:::{tab-item} {code}`uv` _(recommended)_
+:::{tab-item} uv _(recommended)_
 :sync: uv
 
 ```console
@@ -324,7 +322,7 @@ installed when your project is installed.
 
 ::::{tab-set}
 
-:::{tab-item} {code}`uv` _(recommended)_
+:::{tab-item} uv _(recommended)_
 
 ```console
 uv add mqt.core
@@ -362,8 +360,8 @@ setup(
 If you want to integrate the C++ library directly into your project, you can
 either
 
-- add it as a [{code}`git` submodule][git-submodule] and build it as part of
-  your project, or
+- add it as a [Git submodule][git-submodule] and build it as part of your
+  project, or
 - install MQT Core on your system and use CMake's {code}`find_package()` command
   to locate it, or
 - use CMake's [{code}`FetchContent`][FetchContent] module to combine both
@@ -399,12 +397,12 @@ FetchContent_MakeAvailable(mqt-core)
 
 :::
 
-:::{tab-item} {code}`git-submodule`
+:::{tab-item} Git submodule
 
-Adding the library as a [{code}`git` submodule][git-submodule] is a simple
-approach. However, {code}`git` submodules can be cumbersome, especially when
-working with multiple branches or versions of the library. First, add the
-submodule to your project (e.g., in the {code}`external` directory):
+Adding the library as a [Git submodule][git-submodule] is a simple approach.
+However, Git submodules can be cumbersome, especially when working with multiple
+branches or versions of the library. First, add the submodule to your project
+(e.g., in the {code}`external` directory).
 
 ```console
 git submodule add https://github.com/munich-quantum-toolkit/core.git external/mqt-core
@@ -503,7 +501,7 @@ guidelines and workflows, see {doc}`contributing`.
    ::::{tab-set}
    :sync-group: installer
 
-   :::{tab-item} {code}`uv` _(recommended)_
+   :::{tab-item} uv _(recommended)_
    :sync: uv
 
    ```console
@@ -515,9 +513,8 @@ guidelines and workflows, see {doc}`contributing`.
    :::{tab-item} {code}`pip`
    :sync: pip
 
-   If you really don't want to use [{code}`uv`][uv], you can install the project
-   and the development dependencies into a virtual environment using
-   {code}`pip`.
+   To install the project and its development dependencies without [uv][uv], use
+   {code}`pip` in a virtual environment.
 
    ```console
    python -m venv .venv
@@ -533,8 +530,8 @@ guidelines and workflows, see {doc}`contributing`.
 5. Install pre-commit hooks to ensure code quality:
 
    The project uses pre-commit hooks for running linters and formatting tools on
-   each commit. These checks can be run manually via [{code}`nox`][nox], by
-   running:
+   each commit. To run these checks manually with [Nox][nox], use the following
+   command.
 
    ```console
    uvx nox -s lint
@@ -561,7 +558,7 @@ guidelines and workflows, see {doc}`contributing`.
 
    :::
 
-   :::{tab-item} {code}`uv`
+   :::{tab-item} uv
 
    ```console
    uv tool install prek
