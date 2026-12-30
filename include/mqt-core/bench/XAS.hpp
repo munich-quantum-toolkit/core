@@ -63,6 +63,9 @@ public:
   /// Requires a binary outcome of `output().width` bits.
   [[nodiscard]] double probability(std::string_view outcome) const;
 
+  /// Compare counts with the joint distribution of both probes.
+  [[nodiscard]] llvm::Expected<Evaluation> evaluate(const Counts& counts) const;
+
 private:
   explicit XAS(XASOptions options);
 };

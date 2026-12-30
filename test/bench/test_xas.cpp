@@ -42,10 +42,17 @@ TEST(XAS, ValidatesSitesAndTimeIndex) {
 }
 
 TEST(XAS, GivesTheJointProbeDistribution) {
-  const auto initial =
-      llvm::cantFail(XAS::create({.sites = 3, .timeIndex = 0}));
+  const auto initial = llvm::cantFail(XAS::create({
+      .sites = (std::numeric_limits<int64_t>::max() / 2) - 1,
+      .timeIndex = 0,
+  }));
   EXPECT_DOUBLE_EQ(initial.probability("00"), 0.5);
   EXPECT_DOUBLE_EQ(initial.probability("01"), 0.5);
+
+  // The triangle has energies 1, 4, 4 and C(π) = 1/3.
+  const auto triangle =
+      llvm::cantFail(XAS::create({.sites = 3, .timeIndex = 6}));
+  EXPECT_NEAR(triangle.probability("00"), 1. / 3., 1e-12);
 
   // The four energies 1, 3, 5, 3 give C(π/6) = −3i/4.
   const auto benchmark = llvm::cantFail(XAS::create());
