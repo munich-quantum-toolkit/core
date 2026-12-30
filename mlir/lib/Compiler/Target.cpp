@@ -1841,13 +1841,13 @@ const CompilerTarget::OperationCapability* CompilerTarget::findNativeCall(
 
 bool CompilerTarget::supports(::mlir::Operation* operation) const {
   const OperationCapability* fallback = nullptr;
-  return conforms(operation, std::nullopt, &fallback) || fallback;
+  return conforms(operation, std::nullopt, &fallback) || fallback != nullptr;
 }
 
 bool CompilerTarget::supports(::mlir::Operation* operation,
                               ArrayRef<SiteId> sites) const {
   const OperationCapability* fallback = nullptr;
-  return conforms(operation, sites, &fallback) || fallback;
+  return conforms(operation, sites, &fallback) || fallback != nullptr;
 }
 
 bool CompilerTarget::conforms(::mlir::Operation* operation,

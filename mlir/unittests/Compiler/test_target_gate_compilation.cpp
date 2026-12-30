@@ -1022,15 +1022,21 @@ TEST_F(CompilerPipelineTest, WrapsAnglesIntoNativeBounds) {
   constexpr Bounds turn{0., 2. * pi};
   constexpr Bounds half{0., pi};
   const std::vector<std::vector<Gate>> gateSets{
-      {{"r", 1, {half, turn}},
-       {"rz", 1, {Bounds{-6. * pi, 6. * pi}}},
-       {"rxx", 2, {signedTurn}}},
+      {
+          {"r", 1, {half, turn}},
+          {"rz", 1, {Bounds{-6. * pi, 6. * pi}}},
+          {"rxx", 2, {signedTurn}},
+      },
       {{"r", 1, {Bounds{-pi, 0.}, signedTurn}}, {"rzz", 2, {turn}}},
-      {{"rx", 1, {signedTurn}},
-       {"rz", 1, {Bounds{0.3, 0.3 + 2. * pi}}},
-       {"cz", 2, {}}},
-      {{"u", 1, {half, signedTurn, turn}},
-       {"ryy", 2, {Bounds{12000., 12007.}}}},
+      {
+          {"rx", 1, {signedTurn}},
+          {"rz", 1, {Bounds{0.3, 0.3 + 2. * pi}}},
+          {"cz", 2, {}},
+      },
+      {
+          {"u", 1, {half, signedTurn, turn}},
+          {"ryy", 2, {Bounds{12000., 12007.}}},
+      },
   };
   const auto makeTarget = [](ArrayRef<Gate> gates, bool bounded) {
     std::vector<Capability> operations;
