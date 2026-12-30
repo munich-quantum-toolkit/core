@@ -1,0 +1,32 @@
+name: Daily Checks
+on:
+  schedule:
+    - cron: "0 6 * * *"
+      timezone: Europe/Berlin
+  workflow_dispatch: # Allow manual triggering
+
+permissions: {}
+
+jobs:
+  # -- macOS -----------------------------------------------------------------
+
+  macos-ci:
+    name: 🍎 Run macOS CI
+    uses: $/.github/workflows/reusable-run-workflow.yml
+    with:
+      workflow: macos-ci.yml
+      runner-retries: 5
+    permissions:
+      actions: write
+      checks: read
+
+  report-macos-failure:
+    name: 📣 Report macOS failure
+    needs: [macos-ci]
+    if: failure() && needs.macos-ci.outputs.cancelled != 'true'
+    uses: $/.github/workflows/reusable-workflow-issue.yml
+    with:
+      name: macOS
+      details: ${{ needs.macos-ci.outputs.details }}
+    permissions:
+      issues: write # Needed to create/update issues

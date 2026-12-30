@@ -1,0 +1,98 @@
+name: Run a workflow
+on:
+  workflow_call:
+    inputs:
+      workflow:
+        description: Workflow filename to dispatch without inputs
+        type: string
+        required: true
+      runner-retries:
+        description: Number of additional attempts when GitHub could not assign a runner
+        type: number
+        default: 0
+    outputs:
+      details:
+        description: Link to the dispatched run and any unsuccessful jobs
+        value: ${{ jobs.run.outputs.details }}
+      cancelled:
+        description: Whether cancellations alone prevented the checks from completing
+        value: ${{ jobs.run.outputs.cancelled }}
+
+permissions: {}
+
+jobs:
+  run:
+    name: Run ${{ inputs.workflow }}
+    runs-on: ubuntu-26.04
+    permissions:
+      actions: write
+      checks: read
+    outputs:
+      details: ${{ steps.run.outputs.details }}
+      cancelled: ${{ steps.run.outputs.cancelled }}
+    steps:
+      - name: Dispatch workflow and wait for completion
+        id: run
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          WORKFLOW: ${{ inputs.workflow }}
+          RUNNER_RETRIES: ${{ inputs.runner-retries }}
+        with:
+          script: |
+            const { actions, checks } = github.rest;
+            const { data: dispatch } = await actions.createWorkflowDispatch({
+              ...context.repo, workflow_id: process.env.WORKFLOW, ref: process.env.GITHUB_REF_NAME,
+              headers: { 'X-GitHub-Api-Version': '2026-03-10' },
+            });
+            const target = { ...context.repo, run_id: dispatch.workflow_run_id };
+            core.setOutput('run-id', target.run_id);
+            core.info(`Waiting for ${dispatch.html_url}`);
+
+            let attempt = 0;
+            while (true) {
+              await new Promise(resolve => setTimeout(resolve, 30000));
+              const { data: run } = await actions.getWorkflowRun(target);
+              // A retry can briefly return the previous attempt.
+              if (run.status !== 'completed' || run.run_attempt <= attempt) continue;
+              if (run.conclusion === 'success') return;
+
+              attempt = run.run_attempt;
+              const jobs = await github.paginate(actions.listJobsForWorkflowRunAttempt, {
+                ...target, attempt_number: attempt, per_page: 100,
+              });
+              const problems = jobs.filter(job => !['success', 'neutral', 'skipped'].includes(job.conclusion));
+              const url = `${run.html_url}/attempts/${attempt}`;
+              core.setOutput('details', [
+                `[Attempt ${attempt}](${url}) on ${run.head_sha}`,
+                ...problems.map(job => `- [${job.name}](${job.html_url}) (${job.conclusion})`),
+              ].join('\n'));
+
+              // A runner shortage can give the whole run a failure conclusion.
+              const cancelled = problems.length
+                ? problems.every(job => job.conclusion === 'cancelled')
+                : run.conclusion === 'cancelled';
+              if (!cancelled) return core.setFailed(`Checks failed in ${url}`);
+
+              if (problems.length && attempt <= Number(process.env.RUNNER_RETRIES)) {
+                const shortages = await Promise.all(problems.map(async job => {
+                  if (job.runner_id || job.steps?.length) return false;
+                  const notes = await github.paginate(checks.listAnnotations, { ...context.repo, check_run_id: job.id });
+                  return notes.some(note => note.message.includes('The job was not acquired by Runner'));
+                }));
+                if (shortages.every(Boolean)) {
+                  core.info(`Retrying unassigned jobs from ${url}`);
+                  await actions.reRunWorkflowFailedJobs(target);
+                  continue;
+                }
+              }
+
+              core.setOutput('cancelled', true);
+              return core.setFailed(`Cancelled jobs left checks incomplete in ${url}`);
+            }
+
+      - name: Cancel the dispatched run if the caller is cancelled
+        if: cancelled() && steps.run.outputs.run-id
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ steps.run.outputs.run-id }}
+        run: gh run cancel "$RUN_ID" --repo "$GITHUB_REPOSITORY"

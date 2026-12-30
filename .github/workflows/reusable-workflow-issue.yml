@@ -1,0 +1,47 @@
+name: Report a workflow failure
+on:
+  workflow_call:
+    inputs:
+      name:
+        description: Name of the checks to group in one issue
+        type: string
+        required: true
+      details:
+        description: Markdown with details of the failure
+        type: string
+
+permissions: {}
+
+jobs:
+  report:
+    name: Create or update issue
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    concurrency:
+      group: workflow-issue-${{ inputs.name }}
+      queue: max
+    permissions:
+      issues: write
+    runs-on: ubuntu-slim
+    steps:
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          CHECKS: ${{ inputs.name }}
+          DETAILS: ${{ inputs.details }}
+        with:
+          script: |
+            const title = `❌ ${process.env.CHECKS} checks failed`;
+            const url = `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${context.runId}`;
+            const body = [
+              '🤖 *AI text below* 🤖',
+              `The ${process.env.CHECKS} checks failed in [${context.workflow} #${context.runNumber}](${url}).`,
+              process.env.DETAILS,
+            ].join('\n\n').trimEnd();
+            const issues = await github.paginate(github.rest.issues.listForRepo, {
+              ...context.repo, state: 'open', per_page: 100,
+            });
+            const issue = issues.find(item => !item.pull_request && item.title === title);
+            if (issue) {
+              await github.rest.issues.createComment({ ...context.repo, issue_number: issue.number, body });
+            } else {
+              await github.rest.issues.create({ ...context.repo, title, body, labels: ['continuous integration'] });
+            }

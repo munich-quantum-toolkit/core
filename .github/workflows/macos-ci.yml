@@ -1,0 +1,37 @@
+name: macOS CI
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  cpp-tests-macos:
+    name: 🇨 Test 🍎
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [debug, release]
+    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-cpp-tests-macos.yml@13350d1839a72acdcc87c1b12a9239faf5899b5d # v3.1.2
+    with:
+      runs-on: macos-26
+      preset-name: ${{ matrix.preset }}
+    permissions:
+      contents: read
+
+  python-tests-macos:
+    name: 🐍 Test 🍎
+    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-python-tests.yml@13350d1839a72acdcc87c1b12a9239faf5899b5d # v3.1.2
+    with:
+      runs-on: macos-26
+      sessions: '["minimums", "tests", "cudaq-compat"]'
+    permissions:
+      contents: read
+
+  packaging:
+    name: 🐍 Packaging 🍎
+    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-python-packaging-cibuildwheel.yml@13350d1839a72acdcc87c1b12a9239faf5899b5d # v3.1.2
+    with:
+      runners: '["macos-26"]'
+      use-sccache-gha: true
+    permissions:
+      contents: read
