@@ -41,7 +41,6 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <map>
 #include <memory>
 #include <optional>
 #include <random>
@@ -202,7 +201,6 @@ bool qirProgram(const WorkerRequest& request, const WorkerStream& stream,
   }
   if (streamCount == 1) {
     std::optional<::qir::SampledOutput> terminalOutput;
-    std::map<std::string, size_t> outcomes;
     const auto emit = [&](std::string_view shot) {
       if (response.shots.empty() && jitSession.canSampleTerminal() &&
           request.shots <= response.shots.max_size() / (shot.size() + 1)) {
@@ -218,7 +216,9 @@ bool qirProgram(const WorkerRequest& request, const WorkerStream& stream,
         return jitSession.sample(request.shots, emit, &stateAvailable,
                                  &terminalOutput);
       }
-      return jitSession.sampleCounts(request.shots, outcomes, &stateAvailable);
+      return jitSession.sampleCounts(request.shots, response.counts,
+                                     ::qir::JitSession::CountOrder::Reversed,
+                                     &stateAvailable);
     }();
     if (!rc) {
       llvm::errs() << llvm::toString(rc.takeError()) << "\n";
@@ -231,11 +231,6 @@ bool qirProgram(const WorkerRequest& request, const WorkerStream& stream,
     if (terminalOutput) {
       response.outputTemplate.emplace(std::move(terminalOutput->text),
                                       std::move(terminalOutput->resultOffsets));
-    }
-    while (!outcomes.empty()) {
-      auto entry = outcomes.extract(outcomes.begin());
-      std::ranges::reverse(entry.key());
-      response.counts.insert(std::move(entry));
     }
   } else {
     const auto streams =

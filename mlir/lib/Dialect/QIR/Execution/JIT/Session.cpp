@@ -449,6 +449,12 @@ Expected<int64_t> JitSession::sample(
 Expected<int64_t>
 JitSession::sampleCounts(size_t shots, std::map<std::string, size_t>& counts,
                          bool* stateAvailable) {
+  return sampleCounts(shots, counts, CountOrder::Recording, stateAvailable);
+}
+
+Expected<int64_t>
+JitSession::sampleCounts(size_t shots, std::map<std::string, size_t>& counts,
+                         CountOrder order, bool* stateAvailable) {
   if (auto error = prepareSampling(execution_, stateAvailable)) {
     return error;
   }
@@ -470,6 +476,10 @@ JitSession::sampleCounts(size_t shots, std::map<std::string, size_t>& counts,
       return code;
     }
     if (!runtime.invalidStateExtraction_) {
+      // Set the output positions once instead of rebuilding the histogram.
+      if (order == CountOrder::Reversed) {
+        std::ranges::reverse(outputs);
+      }
       auto sampled = dd::Package::sampleCounts(runtime.qState.edge, outputs,
                                                shots, runtime.mt);
       if (!sampled) {
@@ -482,14 +492,20 @@ JitSession::sampleCounts(size_t shots, std::map<std::string, size_t>& counts,
       return 0;
     }
   }
+  std::string key;
+  const auto record = [&](std::string_view shot, size_t count) {
+    if (order == CountOrder::Reversed) {
+      key.assign(shot.rbegin(), shot.rend());
+    } else {
+      key = shot;
+    }
+    counts[key] += count;
+  };
   if (!canSampleBranches() || shots == 0) {
     return sample(
-        shots, [&](std::string_view shot) { ++counts[std::string(shot)]; },
-        stateAvailable);
+        shots, [&](std::string_view shot) { record(shot, 1); }, stateAvailable);
   }
-  return sampleBranchesWithRuntime(
-      runtime, shots,
-      [&](const std::string& shot, size_t count) { counts[shot] += count; });
+  return sampleBranchesWithRuntime(runtime, shots, record);
 }
 
 Expected<int64_t> JitSession::sampleBranchesWithRuntime(

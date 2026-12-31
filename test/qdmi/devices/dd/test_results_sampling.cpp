@@ -547,7 +547,9 @@ declare void @__quantum__qis__mz__body(ptr, ptr)
 declare void @__quantum__rt__result_record_output(ptr, ptr)
 attributes #0 = { "entry_point" "qir_profiles"="adaptive_profile" "required_num_qubits"="3" "required_num_results"="2" }
 )";
-  for (const bool destructor : {false, true}) {
+  for (const auto [destructor, capture] :
+       {std::pair{false, false}, {false, true}, {true, false}, {true, true}}) {
+    SCOPED_TRACE(capture);
     SCOPED_TRACE(destructor);
     std::string executable(program);
     if (destructor) {
@@ -569,7 +571,6 @@ declare void @__quantum__rt__bool_record_output(i1, ptr)
                   job.job, QDMI_PROGRAM_FORMAT_QIRADAPTIVESTRING, executable),
               QDMI_SUCCESS);
     ASSERT_EQ(qdmi_test::setShots(job.job, 2), QDMI_SUCCESS);
-    const bool capture = true;
     ASSERT_EQ(MQT_DDSIM_QDMI_device_job_set_parameter(
                   job.job, QDMI_DEVICE_JOB_PARAMETER_CUSTOM2, sizeof(capture),
                   &capture),
@@ -579,6 +580,9 @@ declare void @__quantum__rt__bool_record_output(i1, ptr)
     const auto [keys, values] = qdmi_test::getHistogram(job.job);
     EXPECT_EQ(keys, std::vector<std::string>{"0101"});
     EXPECT_EQ(values, std::vector<size_t>{2});
+    if (!capture) {
+      continue;
+    }
     const auto size = qdmi_test::querySize(job.job, QDMI_JOB_RESULT_CUSTOM1);
     ASSERT_GT(size, 1U);
     std::string output(size, '\0');

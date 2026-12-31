@@ -144,6 +144,14 @@ public:
                                        std::map<std::string, size_t>& counts,
                                        bool* stateAvailable = nullptr);
 
+  /// Bit order of histogram keys relative to QIR result recording.
+  enum class CountOrder : uint8_t { Recording, Reversed };
+
+  /// Sample counts in the requested order without reordering textual output.
+  llvm::Expected<int64_t> sampleCounts(size_t shots,
+                                       std::map<std::string, size_t>& counts,
+                                       CountOrder order, bool* stateAvailable);
+
   /// Whether histogram sampling can group measurement paths.
   [[nodiscard]] bool canSampleBranches() const {
     return branchSampling_ != BranchSampling::PerShot;
