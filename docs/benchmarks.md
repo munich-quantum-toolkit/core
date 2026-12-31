@@ -496,9 +496,10 @@ pairs two defects or connects one to the bottom rough boundary.
 **Ideal preparation** uses $d(d-1)$ ancillas and accepts distances of at least
 two. Each $X$ check visits the neighbors in the order used by
 [Stim's unrotated surface code](https://github.com/quantumlib/Stim/blob/v1.16.0/src/stim/gen/gen_surface_code.cc)
-up to a rotation. In each column, the circuit computes the running parity from
-the topmost defect, skipping clean columns. A faulty readout can cause a long
-chain of incorrect corrections.
+up to a rotation. The circuit measures all sites in a column before applying
+corrections. It scans from top to bottom and applies $Z$ to the edge below each
+site when the running parity is odd. A faulty readout can cause a long chain of
+incorrect corrections.
 
 **Fault-tolerant preparation with postselection** reuses two ancillas. Set
 `verification_rounds` to an integer from $t=\lfloor(d-1)/2\rfloor$ through
