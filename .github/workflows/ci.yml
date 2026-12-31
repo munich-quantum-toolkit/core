@@ -31,6 +31,7 @@ jobs:
             "bindings/**",
             "mlir/CMakeLists.txt",
             "mlir/{bench,include,lib,tools}/**",
+            "scripts/pgo/train.py",
             "vendor/**/{LICENSE,PROVENANCE.json}",
             "test/circuits/**",
             "mlir/unittests/Compiler/compile/**",

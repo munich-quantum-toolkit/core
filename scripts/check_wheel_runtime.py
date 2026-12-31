@@ -56,8 +56,9 @@ def main() -> None:
             check=True,
         )
         subprocess.run(["cmake", "--build", str(root / "build"), "--config", "Release"], check=True)
-        # The extension and CLI link separate copies of the compiler.
-        subprocess.run([sys.executable, "-c", "import mqt.core.mlir"], check=True, env=env)
+        # The C++ consumer loads only DDSIM. Exercise the SC device in the extension process.
+        probe = "from mqt.core import mlir, qdmi; qdmi.Session().get_device('mqt.sc.ibm.heron')"
+        subprocess.run([sys.executable, "-c", probe], check=True, env=env)
         subprocess.run(
             ["ctest", "--test-dir", str(root / "build"), "-C", "Release", "--output-on-failure", "--no-tests=error"],
             check=True,

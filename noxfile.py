@@ -110,6 +110,9 @@ def cpp_lint(session: nox.Session) -> None:
 def tests(session: nox.Session) -> None:
     """Run the test suite."""
     mqt.nox.tests(session, build_isolation=False)
+    # Draft PRs run only tests-3.14. Exercise the training inputs there without rebuilding LLVM.
+    if session.python == "3.14" and os.getenv("CI"):
+        session.run("python", "scripts/pgo/train.py")
 
 
 def _cudaq_tests(session: nox.Session, *extra_deps: str) -> None:
