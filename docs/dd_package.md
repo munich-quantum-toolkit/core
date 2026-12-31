@@ -234,7 +234,7 @@ A decision diagram splits a vector or matrix into smaller parts. Complex edge
 weights let parts that differ only by a scalar factor share a subgraph
 {cite:p}`millerQMDDDecisionDiagram2006,niemannQMDDsEfficientQuantum2016`.
 
-:::{dropdown} Background and further reading
+### Background and further reading
 
 - **Classical DDs.** Binary DDs
   {cite:p}`bryantGraphbasedAlgorithmsBoolean1986,bryantSymbolicBooleanManipulation1992,wegenerBranchingProgramsBinary2000`,
@@ -263,7 +263,6 @@ weights let parts that differ only by a scalar factor share a subgraph
   {cite:p}`wangXQDDbasedVerificationMethod2008`, synthesis results
   {cite:p}`smithQuantumLogicSynthesis2019`, and dynamic circuits
   {cite:p}`hongEquivalenceCheckingDynamic2021`.
-:::
 
 ### Representation of Quantum States
 
