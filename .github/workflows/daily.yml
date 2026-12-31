@@ -3,13 +3,24 @@ on:
   schedule:
     - cron: "0 6 * * *"
       timezone: Europe/Berlin
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+    paths:
+      - ".github/workflows/daily.yml"
+      - ".github/workflows/macos-ci.yml"
+      - ".github/workflows/reusable-ci-run.yml"
   workflow_dispatch: # Allow manual triggering
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 permissions: {}
 
 jobs:
   macos-ci:
     name: 🍎 Run macOS CI
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     uses: $/.github/workflows/reusable-ci-run.yml
     with:
       workflow: macos-ci.yml
@@ -21,7 +32,7 @@ jobs:
   report-macos-failure:
     name: 📣 Report macOS failure
     needs: [macos-ci]
-    if: failure() && needs.macos-ci.outputs.cancelled != 'true'
+    if: failure() && github.event_name != 'pull_request' && needs.macos-ci.outputs.cancelled != 'true'
     uses: $/.github/workflows/reusable-ci-issue.yml
     with:
       name: macOS

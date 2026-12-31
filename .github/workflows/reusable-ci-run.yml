@@ -41,7 +41,9 @@ jobs:
           script: |
             const { actions, checks } = github.rest;
             const { data: dispatch } = await actions.createWorkflowDispatch({
-              ...context.repo, workflow_id: process.env.WORKFLOW, ref: process.env.GITHUB_REF_NAME,
+              ...context.repo,
+              workflow_id: process.env.WORKFLOW,
+              ref: process.env.GITHUB_HEAD_REF || process.env.GITHUB_REF_NAME,
               headers: { 'X-GitHub-Api-Version': '2026-03-10' },
             });
             const target = { ...context.repo, run_id: dispatch.workflow_run_id };
