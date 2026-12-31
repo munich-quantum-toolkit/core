@@ -300,7 +300,7 @@ def QuantumLoopUnroll
   let summary = "Unroll bounded loops carrying quantum state";
   let description = [{
     Unroll `scf.for` loops that carry qubits or qubit tensors. Full unrolling
-    folds between rounds to expose nested literal bounds and limits cloning
+    folds static branches and loop bounds before each round and limits cloning
     to one billion body operations per function. Partial unrolling requires
     literal bounds and step. If a loop remains, the scaled step must fit its
     induction type, which can have up to 64 bits for signed comparisons or
