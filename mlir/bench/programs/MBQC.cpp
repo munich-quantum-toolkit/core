@@ -40,12 +40,16 @@ SmallVector<Value> mbqc(qc::QCProgramBuilder& builder, const MBQC& benchmark) {
 
   builder.h(input);
   builder.s(input);
-  builder.scfFor(one, size, one, [&](Value i) {
-    auto current = builder.loadQubit(cluster, i);
-    builder.h(current);
-    auto previous = arith::SubIOp::create(builder, i, one);
-    builder.cz(current, builder.loadQubit(cluster, previous));
-  });
+  builder.scfFor(one, size, one,
+                 [&](Value i) { builder.h(builder.loadQubit(cluster, i)); });
+  // Alternate bonds so the entire cluster takes two CZ layers.
+  for (const int64_t start : {1, 2}) {
+    builder.scfFor(start, size, 2, [&](Value i) {
+      auto previous = arith::SubIOp::create(builder, i, one);
+      builder.cz(builder.loadQubit(cluster, i),
+                 builder.loadQubit(cluster, previous));
+    });
+  }
 
   const auto measureAdaptively = [&](Value index, double angle, Value flip) {
     auto qubit = builder.loadQubit(cluster, index);
