@@ -657,6 +657,11 @@ devices and targets with resonator MOVE operations. To run the pass separately
 with the attached target environment, set `use-target=true`. By default, the
 standalone pass preserves global phase and leaves placement to the mapper.
 
+Combining adjacent controls need not split a Clifford block. For example, a
+controlled Y followed by a controlled X on the same pair acts as CZ and an S
+gate on the control. The compiler keeps this relative phase when processing a
+sequence of controlled Pauli gates.
+
 The compiler can also separate a wire permutation from the interactions in a
 final Clifford block. For each output, it finds the inputs where the inverse
 images of X and Z anticommute. If each output has exactly one such input, these
@@ -672,13 +677,21 @@ a phase on the parity of all the qubits. A balanced tree computes and uncomputes
 that parity in logarithmic depth.
 
 On an explicit graph with CX or CZ as the sole synthesis entangler, the compiler
-can also synthesize a dense block directly on connected sites. The block must
-cover all two-qubit interactions in a straight-line program. Terminal
-measurements keep their wire assignments. When the device specifies coherence
-times, site-dependent fidelities or MOVE operations, the mapper chooses the
-sites after logical synthesis. The low-level pipeline skips resynthesis if the
-caller supplies a device with sites unavailable for placement. The default
-compiler first narrows the target to placeable sites.
+can synthesize a dense block directly on connected sites. The block must cover
+all two-qubit interactions in a straight-line program. Terminal measurements
+keep their wire assignments. When virtual CZs require MOVE operations, the
+mapper chooses the sites.
+
+The default compiler also considers the graph for blocks that cover only part of
+the circuit and for devices with coherence times or site-dependent fidelities.
+In these cases the block must use at least three times as many distinct pairs as
+could be adjacent in one layout, estimated from the number of wires and the
+maximum site degree. For a partial block the graph guides the choice of
+interactions while the mapper still chooses the sites.
+
+The low-level pipeline skips resynthesis if the caller supplies a device with
+sites unavailable for placement. The default compiler first narrows the target
+to placeable sites.
 
 Direct synthesis estimates routing cost from the number of distinct interacting
 pairs and available edges. It limits two-qubit depth to twice the input depth

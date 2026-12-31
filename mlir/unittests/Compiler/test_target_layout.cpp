@@ -1452,6 +1452,12 @@ TEST_F(CompilerPipelineTest, SelectNativeCircuitAfterRouting) {
                "ccx q[0], q[2], q[3]; x q[1]; ccx q[0], q[1], q[2];",
                16U,
            },
+           // The combined controlled Y then X acts as CZ and S on the control.
+           Example{
+               "cz q[2], q[0]; cy q[0], q[1]; cx q[0], q[1]; "
+               "cx q[1], q[2]; cx q[0], q[2];",
+               2U,
+           },
            // Clifford followed by phase synthesis exposes a two-edge path.
            Example{
                R"qasm(

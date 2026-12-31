@@ -321,19 +321,19 @@ struct CliffordBlock {
 
   bool append(UnitaryOpInterface op, size_t a, size_t b) {
     if (auto ctrl = dyn_cast<CtrlOp>(op.getOperation())) {
-      auto& body = *ctrl.getBody();
+      // Adjacent controls can share a body. C(UV) = C(U) C(V).
+      auto body = ctrl.getBody()->without_terminator();
       if (ctrl.getNumControls() != 1 || ctrl.getNumTargets() != 1 ||
-          !llvm::hasSingleElement(body.without_terminator())) {
+          body.empty() || !llvm::all_of(body, llvm::IsaPred<XOp, YOp, ZOp>)) {
         return false;
       }
-      auto& inner = body.front();
-      if (isa<XOp>(inner)) {
-        source.push_back({CX, a, b});
-      } else if (isa<YOp, ZOp>(inner)) {
-        const Gate basis{isa<YOp>(inner) ? Sdg : H, b};
-        source.append({basis, {CX, a, b}, basis.inverse()});
-      } else {
-        return false;
+      for (auto& inner : body) {
+        if (isa<XOp>(inner)) {
+          source.push_back({CX, a, b});
+        } else {
+          const Gate basis{isa<YOp>(inner) ? Sdg : H, b};
+          source.append({basis, {CX, a, b}, basis.inverse()});
+        }
       }
     } else if (isa<SWAPOp>(op)) {
       source.append({{CX, a, b}, {CX, b, a}, {CX, a, b}});
@@ -390,8 +390,7 @@ struct CliffordBlock {
   /// implements the dual fan-out by conjugation with local Hadamards.
   bool planFan(const CompilerTarget& target) {
     const auto degree = target.maxDegree();
-    // Leave dense blocks to tableau synthesis. Distinct interactions
-    // ensure that no leaf occurs twice along either arm.
+    // Leave dense blocks and repeated pairs to tableau synthesis.
     if (entanglers > inputs.size() || entanglers <= degree ||
         distinct.size() != entanglers || !rotations.empty() || degree < 2) {
       return false;
@@ -410,6 +409,11 @@ struct CliffordBlock {
         // Only the last edge can start a fan in the other direction.
         i += fan.size() > 1 ? fan.size() - 2 : 0;
         continue;
+      }
+      // One combined control can still repeat a leaf in adjacent CXs.
+      auto leaf = fanIn ? &Gate::first : &Gate::second;
+      if (std::ranges::adjacent_find(fan, {}, leaf) != fan.end()) {
+        return false;
       }
       gates.append(source.begin(), source.begin() + i);
       // Center the hub to allow both arms to execute in parallel.
@@ -435,10 +439,6 @@ struct CliffordBlock {
     return false;
   }
 
-  [[nodiscard]] bool canUseTopology() const {
-    return entanglers > 3 * inputs.size();
-  }
-
   bool plan(const CompilerTarget* target, bool preserve) {
     const auto n = inputs.size();
     // Bound cubic tableau work and commuting rotations by input size.
@@ -450,7 +450,7 @@ struct CliffordBlock {
     SmallVector<SmallVector<size_t>> graph;
     auto budget = entanglers;
     auto maxDepth = *llvm::max_element(levels);
-    if (target != nullptr && canUseTopology() && n <= target->numSites()) {
+    if (target != nullptr && entanglers > 3 * n && n <= target->numSites()) {
       // Leave independent pairs to two-qubit fusion.
       if (distinct.size() + 1 < n) {
         return false;
@@ -684,6 +684,7 @@ protected:
     auto moduleOp = getOperation();
     auto entry = mqt::getEntryPoint(moduleOp);
     const CompilerTarget* topology = nullptr;
+    bool uniform = false;
     bool preservePhase = true;
     const CompilerTarget* permutationTarget = nullptr;
     if (useTarget) {
@@ -705,30 +706,25 @@ protected:
       if (target.hasDeviceConstraints()) {
         permutationTarget = &target;
       }
-      // The unprojected device owns MOVE and calibration data.
-      auto device =
-          moduleOp->getAttrOfType<mqt::TargetEnvAttr>(mqt::TargetEnvAttr::name)
-              .getCompilationTarget();
       using enum CompilerTarget::GateKind;
       using Connectivity = CompilerTarget::Connectivity::Kind;
       if (target.connectivityKind() == Connectivity::Explicit &&
           bases.size() == 1 &&
           (bases.front().gate == CX || bases.front().gate == CZ) &&
-          llvm::none_of(
-              device.getOperations(),
-              [](auto op) {
-                auto name = op.getCanonicalName() ? op.getCanonicalName()
-                                                  : op.getName();
-                return name.getValue().trim().equals_insensitive("move");
-              }) &&
-          llvm::none_of(
-              device.getSites(),
-              [](auto site) { return site.getT1() || site.getT2(); }) &&
-          llvm::none_of(device.getOperations(), [](auto op) {
-            return llvm::any_of(op.getSiteTuples(),
-                                [](auto t) { return t.getFidelity(); });
-          })) {
+          !mqt::usesVirtualCZ(moduleOp)) {
         topology = &target;
+        // The routing projection can omit calibration data.
+        auto device =
+            moduleOp
+                ->getAttrOfType<mqt::TargetEnvAttr>(mqt::TargetEnvAttr::name)
+                .getCompilationTarget();
+        uniform = llvm::none_of(
+                      device.getSites(),
+                      [](auto site) { return site.getT1() || site.getT2(); }) &&
+                  llvm::none_of(device.getOperations(), [](auto op) {
+                    return llvm::any_of(op.getSiteTuples(),
+                                        [](auto t) { return t.getFidelity(); });
+                  });
       }
     }
     OwningOpRef<ModuleOp> original;
@@ -760,7 +756,7 @@ protected:
       for (Operation& op : llvm::make_early_inc_range(*block)) {
         // Leave local gates after the final interaction to single-qubit
         // synthesis.
-        if ((count != 0 && region.entanglers == count &&
+        if ((uniform && count != 0 && region.entanglers == count &&
              isa<UnitaryOpInterface>(op)) ||
             region.collect(op)) {
           if (&op == last && region.rotations.empty()) {
@@ -771,12 +767,21 @@ protected:
         if (region.ops.empty()) {
           continue;
         }
-        const auto* graph = count == region.entanglers ? topology : nullptr;
+        // A layout exposes at most n * degree / 2 pairs. Use the graph
+        // for synthesis when the block needs at least three times that.
+        const bool dense = compare && topology &&
+                           2 * region.distinct.size() >=
+                               3 * region.inputs.size() * topology->maxDegree();
+        const bool place = count == region.entanglers;
+        const auto* graph = (place && uniform) || dense ? topology : nullptr;
         // The path uses more logical gates. Only consider it when the
         // original will be compared with the routed result.
         if ((compare && permutationTarget &&
              region.planFan(*permutationTarget)) ||
             region.plan(graph, !top || preservePhase)) {
+          if (!place) {
+            region.sites.clear();
+          }
           if (((!changed && !original) || !region.sites.empty()) &&
               failed(verifyLinearity(moduleOp, origins))) {
             return WalkResult::interrupt();

@@ -109,8 +109,11 @@ def ResynthesizeClifford : TargetAwareQCOOptimization<"resynthesize-clifford"> {
     Reduce Clifford blocks and sparse constant Pauli rotations inside each
     SSA block. Preserve wire order and phase, including in modifier bodies.
     After QCO cleanup, save entanglers without increasing two-qubit depth.
+    A single control can guard a sequence of Pauli gates on one target.
     With `use-target`, honor the prepared phase policy and allow placement
-    of dense whole circuits on uniform CX or CZ graphs before routing.
+    of dense whole circuits on explicit CX or CZ graphs before routing.
+    When comparing routes, the compiler can also use calibrated graphs
+    and guide partial blocks without assigning physical sites to them.
     In a prepared straight-line circuit with uniform operation support, a
     terminal Clifford block can include an output permutation. If the inverse
     X and Z images of each output anticommute on a unique input, factor out
