@@ -37,5 +37,6 @@ jobs:
     with:
       name: macOS
       details: ${{ needs.macos-ci.outputs.details }}
-    permissions:
-      issues: write # Needed to create/update issues
+    secrets:
+      APP_ID: ${{ secrets.APP_ID }}
+      APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
