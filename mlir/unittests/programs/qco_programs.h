@@ -860,8 +860,8 @@ Value ctrlPowRx(QCOProgramBuilder& b);
 
 /// Creates a circuit with pow(-2) wrapping inv wrapping iSWAP.
 ///
-/// Exercises NegPowToInvPow: inv{iswap} survives InvOp canonicalization,
-/// FoldPowIntoGate fails (inner is InvOp), so NegPowToInvPow fires.
+/// The inner inverse folds to xx_plus_yy(π, 0), then the power scales its
+/// angle.
 Value negPowInvIswap(QCOProgramBuilder& b);
 
 /// Reference for negPowInvIswap: xx_plus_yy(-2π, 0) (the fully folded form).
