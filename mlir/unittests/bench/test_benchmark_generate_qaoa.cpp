@@ -13,25 +13,23 @@
 #include "dd/Package.hpp"
 #include "dd/StateGeneration.hpp"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
-#include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/bench/Generate.h"
 
+#include "GateResources.h"
 #include "TestUtils.h"
+#include "support/TestSupport.hpp"
 
 #include "gtest/gtest.h"
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/BuiltinTypes.h"
-#include "mlir/IR/Value.h"
 
 #include "llvm/ADT/ArrayRef.h"
-#include "llvm/ADT/DenseMap.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/LogicalResult.h"
 
-#include <algorithm>
 #include <cmath>
 #include <complex>
 #include <cstddef>
@@ -113,20 +111,14 @@ TEST(GenerateProgramTest, QAOAMatchesCostAndMixerEvolution) {
       EXPECT_NEAR(package.fidelity(*state, expected), 1., 1e-10);
       package.decRef(expected);
       package.decRef(*state);
+      const auto info = program->inspect();
+      EXPECT_EQ(info.numGates - info.numSingleQubitGates,
+                info.gateCounts.at("rzz"));
+      const auto resources =
+          ::mqt::test::value(test::gateResources(*program, {}));
+      EXPECT_EQ(resources.multiQubitGates, qubits * angles.gammas.size());
       if (angles.gammas.size() == 1) {
-        ASSERT_TRUE(mlir::succeeded(
-            program->runPassPipeline("func.func(quantum-loop-unroll)")));
-        ASSERT_TRUE(mlir::succeeded(program->cleanup()));
-        llvm::DenseMap<mlir::Value, size_t> depths;
-        size_t depth = 0;
-        program->module().walk([&](mlir::qco::RZZOp gate) {
-          const auto current = 1 + std::max(depths.lookup(gate.getQubit0In()),
-                                            depths.lookup(gate.getQubit1In()));
-          depths[gate.getQubit0Out()] = current;
-          depths[gate.getQubit1Out()] = current;
-          depth = std::max(depth, current);
-        });
-        EXPECT_EQ(depth, qubits % 2 == 0 ? 2U : 3U);
+        EXPECT_EQ(resources.multiQubitDepth, qubits % 2 == 0 ? 2U : 3U);
       }
     }
   }

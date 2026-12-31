@@ -18,6 +18,7 @@
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/bench/Generate.h"
 
+#include "GateResources.h"
 #include "TestUtils.h"
 #include "support/TestSupport.hpp"
 
@@ -91,10 +92,10 @@ TEST(GenerateProgramTest, VQEAnsatzEntanglesInCircuitOrder) {
     const auto counts = value(
         mlir::qco::sample(mlir::mqt::getEntryPoint(program.module()), 1, 17));
     EXPECT_EQ(counts, (Counts{{outcome, 1}}));
-    ASSERT_TRUE(mlir::succeeded(
-        program.runPassPipeline("func.func(quantum-loop-unroll)")));
-    ASSERT_TRUE(mlir::succeeded(program.cleanup()));
-    EXPECT_EQ(program.inspect().gateCounts.at("cx"), cnots);
+    const auto info = program.inspect();
+    EXPECT_EQ(info.numGates - info.numSingleQubitGates,
+              info.gateCounts.at("cx"));
+    EXPECT_EQ(value(test::gateResources(program, {})).multiQubitGates, cnots);
   };
   // Starting from |1001>, full and reverse linear give the same state
   // but represent different routing workloads.
