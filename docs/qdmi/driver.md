@@ -313,8 +313,10 @@ device supports concurrent calls on distinct jobs in one session, use
 up to eight jobs at once. Each worker reads all programs on one job in order.
 Results keep their input order. A single job uses no worker pool.
 
-The call waits for active workers to finish even on interruption. Avoid other
-calls on the same batch during collection.
+An interrupted call waits for active workers to finish. A second interruption
+returns at once and leaves them running. The next call that reads or replaces
+jobs in the batch waits for them first, while `job.cancel()` does not wait.
+Avoid other calls on the same batch during collection.
 
 ### Provider reservations
 
