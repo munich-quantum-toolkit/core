@@ -24,21 +24,17 @@ class Method(enum.Enum):
 class Options:
     """Parameters for a QFT benchmark."""
 
-    def __init__(self, *, qubits: int, period_exponent: int, method: Method = Method.STANDARD) -> None: ...
+    def __init__(self, *, frequency: str, method: Method = Method.STANDARD) -> None: ...
     @property
-    def qubits(self) -> int:
-        """The transform width and number of output bits, independent of qubit reuse."""
-
-    @property
-    def period_exponent(self) -> int:
-        """The exponent :math:`k` of the input period :math:`2^k`."""
+    def frequency(self) -> str:
+        """Big-endian frequency bin. Its length determines the transform width."""
 
     @property
     def method(self) -> Method:
         """The circuit method."""
 
 class QFT:
-    """A validated QFT benchmark.
+    """Fourier analysis of a complex tone padded with an equal number of zeros.
 
     The semiclassical method uses measurements and classical feedback in place of
     controlled gates before readout. For this benchmark's input states, it also

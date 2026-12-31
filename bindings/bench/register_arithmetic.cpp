@@ -119,16 +119,16 @@ nb::class_<bench::QFT> registerQFT(nb::module_& parent) {
       "Full-register or semiclassical measurement-and-feed-forward method.",
       bench::QFT_METHODS);
 
-  registerOptions<bench::QFTOptions>(
-      m, "Parameters for a QFT benchmark.",
-      {
-          "The transform width and number of output bits, independent of "
-          "qubit reuse.",
-          R"pb(The exponent :math:`k` of the input period :math:`2^k`.)pb",
-          "The circuit method.",
-      });
+  registerOptions<bench::QFTOptions>(m, "Parameters for a QFT benchmark.",
+                                     {
+                                         "Big-endian frequency bin. Its length "
+                                         "determines the transform width.",
+                                         "The circuit method.",
+                                     });
 
-  auto qft = nb::class_<bench::QFT>(m, "QFT", R"pb(A validated QFT benchmark.
+  auto qft = nb::class_<bench::QFT>(
+      m, "QFT",
+      R"pb(Fourier analysis of a complex tone padded with an equal number of zeros.
 
 The semiclassical method uses measurements and classical feedback in place of
 controlled gates before readout. For this benchmark's input states, it also

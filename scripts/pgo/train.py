@@ -51,7 +51,7 @@ def compile_benchmarks() -> None:
     )
 
     routing = bench.routing.Routing(heron, depth=36, swaps=5)
-    qft = bench.qft.QFT(bench.qft.Options(qubits=80, period_exponent=13))
+    qft = bench.qft.QFT(bench.qft.Options(frequency="01" * 40))
     adder = bench.ripple_carry_adder.RippleCarryAdder(
         bench.ripple_carry_adder.Options(addend="1011" * 8, accumulator="0110" * 8)
     )
@@ -108,12 +108,20 @@ def simulate_benchmarks() -> None:
     evolved = package.matrix_vector_multiply(matrix, initial)
     np.testing.assert_allclose(evolved.get_vector(), matrix.get_matrix(9) @ initial.get_vector(), atol=1e-12)
 
+    # Measure each Fourier bit after its Hadamard. This lets the DD sampler
+    # branch on observed prefixes without building the full output state.
+    qft = bench.qft.QFT(bench.qft.Options(frequency="01" * 48))
+    program = qft.generate().to_qco()
+    program.run_pass_pipeline("func.func(quantum-loop-unroll),canonicalize,measurement-lifting")
+    counts = mlir.sample(program, shots=shots, seed=42)
+    assert sum(counts.values()) == shots
+    assert qft.evaluate(counts).total_variation_distance < 0.02
+
     for benchmark in (
         bench.grover_weak_measurement.Grover(bench.grover_weak_measurement.Options(marked_bitstring="101010")),
         bench.block_encoding.BlockEncoding(bench.block_encoding.Options(data_qubits=32)),
         bench.repeat_until_success.RepeatUntilSuccess(),
         bench.ghz.GHZ(bench.ghz.Options(qubits=256)),
-        bench.qft.QFT(bench.qft.Options(qubits=96, period_exponent=23)),
         bench.grover.Grover(bench.grover.Options(marked_bitstring="10101" * 4, iterations=10)),
         bench.syndrome_measurement_and_correction.SyndromeMeasurementAndCorrection(
             bench.syndrome_measurement_and_correction.Options(data_qubits=9)
@@ -139,17 +147,16 @@ def verify_benchmarks() -> None:
         result = before.verify(after, method=method)
         assert result.verdict == mlir.VerificationVerdict.EQUIVALENT, result.verdict
 
-    qft = bench.qft.QFT(bench.qft.Options(qubits=32, period_exponent=9))
-    # Flatten the QFT loops once for both verifiers.
-    source = compile_program(qft.generate().to_openqasm2(), output=OutputFormat.QCO)
+    qft = bench.qft.QFT(bench.qft.Options(frequency="01" * 16))
+    source = qft.generate().to_qco()
+    source.run_pass_pipeline("func.func(quantum-loop-unroll)")
     optimized = compile_program(source, output=OutputFormat.QCO_OPTIMIZED, copy=True)
     relation = mlir.VerificationRelation.TERMINAL_PROBABILITIES
-    result = source.verify(optimized, method=VerificationMethod.ZX, relation=relation, tolerance=0)
-    assert result.verdict == mlir.VerificationVerdict.EQUIVALENT, result.verdict
-    result = source.verify(
-        optimized, method=VerificationMethod.ALTERNATING, relation=relation, zero_inputs=range(qft.options.qubits)
-    )
-    assert result.verdict == mlir.VerificationVerdict.EQUIVALENT, result.verdict
+    # An all-input proof lets the DD verifier cancel common gates before
+    # it has to propagate a fixed input through the transform.
+    for method in (VerificationMethod.ZX, VerificationMethod.ALTERNATING):
+        result = source.verify(optimized, method=method, relation=relation)
+        assert result.verdict == mlir.VerificationVerdict.EQUIVALENT, result.verdict
 
 
 if __name__ == "__main__":

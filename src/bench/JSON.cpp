@@ -586,7 +586,7 @@ template <class Benchmark>
 }
 
 [[nodiscard]] Json referenceJSON(const QFT& benchmark) {
-  return analyticReferenceJSON(benchmark.output(), "qft_power_of_two_period");
+  return analyticReferenceJSON(benchmark.output(), "qft_half_window_tone");
 }
 
 [[nodiscard]] Json referenceJSON(const QFTAdder& benchmark) {

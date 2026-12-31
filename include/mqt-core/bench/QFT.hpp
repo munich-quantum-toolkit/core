@@ -19,6 +19,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <string_view>
 #include <tuple>
 
@@ -38,24 +39,19 @@ inline constexpr std::array QFT_METHODS{
 /// Parameters for one QFT benchmark instance.
 struct QFTOptions {
   static constexpr size_t MAX_QUBITS = 1'000'000;
-  static constexpr size_t MAX_PERIOD_EXPONENT = 1'074;
 
-  /// Transform width and number of output bits; may exceed allocated qubits.
-  size_t qubits;
-  /// Exponent \f$k\f$ of the input period \f$2^k\f$.
-  size_t periodExponent;
+  /// Big-endian frequency bin. Its length determines the transform width.
+  std::string frequency;
   /// Full-register or semiclassical circuit method.
   QFTMethod method = QFTMethod::Standard;
 
   static constexpr std::tuple FIELDS{
-      integer("qubits", &QFTOptions::qubits, 1, MAX_QUBITS),
-      integer("period_exponent", &QFTOptions::periodExponent, 0,
-              MAX_PERIOD_EXPONENT),
+      bitstring("frequency", &QFTOptions::frequency, 2, MAX_QUBITS),
       choice("method", &QFTOptions::method, QFT_METHODS),
   };
 };
 
-/// A validated QFT benchmark.
+/// Fourier analysis of a complex tone padded with an equal number of zeros.
 ///
 /// The semiclassical method replaces controlled gates before measurement with
 /// classical feedback. For this benchmark's input states, it also prepares each

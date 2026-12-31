@@ -13,6 +13,7 @@
 #include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 
+#include "llvm/ADT/APInt.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
@@ -30,6 +31,19 @@
 #include <system_error>
 
 namespace mqt::bench::detail {
+
+/// Read a validated big-endian outcome without dropping leading zeros.
+[[nodiscard]] inline llvm::APInt outcomeBits(std::string_view bits) {
+  // Shifting a wide integer for every digit would take quadratic time.
+  const auto width = static_cast<unsigned>(bits.size());
+  llvm::APInt value(width, 0);
+  for (unsigned i = 0; i < width; ++i) {
+    if (bits[i] == '1') {
+      value.setBit(width - 1 - i);
+    }
+  }
+  return value;
+}
 
 [[nodiscard]] inline size_t countTransitions(llvm::StringRef bits) {
   size_t transitions = 0;

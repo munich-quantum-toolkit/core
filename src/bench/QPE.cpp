@@ -13,7 +13,7 @@
 #include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 
-#include "EvaluationUtils.hpp" // IWYU pragma: keep
+#include "EvaluationUtils.hpp"
 
 #include "llvm/ADT/APInt.h"
 #include "llvm/Support/Error.h"
@@ -89,17 +89,8 @@ llvm::Expected<QPE> QPE::create(QPEOptions options) {
 
 double QPE::probability(const std::string_view outcome) const {
   assert(!validateOutcome(outcome, output_.width));
-  const auto width = lowerOutcome_.getBitWidth();
-  // Set bits directly so parsing stays linear even for a million-bit outcome.
-  llvm::APInt observed(width, 0);
-  for (unsigned i = 0; i < width; ++i) {
-    if (outcome[i] == '1') {
-      observed.setBit(width - i - 1);
-    }
-  }
-
   // Subtraction wraps at the output width, with half a turn negative.
-  const auto difference = lowerOutcome_ - observed;
+  const auto difference = lowerOutcome_ - detail::outcomeBits(outcome);
   const auto distance = difference.abs();
   const auto bits = distance.getActiveBits();
   if (bits > 600) {
