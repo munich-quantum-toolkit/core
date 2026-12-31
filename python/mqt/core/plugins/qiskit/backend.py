@@ -186,7 +186,7 @@ class QDMIBackend(BackendV2):
     @override
     def _default_options(cls) -> Options:
         """Return shared execution defaults and this backend's job options."""
-        return Options(shots=1024, memory=False, max_retries=0, collect_workers=1, **cls._job_options)
+        return Options(shots=1024, memory=False, max_retries=0, collection_threads=1, **cls._job_options)
 
     def _build_target(self) -> Target:
         """Project the shared device snapshot into Qiskit's physical positions.
@@ -304,7 +304,7 @@ class QDMIBackend(BackendV2):
                 with one entry per circuit or compiled program. For a circuit, supply a mapping from parameters to
                 values or a sequence of values in circuit parameter order. Use ``None`` for a compiled program.
             **options: Execution options: nonnegative integer ``shots`` and ``max_retries``,
-                positive integer ``collect_workers``, and boolean ``memory``.
+                positive integer ``collection_threads``, and boolean ``memory``.
                 Memory requires genuine QDMI SHOTS results. Supporting devices accept
                 ``seed_simulator`` for reproducible sampling.
                 Devices with reservation support accept ``reservation_id`` for the whole run.
@@ -381,7 +381,9 @@ class QDMIBackend(BackendV2):
             raise CircuitValidationError(msg)
 
         max_retries = validate_limit("max_retries", options.pop("max_retries"), 0, CircuitValidationError)
-        collect_workers = validate_limit("collect_workers", options.pop("collect_workers"), 1, CircuitValidationError)
+        collection_threads = validate_limit(
+            "collection_threads", options.pop("collection_threads"), 1, CircuitValidationError
+        )
         try:
             job_parameters = (
                 options["job_parameters"] if self._job_parameters is None else self._job_parameters(**options) or None
@@ -439,7 +441,7 @@ class QDMIBackend(BackendV2):
             shots=shots,
             memory=memory,
             max_retries=max_retries,
-            collect_workers=collect_workers,
+            collection_threads=collection_threads,
             job_parameters=job_parameters,
             reservation_id=reservation_id,
             seed=seed,

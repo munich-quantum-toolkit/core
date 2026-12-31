@@ -162,7 +162,7 @@ their values. Some services require a provider-specific backend.
 
 All parameters must be bound before submission. `parameter_values` can bind
 already-native parameterized circuits; it cannot make a non-native angle legal.
-`shots` and `max_retries` must be nonnegative integers, `collect_workers` a
+`shots` and `max_retries` must be nonnegative integers, `collection_threads` a
 positive integer, and `memory` a boolean. The backend exposes `seed_simulator`
 in `backend.options` when the device supports the QDMI seed parameter. Passing
 `None` clears a seed configured with `set_options` for that run.
@@ -194,7 +194,7 @@ a circuit with classical bits, the adapter derives counts from the individual
 samples. A circuit with no classical bits returns empty counts and, when
 requested, an empty memory list.
 
-For batches split across several jobs, set `collect_workers` to
+For batches split across several jobs, set `collection_threads` to
 [collect results concurrently](driver.md#concurrent-result-collection).
 
 Results use Qiskit's classical-bit order (`clbits[0]` on the right), preserving
@@ -359,7 +359,7 @@ provider can use its direct submission helper here, as DDSIM does with
 mapping keyed by `CustomJobParameter`. Invalid options raise
 `CircuitValidationError` before submission. The backend handles `shots`,
 `memory`, `seed_simulator`, `reservation_id`, `max_retries`, and
-`collect_workers` itself.
+`collection_threads` itself.
 
 `backend.set_options(...)` also sets defaults for the sampler and estimator.
 Both use the backend's current `seed_simulator` unless you pass a seed to

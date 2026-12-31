@@ -124,7 +124,7 @@ class Batch(ABC, Generic[_Result]):
         entries: Sequence[BatchEntry[_Result]],
         *,
         max_retries: int,
-        collect_workers: int = 1,
+        collection_threads: int = 1,
         group_by: Sequence[Hashable] | None = None,
         seed: int | None = None,
     ) -> None:
@@ -135,7 +135,7 @@ class Batch(ABC, Generic[_Result]):
         """
         self._entries = list(entries)
         self._max_retries = validate_limit("max_retries", max_retries, 0)
-        self._collect_workers = validate_limit("collect_workers", collect_workers, 1)
+        self._collection_threads = validate_limit("collection_threads", collection_threads, 1)
         self._cancelled = False
         self._submitting = False
         self._pool: ThreadPoolExecutor | None = None
@@ -422,12 +422,12 @@ class Batch(ABC, Generic[_Result]):
 
     def _collect(self, indices: Sequence[int]) -> None:
         groups = self._job_groups(indices)
-        if self._collect_workers == 1 or len(groups) < 2:
+        if self._collection_threads == 1 or len(groups) < 2:
             for group in groups:
                 self._collect_group(group)
             return
         # Keep all calls on a shared handle on the same worker.
-        with ThreadPoolExecutor(max_workers=self._collect_workers) as self._pool:
+        with ThreadPoolExecutor(max_workers=self._collection_threads) as self._pool:
             for _ in self._pool.map(self._collect_group, groups):
                 pass
 

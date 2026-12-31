@@ -166,10 +166,10 @@ reused; errors that do not confirm job failure require
 
 ### Collect jobs concurrently
 
-A batch or gradient can span several jobs. Set `collect_workers` when creating
-the device to
+A batch or gradient can span several jobs. Set `collection_threads` when
+creating the device to
 [collect their results concurrently](driver.md#concurrent-result-collection).
-Workers may call the same custom measurement's `process_samples()` for different
+Threads may call the same custom measurement's `process_samples()` for different
 shot partitions at the same time. Keep the default if it requires serial calls.
 
 ### Reuse an open device

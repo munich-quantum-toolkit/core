@@ -106,7 +106,7 @@ def test_batch_order_and_repeated_reads(recording_backend: RecordingBackend, *, 
     circuits = [QuantumCircuit(2, 2, name=f"circuit-{index}") for index in range(3)]
     for circuit in circuits:
         circuit.measure(range(2), range(2))
-    job = backend.run(circuits, shots=4, memory=memory, collect_workers=8)
+    job = backend.run(circuits, shots=4, memory=memory, collection_threads=8)
     job.submit()
     assert events == ["formats", "submit", "submit", "submit"]
     for index, handle in enumerate(jobs):
@@ -340,7 +340,7 @@ def test_preparation_interruption_clears_last_job(
         {"shots": True},
         {"memory": 1},
         {"max_retries": True},
-        {"collect_workers": 0},
+        {"collection_threads": 0},
         {"unknown": None},
         {"seed_simulator": 0},
         {"reservation_id": "reserved"},

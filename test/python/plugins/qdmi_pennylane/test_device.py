@@ -90,9 +90,9 @@ def test_validates_configuration_and_width() -> None:
         QDMIDevice(device=provider, job_parameters={"seed": 42})  # ty: ignore[invalid-argument-type] Exercise a non-slot key.
 
 
-@pytest.mark.parametrize("options", [{"max_retries": -1}, {"max_retries": True}, {"collect_workers": 0}])
+@pytest.mark.parametrize("options", [{"max_retries": -1}, {"max_retries": True}, {"collection_threads": 0}])
 def test_invalid_limits(options: dict[str, Any]) -> None:
-    """Reject invalid retry and worker limits."""
+    """Reject invalid retry and thread limits."""
     from mqt.core.plugins.pennylane import PennyLaneConfigurationError, QDMIDevice
 
     with pytest.raises(PennyLaneConfigurationError, match=next(iter(options))):
@@ -168,7 +168,7 @@ def test_tracker_cannot_submit_pending_shot_copy(ddsim_device: partial[QDMIDevic
 
     from .sdk import QuantumScript, ops, qp
 
-    device = ddsim_device(wires=1, collect_workers=8)
+    device = ddsim_device(wires=1, collection_threads=8)
     tape = QuantumScript([ops.X(0)], [qp.counts(wires=[0])], shots=[2, 3])
 
     def submit_next(**_kwargs: object) -> None:

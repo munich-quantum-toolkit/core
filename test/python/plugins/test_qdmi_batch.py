@@ -47,7 +47,7 @@ class StringBatch(Batch[str]):
 class BatchFixture(StringBatch):
     """Three entries with independently controllable provider outcomes."""
 
-    def __init__(self, max_retries: int = 3, *, native: bool = False, collect_workers: int = 1) -> None:
+    def __init__(self, max_retries: int = 3, *, native: bool = False, collection_threads: int = 1) -> None:
         """Build a batch with a bounded replacement count and recorded submissions."""
         self.submitted: list[int] = []
         self.native_calls: list[list[int]] = []
@@ -60,7 +60,7 @@ class BatchFixture(StringBatch):
             [BatchEntry(i) for i in range(3)],
             group_by=[0, 0, 0] if native else None,
             max_retries=max_retries,
-            collect_workers=collect_workers,
+            collection_threads=collection_threads,
         )
 
     @override
@@ -126,7 +126,7 @@ def test_retry_allowance_survives_collection_and_manual_replacements(max_retries
 
 def test_collect_first_and_retry_only_failed_entries() -> None:
     """Collect siblings before replacement and reuse successful results."""
-    fixture = BatchFixture(native=True, collect_workers=8)
+    fixture = BatchFixture(native=True, collection_threads=8)
     fixture.submit([0, 1])
     fixture.submit([2])
     shared, other = fixture.jobs
@@ -491,7 +491,7 @@ def test_running_native_job_does_not_require_final_outcomes() -> None:
 class LimitedDevice(StringBatch):
     """A device that accepts only jobs within a program-count window, like a total-shot window."""
 
-    def __init__(self, count: int, low: int, high: int, *, probe: bool = True, collect_workers: int = 1) -> None:
+    def __init__(self, count: int, low: int, high: int, *, probe: bool = True, collection_threads: int = 1) -> None:
         """Build one group of entries and record probes, declines, and accepted jobs."""
         self.low = low
         self.high = high
@@ -505,7 +505,7 @@ class LimitedDevice(StringBatch):
             [BatchEntry(i) for i in range(count)],
             group_by=[0] * count,
             max_retries=0,
-            collect_workers=collect_workers,
+            collection_threads=collection_threads,
         )
 
     @override
@@ -550,7 +550,7 @@ def test_concurrent_collection_groups_by_job() -> None:
             assert workers[id(job)] == get_ident()
             return super()._readout(index, job, program_index)
 
-    device = ConcurrentDevice(32, 1, 2, collect_workers=8)
+    device = ConcurrentDevice(32, 1, 2, collection_threads=8)
     device.submit()
     entries = device.collect()
     assert [entry.result for entry in entries] == [str(i) for i in range(32)]
@@ -560,7 +560,7 @@ def test_concurrent_collection_groups_by_job() -> None:
 
 def test_replacement_waits_for_interrupted_workers(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep workers left by a second interruption from changing replacement attempts."""
-    fixture = BatchFixture(collect_workers=2)
+    fixture = BatchFixture(collection_threads=2)
     fixture.submit([0, 1])
     interrupted, active = fixture.jobs
     both_waiting = Barrier(2, timeout=5)
@@ -586,11 +586,11 @@ def test_replacement_waits_for_interrupted_workers(monkeypatch: pytest.MonkeyPat
     assert [entry.result for entry in fixture.collect()] == ["0", "1", None]
 
 
-@pytest.mark.parametrize("workers", [0, -1, True, 1.5])
-def test_invalid_worker_limit(workers: int) -> None:
-    """Reject invalid worker limits before preparing a batch."""
-    with pytest.raises(ValueError, match="collect_workers"):
-        BatchFixture(collect_workers=workers)
+@pytest.mark.parametrize("threads", [0, -1, True, 1.5])
+def test_invalid_thread_limit(threads: int) -> None:
+    """Reject invalid thread limits before preparing a batch."""
+    with pytest.raises(ValueError, match="collection_threads"):
+        BatchFixture(collection_threads=threads)
 
 
 @pytest.mark.parametrize(

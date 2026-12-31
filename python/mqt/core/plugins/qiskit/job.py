@@ -138,7 +138,7 @@ class QDMIJob(Batch["ExperimentResult"], JobV1):
         memory: Whether to collect individual shots.
         max_retries: Lifetime replacement limit per confirmed failed entry;
             disabled by default. Cancelled or uncertain jobs are never retried.
-        collect_workers: Number of jobs to collect at once. Use more than one only if
+        collection_threads: Number of jobs to collect at once. Use more than one only if
             the device supports concurrent calls on distinct jobs in one session.
         job_parameters: Custom submission parameters retained for replacements.
         reservation_id: Provider reservation retained for every submission and retry.
@@ -153,7 +153,7 @@ class QDMIJob(Batch["ExperimentResult"], JobV1):
         shots: int,
         memory: bool,
         max_retries: int = 0,
-        collect_workers: int = 1,
+        collection_threads: int = 1,
         job_parameters: QDMIJobParameters | None = None,
         seed: int | None = None,
         reservation_id: str | None = None,
@@ -204,7 +204,7 @@ class QDMIJob(Batch["ExperimentResult"], JobV1):
             seed=seed,
             group_by=[program.program_format for program in self._programs],
             max_retries=max_retries,
-            collect_workers=collect_workers,
+            collection_threads=collection_threads,
         )
 
     @override

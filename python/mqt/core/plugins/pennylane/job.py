@@ -73,7 +73,7 @@ class PennyLaneJob(Batch[object]):
         *,
         single: bool,
         max_retries: int,
-        collect_workers: int,
+        collection_threads: int,
     ) -> None:
         """Snapshot prepared programs and shot partitions before the first submission."""
         self._device = device
@@ -100,7 +100,7 @@ class PennyLaneJob(Batch[object]):
             seed=self._context.reserve_seeds(len(self._prepared)),
             group_by=groups,
             max_retries=max_retries,
-            collect_workers=collect_workers,
+            collection_threads=collection_threads,
         )
 
     @override
