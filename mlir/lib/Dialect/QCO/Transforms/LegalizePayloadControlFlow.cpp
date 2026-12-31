@@ -190,21 +190,20 @@ static WalkResult verifyControlFlowState(Operation* operation) {
   return WalkResult::advance();
 }
 
-static LogicalResult foldStaticBranches(ModuleOp moduleOp) {
-  mqt::simplifyClassicalControl(moduleOp);
+static LogicalResult foldStaticBranches(Operation* op) {
+  mqt::simplifyClassicalControl(op);
   // Fold branches without transforming loops before the capture and unroll
   // safety checks below.
-  RewritePatternSet patterns(moduleOp.getContext());
+  RewritePatternSet patterns(op->getContext());
   populateFoldStaticIfPatterns(patterns);
-  IndexSwitchOp::getCanonicalizationPatterns(patterns, moduleOp.getContext());
-  scf::IfOp::getCanonicalizationPatterns(patterns, moduleOp.getContext());
-  scf::IndexSwitchOp::getCanonicalizationPatterns(patterns,
-                                                  moduleOp.getContext());
+  IndexSwitchOp::getCanonicalizationPatterns(patterns, op->getContext());
+  scf::IfOp::getCanonicalizationPatterns(patterns, op->getContext());
+  scf::IndexSwitchOp::getCanonicalizationPatterns(patterns, op->getContext());
   // Structured IR has no unreachable blocks or block arguments to prune, and
   // the driver already erases dead operations; region DCE would only add a
   // module walk per iteration.
   return applyPatternsGreedily(
-      moduleOp, std::move(patterns),
+      op, std::move(patterns),
       mqt::localRewriteConfig().setUseTopDownTraversal().setMaxIterations(
           GreedyRewriteConfig::kNoLimit));
 }
@@ -481,6 +480,10 @@ protected:
     const auto budget = UnrollLoopsForPayloadOptions{}.maxOperations;
     uint64_t cloned = 0;
     do {
+      // An outer iteration can make an inner loop unreachable.
+      if (unrollFactor == -1 && failed(foldStaticBranches(getOperation()))) {
+        return signalPassFailure();
+      }
       SmallVector<scf::ForOp> loops;
       getOperation().walk([&](scf::ForOp loop) {
         if (llvm::any_of(loop.getInitArgs().getTypes(), isQubitOrTensor)) {
@@ -511,13 +514,6 @@ protected:
       }
       if (!changed) {
         loops.front().emitError("failed to fully unroll");
-        return signalPassFailure();
-      }
-      // Folding the outer induction values can expose more literal bounds.
-      if (unrollFactor == -1 &&
-          failed(applyPatternsGreedily(
-              getOperation(), RewritePatternSet(&getContext()),
-              mqt::localRewriteConfig().setUseTopDownTraversal()))) {
         return signalPassFailure();
       }
     } while (unrollFactor == -1);
