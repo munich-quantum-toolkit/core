@@ -14,7 +14,7 @@
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
 
-#include "EvaluationUtils.hpp" // IWYU pragma: keep
+#include "EvaluationUtils.hpp"
 
 #include "llvm/Support/Error.h"
 
@@ -23,9 +23,20 @@
 #include <string_view>
 
 namespace mqt::bench {
+namespace {
+
+[[nodiscard]] bool matchesParity(std::string_view outcome) {
+  bool odd = false;
+  for (auto bits = outcome.substr(1); !bits.empty(); bits.remove_prefix(3)) {
+    odd = odd != bits.starts_with("111");
+  }
+  return odd == (outcome.front() == '1');
+}
+
+} // namespace
 
 ToffoliHeavy::ToffoliHeavy(ToffoliHeavyOptions options)
-    : BenchmarkBase(options, 1) {}
+    : BenchmarkBase(options, (3 * options.triples) + 1) {}
 
 llvm::Expected<ToffoliHeavy> ToffoliHeavy::create(ToffoliHeavyOptions options) {
   if (auto error = validateFields(options, "toffoli-heavy")) {
@@ -36,9 +47,17 @@ llvm::Expected<ToffoliHeavy> ToffoliHeavy::create(ToffoliHeavyOptions options) {
 
 double ToffoliHeavy::probability(const std::string_view outcome) const {
   assert(!validateOutcome(outcome, output_.width));
-  // Each independent triple multiplies P(0) - P(1) by 1 - 2/8.
-  const auto bias = std::pow(0.75, static_cast<double>(options_.triples));
-  return outcome == "0" ? (1. + bias) / 2. : (1. - bias) / 2.;
+  return matchesParity(outcome)
+             ? std::exp2(-static_cast<double>(output_.width - 1))
+             : 0.;
+}
+
+llvm::Expected<Evaluation> ToffoliHeavy::evaluate(const Counts& counts) const {
+  // At large widths an individual outcome's ideal mass can underflow.
+  return detail::evaluate(*this, counts,
+                          [](std::string_view outcome, double mass) {
+                            return mass > 0. || matchesParity(outcome);
+                          });
 }
 
 template class BenchmarkBase<ToffoliHeavy, ToffoliHeavyOptions>;

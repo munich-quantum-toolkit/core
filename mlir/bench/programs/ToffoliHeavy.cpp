@@ -32,7 +32,8 @@ SmallVector<Value> toffoliHeavy(qc::QCProgramBuilder& builder,
   const auto size = 3 * static_cast<int64_t>(benchmark.options().triples);
   auto data = builder.allocQubitRegisterStorage(size, "data");
   auto target = builder.allocQubit();
-  auto result = builder.allocClassicalBitRegister(1, benchmark.output().name);
+  auto result =
+      builder.allocClassicalBitRegister(size + 1, benchmark.output().name);
   auto one = builder.indexConstant(1);
   auto two = builder.indexConstant(2);
 
@@ -47,7 +48,8 @@ SmallVector<Value> toffoliHeavy(qc::QCProgramBuilder& builder,
     builder.mcx({a, b}, scratch);
     qc::DeallocOp::create(builder, scratch);
   });
-  builder.measure(target, result, 0);
+  builder.measure(target, result, size);
+  builder.measureQubitRegister(data, result, size);
   return {result};
 }
 

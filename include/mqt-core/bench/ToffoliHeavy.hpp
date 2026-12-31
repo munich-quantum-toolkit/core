@@ -41,8 +41,8 @@ struct ToffoliHeavyOptions {
 /// A validated Toffoli-heavy benchmark.
 ///
 /// The circuit computes the three-party generalized inner product on a
-/// uniform superposition. The one-bit result is the parity of the number
-/// of triples in state \f$|111\rangle\f$.
+/// uniform superposition. The leading result bit gives the parity of the
+/// number of 111 triples in the remaining data bits.
 class ToffoliHeavy final
     : public BenchmarkBase<ToffoliHeavy, ToffoliHeavyOptions> {
 public:
@@ -53,6 +53,9 @@ public:
   ///
   /// Requires a binary outcome of `output().width` bits.
   [[nodiscard]] double probability(std::string_view outcome) const;
+
+  /// Count a shot as successful when the parity agrees with its data.
+  [[nodiscard]] llvm::Expected<Evaluation> evaluate(const Counts& counts) const;
 
 private:
   explicit ToffoliHeavy(ToffoliHeavyOptions options);

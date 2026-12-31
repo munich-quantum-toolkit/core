@@ -29,8 +29,8 @@ class ToffoliHeavy:
     """A validated Toffoli-heavy benchmark.
 
     The circuit computes the three-party generalized inner product on a uniform
-    superposition. The one-bit result is the parity of the number of triples in
-    state :math:`|111\\rangle`.
+    superposition. The leading bit gives the parity of the number of 111 triples
+    in the remaining data bits. A shot succeeds when the two agree.
     """
 
     def __init__(self, options: Options = ...) -> None: ...
