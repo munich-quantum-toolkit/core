@@ -80,8 +80,9 @@ SmallVector<Value> syndromeMeasurementAndCorrection(
       one, end, one, {noFlip, zero}, [&](Value i, ValueRange args) {
         auto previous = arith::SubIOp::create(builder, i, one);
         auto ancilla = builder.loadQubit(ancillas, previous);
-        builder.cx(builder.loadQubit(data, previous), ancilla);
+        // Touch the shared qubit first here and last in the next check.
         builder.cx(builder.loadQubit(data, i), ancilla);
+        builder.cx(builder.loadQubit(data, previous), ancilla);
         auto parity =
             arith::XOrIOp::create(builder, args[0], builder.measure(ancilla));
         builder.storeClassicalBit(parity, parities, i);

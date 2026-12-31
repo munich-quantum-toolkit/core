@@ -32,6 +32,18 @@ TEST(GenerateProgramTest, SamplesEveryGHZVariantAgainstReference) {
   }
 }
 
+TEST(GenerateProgramTest, OverlapsNeighboringGHZParityChecks) {
+  // Five qubits give two checks sharing the middle qubit.
+  auto program = test::generateQCO(llvm::cantFail(
+      GHZ::create({.qubits = 5, .topology = GHZTopology::MeasurementBased})));
+  ASSERT_TRUE(mlir::succeeded(program));
+  ASSERT_TRUE(mlir::succeeded(
+      program->runPassPipeline("func.func(quantum-loop-unroll)")));
+  const auto depth = program->inspect().depth;
+  ASSERT_TRUE(depth);
+  EXPECT_LE(*depth, 7U);
+}
+
 TEST(GenerateProgramTest, KeepsLargestGHZStructured) {
   for (const auto& [name, topology] : GHZ_TOPOLOGIES) {
     auto program = generate(llvm::cantFail(GHZ::create({

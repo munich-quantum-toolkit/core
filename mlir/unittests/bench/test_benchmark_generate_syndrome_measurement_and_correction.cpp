@@ -42,7 +42,13 @@ TEST(GenerateProgramTest, CorrectsEveryFiveQubitBitFlipSyndrome) {
   const auto benchmark =
       value(SyndromeMeasurementAndCorrection::create({.dataQubits = 5}));
   auto program = value(test::generateQCO(benchmark));
-  EXPECT_EQ(program.inspect().numQubits, 15U);
+  // Two CNOT layers suffice for all four neighboring checks.
+  ASSERT_TRUE(
+      succeeded(program.runPassPipeline("func.func(quantum-loop-unroll)")));
+  const auto info = program.inspect();
+  EXPECT_EQ(info.numQubits, 15U);
+  ASSERT_TRUE(info.depth);
+  EXPECT_LE(*info.depth, 19U);
   // The bits record the reference, syndrome, injected flips and decoded data.
   // Each of the 1 + 5 + 10 patterns has probability at least 1/32.
   const auto counts = value(test::sampleAllWires(std::move(program), 1024));
