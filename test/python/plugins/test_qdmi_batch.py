@@ -10,8 +10,9 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import FrozenInstanceError
-from threading import Barrier, get_ident
+from threading import Barrier, Event, Timer, get_ident
 from typing import TYPE_CHECKING, cast
 from unittest.mock import Mock
 
@@ -549,6 +550,34 @@ def test_concurrent_collection_groups_by_job() -> None:
     assert [entry.result for entry in entries] == [str(i) for i in range(32)]
     assert len(workers) == 16
     assert len(set(workers.values())) == 8
+
+
+def test_replacement_waits_for_interrupted_workers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep workers left by a second interruption from changing replacement attempts."""
+    fixture = BatchFixture()
+    fixture.submit([0, 1])
+    interrupted, active = fixture.jobs
+    both_waiting = Barrier(2, timeout=5)
+    finish = Event()
+
+    def interrupt() -> bool:
+        both_waiting.wait()
+        raise KeyboardInterrupt
+
+    interrupted.wait.side_effect = interrupt
+    active.wait.side_effect = lambda: (both_waiting.wait(), finish.wait(5))[1]
+    with monkeypatch.context() as patch:
+        # Interrupt the wait for active workers as well.
+        patch.setattr(ThreadPoolExecutor, "__exit__", Mock(side_effect=KeyboardInterrupt))
+        with pytest.raises(KeyboardInterrupt):
+            fixture.collect(max_workers=2)
+    for job in (interrupted, active):
+        job.check.return_value = Job.Status.CANCELED
+    Timer(0.1, finish.set).start()
+    fixture.resubmit([0, 1])
+    assert finish.is_set()
+    active.wait.assert_called_once()
+    assert [entry.result for entry in fixture.collect()] == ["0", "1", None]
 
 
 @pytest.mark.parametrize("workers", [0, -1, True, 1.5])

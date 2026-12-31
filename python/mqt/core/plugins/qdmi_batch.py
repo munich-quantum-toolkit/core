@@ -136,6 +136,7 @@ class Batch(ABC, Generic[_Result]):
         self._max_retries = validate_max_retries(max_retries)
         self._cancelled = False
         self._submitting = False
+        self._pool: ThreadPoolExecutor | None = None
         self._group_by = tuple(group_by) if group_by is not None else None
         if seed is not None:
             if isinstance(seed, SupportsIndex):
@@ -335,6 +336,9 @@ class Batch(ABC, Generic[_Result]):
         return index in self._retry_program_status or self._entries[index].attempts[-1].job_status not in _TERMINAL
 
     def _job_groups(self, indices: Sequence[int]) -> Collection[list[int]]:
+        if self._pool is not None:
+            # A second interruption can end collection while its workers still update attempts.
+            self._pool.shutdown()
         groups: dict[int, list[int]] = {}
         for index in indices:
             attempts = self._entries[index].attempts
@@ -432,8 +436,8 @@ class Batch(ABC, Generic[_Result]):
                 self._collect_group(group)
             return
         # Keep all calls on a shared handle on the same worker.
-        with ThreadPoolExecutor(max_workers=max_workers) as pool:
-            for _ in pool.map(self._collect_group, groups):
+        with ThreadPoolExecutor(max_workers=max_workers) as self._pool:
+            for _ in self._pool.map(self._collect_group, groups):
                 pass
 
     def _collect_group(self, group: list[int]) -> None:
