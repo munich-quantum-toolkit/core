@@ -10,6 +10,7 @@
 
 #include "bench/Evaluation.hpp"
 #include "bench/SyndromeMeasurementAndCorrection.hpp"
+#include "mqt/Compiler/Programs.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/QC/IR/QCOps.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
@@ -41,23 +42,29 @@ using ::mqt::test::value;
 TEST(GenerateProgramTest, CorrectsEveryFiveQubitBitFlipSyndrome) {
   const auto benchmark =
       value(SyndromeMeasurementAndCorrection::create({.dataQubits = 5}));
-  auto program = value(test::generateQCO(benchmark));
-  EXPECT_EQ(program.inspect().numQubits, 15U);
-  // The bits record the reference, syndrome, injected flips and decoded data.
-  // Each of the 1 + 5 + 10 patterns has probability at least 1/32.
-  const auto counts = value(test::sampleAllWires(std::move(program), 1024));
-  EXPECT_EQ(counts.size(), 16U);
-  for (const auto& [outcome, count] : counts) {
-    SCOPED_TRACE(outcome);
-    ASSERT_EQ(outcome.size(), 15U);
-    EXPECT_EQ(outcome.front(), '0');
-    EXPECT_TRUE(outcome.ends_with("00000"));
-    const auto errors = std::string_view(outcome).substr(5, 5);
-    EXPECT_LE(std::ranges::count(errors, '1'), 2);
-    for (size_t i = 0; i < 4; ++i) {
-      EXPECT_EQ(outcome[i + 1], errors[i] == errors[i + 1] ? '0' : '1');
-    }
-  }
+  test::checkDirectAndCompiled(
+      value(generate(benchmark)), [](mlir::QCOProgram program) {
+        EXPECT_EQ(program.inspect().numQubits, 15U);
+        const auto result = value(mlir::qco::sample(
+            mlir::mqt::getEntryPoint(program.module()), 64, 17));
+        EXPECT_EQ(result, (Counts{{"0", 64}}));
+        // The bits record the reference, syndrome, injected flips and decoded
+        // data. Each of the 1 + 5 + 10 patterns has probability at least 1/32.
+        const auto counts =
+            value(test::sampleAllWires(std::move(program), 1024));
+        EXPECT_EQ(counts.size(), 16U);
+        for (const auto& [outcome, count] : counts) {
+          SCOPED_TRACE(outcome);
+          ASSERT_EQ(outcome.size(), 15U);
+          EXPECT_EQ(outcome.front(), '0');
+          EXPECT_TRUE(outcome.ends_with("00000"));
+          const auto errors = std::string_view(outcome).substr(5, 5);
+          EXPECT_LE(std::ranges::count(errors, '1'), 2);
+          for (size_t i = 0; i < 4; ++i) {
+            EXPECT_EQ(outcome[i + 1], errors[i] == errors[i + 1] ? '0' : '1');
+          }
+        }
+      });
 }
 
 TEST(GenerateProgramTest, DetectsLogicalErrorsAfterSyndromeCorrection) {

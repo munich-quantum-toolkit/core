@@ -10,6 +10,7 @@
 
 #include "bench/Evaluation.hpp"
 #include "bench/Teleportation.hpp"
+#include "mqt/Compiler/Programs.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/QC/IR/QCOps.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
@@ -23,9 +24,13 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Block.h"
+#include "mlir/IR/BuiltinAttributes.h"
+#include "mlir/IR/Operation.h"
+#include "mlir/IR/Value.h"
 
 #include "llvm/ADT/SmallVector.h"
 
+#include <cstdint>
 #include <utility>
 
 namespace mqt::bench {
@@ -41,11 +46,13 @@ TEST(GenerateProgramTest, PreservesEntanglementThroughTeleportation) {
   EXPECT_EQ(counts, (Counts{{"0", 128}}));
 }
 
-TEST(GenerateProgramTest, DetectsEitherMissingTeleportationCorrection) {
-  for (const bool omitX : {false, true}) {
-    SCOPED_TRACE(omitX);
+TEST(GenerateProgramTest, ChecksEachTeleportationBranch) {
+  enum class Omit : uint8_t { Neither, X, Z };
+  for (const auto omit : {Omit::Neither, Omit::X, Omit::Z}) {
+    SCOPED_TRACE(::testing::PrintToString(omit));
     auto program = value(generate(Teleportation{}));
-    auto& block = mlir::mqt::getEntryPoint(program.module()).front();
+    auto entry = mlir::mqt::getEntryPoint(program.module());
+    auto& block = entry.front();
     auto measurements = llvm::to_vector(block.getOps<qc::MeasureOp>());
     auto corrections = llvm::to_vector(block.getOps<scf::IfOp>());
     ASSERT_EQ(measurements.size(), 4U);
@@ -62,13 +69,31 @@ TEST(GenerateProgramTest, DetectsEitherMissingTeleportationCorrection) {
     EXPECT_EQ(x.getQubit(0), measurements.back().getQubit());
     EXPECT_EQ(z.getQubit(0), measurements.back().getQubit());
 
-    // Without one correction the Bell check fails on half the branches.
-    corrections[omitX ? 0 : 1].erase();
-    auto qco = value(std::move(program).intoQCO());
-    const auto counts =
-        value(qco::sample(mlir::mqt::getEntryPoint(qco.module()), 256, 17));
-    ASSERT_TRUE(counts.contains("1"));
-    EXPECT_NEAR(counts.at("1"), 128., 48.);
+    if (omit != Omit::Neither) {
+      corrections[omit == Omit::X ? 0 : 1].erase();
+    }
+    // Return the two measurement bits alongside the benchmark's Bell check.
+    Value message = measurements[0].getResult();
+    Value alice = measurements[1].getResult();
+    ASSERT_TRUE(succeeded(
+        entry.insertResults({1, 1}, {message.getType(), alice.getType()},
+                            {DictionaryAttr{}, DictionaryAttr{}})));
+    block.getTerminator()->insertOperands(1, {message, alice});
+    const auto check = [omit](QCOProgram qco) {
+      const auto counts =
+          value(qco::sample(mlir::mqt::getEntryPoint(qco.module()), 1024, 17));
+      ASSERT_EQ(counts.size(), 4U);
+      for (const auto& [bits, count] : counts) {
+        SCOPED_TRACE(bits);
+        ASSERT_EQ(bits.size(), 3U);
+        // In big-endian order Alice controls X and the message controls Z.
+        const bool failedCheck = (omit == Omit::X && bits[0] == '1') ||
+                                 (omit == Omit::Z && bits[1] == '1');
+        EXPECT_EQ(bits[2], failedCheck ? '1' : '0');
+        EXPECT_NEAR(count, 256., 80.);
+      }
+    };
+    test::checkDirectAndCompiled(std::move(program), check);
   }
 }
 

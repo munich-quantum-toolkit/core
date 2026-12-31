@@ -9,9 +9,11 @@
  */
 
 #include "bench/RepeatUntilSuccess.hpp"
+#include "mqt/Compiler/Programs.h"
 #include "mqt/bench/Generate.h"
 
 #include "TestUtils.h"
+#include "support/TestSupport.hpp"
 
 #include "gtest/gtest.h"
 
@@ -31,6 +33,18 @@ TEST(GenerateProgramTest, SamplesRepeatUntilSuccessAgainstReference) {
         llvm::cantFail(RepeatUntilSuccess::create({.dataQubits = width})),
         0.01);
   }
+}
+
+TEST(GenerateProgramTest, RetriesOnlyAfterFailure) {
+  using ::mqt::test::value;
+  const auto benchmark = value(RepeatUntilSuccess::create({.dataQubits = 2}));
+  const auto check = [](mlir::QCOProgram program) {
+    // Each attempt fails with probability 1/4 and
+    // restores the data.
+    test::expectRetryTail(program, 0, 0.25);
+    test::expectRetryTail(program, 1, 1. / 16.);
+  };
+  test::checkDirectAndCompiled(value(generate(benchmark)), check);
 }
 
 TEST(GenerateProgramTest, KeepsRepeatUntilSuccessGenerationCompact) {

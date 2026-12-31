@@ -9,12 +9,14 @@
  */
 
 #include "bench/GroverWeakMeasurement.hpp"
+#include "mqt/Compiler/Programs.h"
 #include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/QC/IR/QCInterfaces.h"
 #include "mqt/Dialect/QC/IR/QCOps.h"
 #include "mqt/bench/Generate.h"
 
 #include "TestUtils.h"
+#include "support/TestSupport.hpp"
 
 #include "gtest/gtest.h"
 
@@ -79,6 +81,22 @@ TEST(GenerateProgramTest, SamplesGroverWeakMeasurementAgainstReference) {
       qco::sample(mlir::mqt::getEntryPoint(program->module()), 64, 17);
   ASSERT_TRUE(succeeded(counts));
   EXPECT_EQ(*counts, (Counts{{"110", 64}}));
+}
+
+TEST(GenerateProgramTest, RetriesUntilWeakDetection) {
+  using ::mqt::test::value;
+  const auto benchmark = value(GroverWeakMeasurement::create(
+      {.markedBitstring = "01", .measurementStrength = 0.5}));
+  test::checkDirectAndCompiled(
+      value(generate(benchmark)), [](mlir::QCOProgram program) {
+        // A miss leaves the marked state. Its probability drops from 1 to
+        // 1/4 at the next Grover iteration. Each detection has strength 1/2.
+        test::expectRetryTail(program, 0, 0.5);
+        test::expectRetryTail(program, 1, 7. / 16.);
+        auto counts = value(
+            qco::sample(mlir::mqt::getEntryPoint(program.module()), 64, 17));
+        EXPECT_EQ(counts, (Counts{{"01", 64}}));
+      });
 }
 
 } // namespace mqt::bench
