@@ -561,11 +561,12 @@ $T|+\rangle$.
 
 Set `levels` to a positive integer (default 1). The first level uses ideal
 rotations; higher levels consume lower-level output states through Clifford
-gates and measurement feedback. Each level resets and reuses five qubits. The
-circuit uses `5 * levels` qubits. Each shot executes `15**levels` leaf
-rotations. The qubit count must fit signed 64-bit circuit dimensions.
-Generation, compilation and execution remain subject to available resources and
-backend limits. Inlining function calls can expand the circuit exponentially.
+gates and measurement feedback. The root starts with five fresh qubits. Each
+lower level resets and reuses five more. The circuit uses `5 * levels` qubits.
+Each shot executes `15**levels` leaf rotations. The qubit count must fit signed
+64-bit circuit dimensions. Generation, compilation and execution remain subject
+to available resources and backend limits. Inlining function calls can expand
+the circuit exponentially.
 
 The two-bit `result` reports any rejected block in bit 1 and a failed root-state
 check in bit 0. The root check applies $T$ then $H$ before measurement. Ideal
