@@ -65,6 +65,7 @@ llms_txt_description = (
 # Build Markdown after HTML to reuse its doctrees and native API output.
 llms_txt_build_parallel = False
 # sphinx-llm preserves the * and / signature separators as inline code.
+# Remove this suppression once the Markdown builder supports abbreviation nodes.
 llms_txt_suppress_unknown_node_warnings = ["abbreviation"]
 markdown_anchor_sections = True
 markdown_anchor_signatures = True
