@@ -95,6 +95,9 @@ def test_device_catalog(device_id: str) -> None:
     assert device.version()
     assert device.library_version()
     assert isinstance(device.status(), Device.Status)
+    snapshot = device.status_snapshot()
+    assert snapshot.status == device.status()
+    assert snapshot.queue_length is None
     sites = device.sites()
     assert len(sites) == device.qubits_num()
     assert sites[0].index() == 0

@@ -569,6 +569,18 @@ Returns:
       .value("MAINTENANCE", QDMI_DEVICE_STATUS_MAINTENANCE)
       .value("CALIBRATION", QDMI_DEVICE_STATUS_CALIBRATION);
 
+  nb::class_<qdmi::StatusSnapshot>(
+      qdmiModule, "StatusSnapshot",
+      "Device status and queue length from one query.")
+      .def_ro("status", &qdmi::StatusSnapshot::status,
+              "Device status, or None if unavailable.")
+      .def_ro("queue_length", &qdmi::StatusSnapshot::queueLength,
+              "Waiting jobs, possibly a lower bound, or None if unavailable.");
+
+  bindQuery(device, "status_snapshot", &qdmi::Device::getStatusSnapshot,
+            "Read status and queue length together, falling back to separate "
+            "queries on devices without snapshot support.");
+
   bindQuery(device, "name", &qdmi::Device::getName,
             "Returns the name of the device.");
 

@@ -306,6 +306,22 @@ TEST(BuiltinDriverExtensionTest, DiscoversThenOpensIndependentSessions) {
   EXPECT_NE(first, second);
   EXPECT_EQ(value(first.getStatus()), QDMI_DEVICE_STATUS_BUSY);
   EXPECT_EQ(value(second.getStatus()), QDMI_DEVICE_STATUS_OFFLINE);
+  const auto snapshot = value(first.getStatusSnapshot());
+  EXPECT_EQ(snapshot.status, std::nullopt);
+  EXPECT_EQ(snapshot.queueLength, 0U);
+  {
+    const ScopedEnvironmentVariable legacy{"MQT_CORE_QDMI_TEST_DEVICE_FAILURE",
+                                           "legacy-device"};
+    const auto fallback = value(first.getStatusSnapshot());
+    EXPECT_EQ(fallback.status, QDMI_DEVICE_STATUS_BUSY);
+    EXPECT_EQ(fallback.queueLength, std::nullopt);
+  }
+  {
+    const ScopedEnvironmentVariable denied{"MQT_CORE_QDMI_TEST_DEVICE_FAILURE",
+                                           "snapshot-denied"};
+    EXPECT_EQ(errorStatus([&] { return first.getStatusSnapshot(); }),
+              QDMI_ERROR_PERMISSIONDENIED);
+  }
   EXPECT_EQ(value(value(builtin_driver::openDevice("test.unicode")).getId()),
             "test.unicode");
   EXPECT_EQ(errorStatus([&] {

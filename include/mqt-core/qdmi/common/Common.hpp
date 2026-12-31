@@ -501,6 +501,8 @@ constexpr auto toString(const QDMI_Device_Property prop) -> const char* {
     return "VERSION";
   case QDMI_DEVICE_PROPERTY_STATUS:
     return "STATUS";
+  case QDMI_DEVICE_PROPERTY_STATUSSNAPSHOT:
+    return "STATUS SNAPSHOT";
   case QDMI_DEVICE_PROPERTY_LIBRARYVERSION:
     return "LIBRARY VERSION";
   case QDMI_DEVICE_PROPERTY_QUBITSNUM:

@@ -199,6 +199,7 @@ template <typename T, typename Query>
   } else {
     static_assert(std::is_arithmetic_v<Value> ||
                   std::same_as<Value, QDMI_Device_Status> ||
+                  std::same_as<Value, QDMI_Device_Status_Snapshot> ||
                   std::same_as<Value, QDMI_Program_Format>);
     Value value{};
     const auto result = query(sizeof(value), &value, nullptr);
@@ -300,6 +301,12 @@ struct SessionConfig {
   std::array<std::optional<std::string>, 5> custom{};
 };
 
+/// Device observations can be unavailable independently.
+struct StatusSnapshot {
+  std::optional<QDMI_Device_Status> status;
+  std::optional<size_t> queueLength;
+};
+
 class Site;
 class Device;
 class Operation;
@@ -392,6 +399,13 @@ struct JobParameterSupport {
 ///
 /// @see QDMI_Device
 class Device {
+  [[nodiscard]] auto propertyQuery(QDMI_Device_Property prop) const {
+    return [this, prop](size_t size, void* value, size_t* sizeRet) {
+      return api().device_query_device_property(device_, prop, size, value,
+                                                sizeRet);
+    };
+  }
+
 public:
   // NOLINTNEXTLINE(google-explicit-constructor, *-explicit-conversions)
   operator QDMI_Device() const { return device_; }
@@ -407,6 +421,12 @@ public:
 
   /// @see QDMI_DEVICE_PROPERTY_STATUS
   [[nodiscard]] llvm::Expected<QDMI_Device_Status> getStatus() const;
+
+  /// Read the status and number of waiting jobs together.
+  /// @return The available observations, using individual queries if the device
+  /// does not support a snapshot.
+  /// @see QDMI_DEVICE_PROPERTY_STATUSSNAPSHOT
+  [[nodiscard]] llvm::Expected<StatusSnapshot> getStatusSnapshot() const;
 
   /// @see QDMI_DEVICE_PROPERTY_LIBRARYVERSION
   [[nodiscard]] llvm::Expected<std::string> getLibraryVersion() const;
@@ -484,12 +504,8 @@ public:
     if (!qdmiPropertyResult) {
       return qdmiPropertyResult.takeError();
     }
-    const auto qdmiProperty = *qdmiPropertyResult;
     return detail::queryCustomValue<T>(
-        [this, qdmiProperty](const size_t size, void* value, size_t* sizeRet) {
-          return session_->api->device_query_device_property(
-              device_, qdmiProperty, size, value, sizeRet);
-        },
+        propertyQuery(*qdmiPropertyResult),
         "custom device property CUSTOM" +
             llvm::Twine(static_cast<unsigned>(property)));
   }
@@ -631,11 +647,7 @@ private:
   [[nodiscard]] llvm::Expected<T>
   queryProperty(const QDMI_Device_Property prop) const {
     return detail::queryProperty<T>(
-        [&](const size_t size, void* value, size_t* sizeRet) {
-          return api().device_query_device_property(device_, prop, size, value,
-                                                    sizeRet);
-        },
-        llvm::Twine("Querying ") + qdmi::toString(prop));
+        propertyQuery(prop), llvm::Twine("Querying ") + qdmi::toString(prop));
   }
 
   /// Create a job with custom parameters and, if the device accepts it before

@@ -300,6 +300,18 @@ extern "C" int TEST_SESSION_QDMI_device_session_query_device_property(
     }
     return value == nullptr ? QDMI_SUCCESS : QDMI_ERROR_INVALIDARGUMENT;
   }
+  if (prop == QDMI_DEVICE_PROPERTY_STATUSSNAPSHOT) {
+    if (failureMode() == "legacy-device") {
+      return QDMI_ERROR_INVALIDARGUMENT;
+    }
+    if (failureMode() == "snapshot-denied") {
+      return QDMI_ERROR_PERMISSIONDENIED;
+    }
+    // A valid zero count with no status, even though a separate read
+    // would return a status.
+    return queryValue(QDMI_Device_Status_Snapshot{.has_queue_length = 1}, size,
+                      value, sizeRet);
+  }
   if (prop == QDMI_DEVICE_PROPERTY_STATUS) {
     return queryValue(
         deviceStatus(parameter(session, QDMI_DEVICE_SESSION_PARAMETER_CUSTOM4)),
