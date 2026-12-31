@@ -137,6 +137,46 @@ std::shared_ptr<MLIRContext> createCompilerContext() {
   return context;
 }
 
+thread_local ImportCache ImportCache::current;
+
+ImportContext ImportContext::acquire() {
+  auto& contexts = ImportCache::current.contexts;
+  auto* const idle = llvm::find_if(contexts, [](const auto& entry) {
+    return entry.context.use_count() == 1;
+  });
+  if (idle == contexts.end()) {
+    return {createCompilerContext()};
+  }
+  auto slot = std::move(*idle);
+  contexts.erase(idle);
+  return slot;
+}
+
+void ImportContext::retain(const QCProgram& program, size_t inputSize) {
+  // MLIR interns attributes. Bound both the number and size of imports.
+  constexpr size_t maxImports = 32;
+  if (inputSize > remaining || ++uses >= maxImports) {
+    return;
+  }
+  // A single dense unitary can intern an entire matrix.
+  const auto counted = program.module().walk([&](Operation* op) {
+    return --remaining == 0 || isa<qc::UnitaryOp>(op) ? WalkResult::interrupt()
+                                                      : WalkResult::advance();
+  });
+  if (counted.wasInterrupted()) {
+    return;
+  }
+  // Retained program copies must not occupy cache slots indefinitely.
+  auto& cache = ImportCache::current;
+  const auto capacity =
+      cache.batch ? ImportCache::batchCapacity(context->getNumThreads())
+                  : ImportCache::IDLE_CAPACITY;
+  if (cache.contexts.size() >= capacity) {
+    cache.contexts.erase(cache.contexts.begin());
+  }
+  cache.contexts.push_back(std::move(*this));
+}
+
 // Program construction verifies the module after parsing.
 [[nodiscard]] static ParserConfig parserConfig(MLIRContext* context) {
   return {context, /*verifyAfterParse=*/false};
@@ -343,19 +383,43 @@ Expected<QCProgram> QCProgram::fromMLIRFile(const std::filesystem::path& path) {
   return parseTypedProgram<QCProgram>(path);
 }
 
-static Expected<QCProgram>
-importQCSource(std::string_view source, InputFormat format,
-               std::shared_ptr<MLIRContext> context) {
-  if (!context) {
-    context = createCompilerContext();
+Expected<CompilerInput>
+importCompilerBuffer(std::unique_ptr<llvm::MemoryBuffer> buffer,
+                     InputFormat format, QIRProfile* profile,
+                     std::shared_ptr<MLIRContext> context) {
+  const bool reuse =
+      !context && ImportCache::current.batch &&
+      (format == InputFormat::OpenQASM || format == InputFormat::Quake ||
+       format == InputFormat::QIR);
+  auto slot =
+      reuse ? ImportContext::acquire() : ImportContext{std::move(context)};
+  if (!slot.context) {
+    slot.context = createCompilerContext();
   }
-  CompilerDiagnostics diagnostics(context.get());
-  llvm::SourceMgr sourceMgr;
-  sourceMgr.AddNewSourceBuffer(llvm::MemoryBuffer::getMemBufferCopy(source),
-                               SMLoc());
-  auto input = parseCompilerInput(sourceMgr, context, format);
+  CompilerDiagnostics diagnostics(slot.context.get());
+  llvm::SourceMgr source;
+  source.AddNewSourceBuffer(std::move(buffer), SMLoc());
+  auto input = parseCompilerInput(source, slot.context, format, profile);
   if (failed(input)) {
     return diagnostics.takeError();
+  }
+  if (reuse) {
+    slot.retain(std::get<QCProgram>(*input));
+  }
+  return std::move(*input);
+}
+
+static Expected<QCProgram>
+importQCSource(std::string_view source, InputFormat format,
+               std::shared_ptr<MLIRContext> context = {}) {
+  // OpenQASM can borrow a string view without a trailing null byte.
+  auto buffer = format == InputFormat::OpenQASM
+                    ? llvm::MemoryBuffer::getMemBuffer(source, "<input>", false)
+                    : llvm::MemoryBuffer::getMemBufferCopy(source);
+  auto input = importCompilerBuffer(std::move(buffer), format, nullptr,
+                                    std::move(context));
+  if (!input) {
+    return input.takeError();
   }
   return std::get<QCProgram>(std::move(*input));
 }
@@ -367,20 +431,12 @@ QCProgram::fromQuakeString(std::string_view source,
 }
 
 Expected<QCProgram> QCProgram::fromQIRString(const std::string_view source) {
-  return importQCSource(source, InputFormat::QIR, {});
+  return importQCSource(source, InputFormat::QIR);
 }
 
 Expected<QCProgram>
 QCProgram::fromOpenQASMString(const std::string_view source) {
-  auto context = createCompilerContext();
-  CompilerDiagnostics diagnostics(context.get());
-  auto mod = qc::translateOpenQASMToQC(source, context.get());
-  if (!mod) {
-    emitError(UnknownLoc::get(context.get()),
-              "failed to translate OpenQASM source to QC");
-    return diagnostics.takeError();
-  }
-  return QCProgram({.context = context, .mod = std::move(mod)});
+  return importQCSource(source, InputFormat::OpenQASM);
 }
 
 Expected<QCProgram>
@@ -590,7 +646,8 @@ parseCompilerInput(llvm::SourceMgr& sourceMgr,
   case InputFormat::OpenQASM: {
     auto mod = qc::translateOpenQASMToQC(sourceMgr, context.get());
     if (!mod) {
-      return failure();
+      return emitError(UnknownLoc::get(context.get()),
+                       "failed to translate OpenQASM source to QC");
     }
     return CompilerInput(
         QCProgram({.context = std::move(context), .mod = std::move(mod)}));
@@ -644,33 +701,22 @@ parseCompilerInput(llvm::SourceMgr& sourceMgr,
 Expected<CompilerInput> loadCompilerInput(const std::filesystem::path& path,
                                           std::optional<InputFormat> format,
                                           QIRProfile* profile) {
-  auto context = createCompilerContext();
-  CompilerDiagnostics diagnostics(context.get());
   if (!format) {
     format = inputFormatForPath(path.string());
   }
   if (!format) {
-    emitError(UnknownLoc::get(context.get()))
-        << "input file '" << path.string()
-        << "' has an unsupported extension; use .mlir, .qasm, .jeff, .qke, "
-           ".ll, or .bc";
-    return diagnostics.takeError();
+    return llvm::createStringError(
+        "input file '" + path.string() +
+        "' has an unsupported extension; use .mlir, .qasm, .jeff, .qke, "
+        ".ll, or .bc");
   }
   std::string errorMessage;
   auto file = openInputFile(path.string(), &errorMessage);
   if (!file) {
-    emitError(UnknownLoc::get(context.get()))
-        << "failed to load file '" << path.string() << "': " << errorMessage;
-    return diagnostics.takeError();
+    return llvm::createStringError("failed to load file '" + path.string() +
+                                   "': " + errorMessage);
   }
-  llvm::SourceMgr sourceMgr;
-  sourceMgr.AddNewSourceBuffer(std::move(file), SMLoc());
-  // Keep the context alive until the diagnostic handler is removed.
-  auto input = parseCompilerInput(sourceMgr, context, *format, profile);
-  if (failed(input)) {
-    return diagnostics.takeError();
-  }
-  return std::move(*input);
+  return importCompilerBuffer(std::move(file), *format, profile);
 }
 
 } // namespace mlir

@@ -24,6 +24,7 @@
 #include "qdmi/common/Common.hpp"
 
 #include "ActionTrace.h"
+#include "Batch.h"
 #include "Diagnostics.h"
 #include "Export.h"
 #include "TerminalReadout.h"
@@ -38,6 +39,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/Twine.h"
@@ -1065,6 +1067,63 @@ CompiledProgram::compile(CompilerInput program,
         // Target compilation attached the environment.
         return serializeAttached(std::move(std::get<QCProgram>(*native)),
                                  environment, stepOptions);
+      });
+}
+
+Expected<llvm::SmallVector<CompiledProgram, 0>>
+CompiledProgram::compile(llvm::MutableArrayRef<CompilerInput> programs,
+                         const TargetEnvironment& environment,
+                         const CompilationOptions& options) {
+  llvm::SmallVector<CompiledProgram, 0> results;
+  results.reserve(programs.size());
+  const auto next = [&]() -> std::optional<CompilerInput> {
+    if (programs.empty()) {
+      return std::nullopt;
+    }
+    return std::move(programs.consume_front());
+  };
+  if (auto error = compileEach(
+          next, environment,
+          [&](CompiledProgram result) {
+            results.push_back(std::move(result));
+            return llvm::Error::success();
+          },
+          options)) {
+    return std::move(error);
+  }
+  return results;
+}
+
+llvm::Error CompiledProgram::compileEach(
+    Source next, const TargetEnvironment& environment,
+    llvm::function_ref<llvm::Error(CompiledProgram)> emit,
+    const CompilationOptions& options) {
+  if (environment.target().hasDeviceConstraints() &&
+      environment.payloadSpecification().format().id == mqt::QPY_FORMAT_ID) {
+    // Only the QPY exporter needs Python. Lower on workers and serialize
+    // attached modules in order on the caller, without a second preflight.
+    return detail::compileBatch<CompilerInput, CompilerProgram>(
+        options, next,
+        [&](CompilerInput& input) {
+          return runDefaultPipeline(std::move(input), ProgramFormat::QC,
+                                    environment, options);
+        },
+        [&](CompilerInput&, CompilerProgram program) -> llvm::Error {
+          auto result = serializeAttached(
+              std::get<QCProgram>(std::move(program)), environment, options);
+          if (!result) {
+            return result.takeError();
+          }
+          return emit(std::move(*result));
+        });
+  }
+  return detail::compileBatch<CompilerInput, CompiledProgram>(
+      options, next,
+      [&](CompilerInput& input) {
+        return compile(std::move(input), environment, options);
+      },
+      [&](CompilerInput&, CompiledProgram program) {
+        return emit(std::move(program));
       });
 }
 

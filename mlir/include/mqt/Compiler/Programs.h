@@ -22,6 +22,8 @@
 #include "mlir/IR/OwningOpRef.h"
 #include "mlir/Support/LLVM.h"
 
+#include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/LogicalResult.h"
@@ -575,7 +577,7 @@ parseCompilerInput(llvm::SourceMgr& sourceMgr,
                    std::shared_ptr<MLIRContext> context, InputFormat format,
                    QIRProfile* profile = nullptr);
 
-/// Load a compiler input from a file in a new compiler context.
+/// Load a compiler input from a file.
 ///
 /// Without @p format, select it with inputFormatForPath().
 /// For QIR, set @p profile to the default profile for re-export if requested.
@@ -612,6 +614,20 @@ runDefaultPipeline(CompilerInput program, ProgramFormat output,
 /// when the source program must remain available for another pipeline branch.
 [[nodiscard]] llvm::Expected<CompilerProgram>
 runDefaultPipeline(CompilerInput program, const TargetEnvironment& environment,
+                   const CompilationOptions& options = {});
+
+/// Consume a batch of independent inputs and return results in input order.
+/// Timing and statistics run sequentially. Tracing requires a scalar input.
+[[nodiscard]] llvm::Expected<llvm::SmallVector<CompilerProgram, 0>>
+runDefaultPipeline(llvm::MutableArrayRef<CompilerInput> programs,
+                   ProgramFormat output,
+                   std::optional<std::string_view> qcoPipeline = std::nullopt,
+                   const CompilationOptions& options = {});
+
+/// Consume a batch for one target, preserving input order.
+[[nodiscard]] llvm::Expected<llvm::SmallVector<CompilerProgram, 0>>
+runDefaultPipeline(llvm::MutableArrayRef<CompilerInput> programs,
+                   ProgramFormat output, const TargetEnvironment& environment,
                    const CompilationOptions& options = {});
 
 } // namespace mlir
