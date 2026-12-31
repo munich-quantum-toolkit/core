@@ -1,0 +1,76 @@
+name: CI issue
+on:
+  workflow_call:
+    inputs:
+      name:
+        description: "The name of the CI checks"
+        required: true
+        type: string
+      details:
+        description: "Failure details in Markdown"
+        type: string
+    secrets:
+      APP_ID:
+        description: Client ID of the GitHub App used to report failures
+        required: true
+      APP_PRIVATE_KEY:
+        description: Private key of the GitHub App used to report failures
+        required: true
+
+permissions: {}
+
+jobs:
+  create-issue:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    name: Create issue on failure
+    concurrency:
+      group: ci-issue-${{ inputs.name }}
+      queue: max
+    runs-on: ubuntu-slim
+    steps:
+      - name: Create issue token
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-issues: write
+
+      - name: Create or update issue
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          NAME: ${{ inputs.name }}
+          DETAILS: ${{ inputs.details }}
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          script: |
+            const name = process.env.NAME;
+            const workflowRunUrl = `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${context.runId}`;
+            const issueTitle = `❌ ${name} CI Failure`;
+            const issues = await github.paginate(github.rest.issues.listForRepo, {
+              ...context.repo,
+              state: 'open',
+              per_page: 100,
+            });
+            const matchingIssue = issues.find(issue => !issue.pull_request && issue.title === issueTitle);
+            const today = new Date().toISOString().split('T')[0];
+            const run = `[${context.workflow} #${context.runNumber}](${workflowRunUrl})`;
+            const trigger = { schedule: 'scheduled ', workflow_dispatch: 'manually triggered ' }[context.eventName] ?? '';
+            const report = [
+              `The ${trigger}${name} checks failed${matchingIssue ? ' again' : ''} in ${run} on ${today}.`,
+              process.env.DETAILS,
+            ].join('\n\n').trimEnd();
+            if (matchingIssue) {
+              await github.rest.issues.createComment({
+                ...context.repo,
+                issue_number: matchingIssue.number,
+                body: report,
+              });
+            } else {
+              await github.rest.issues.create({
+                ...context.repo,
+                title: issueTitle,
+                body: `${report}\n\n*Further failures will be added as comments while this issue is open.*`,
+                labels: ['continuous integration'],
+              });
+            }
