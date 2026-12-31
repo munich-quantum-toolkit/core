@@ -434,6 +434,50 @@ TEST(CompilerVerification, FollowsSymbolicCallsAndRegisterIndices) {
   EXPECT_EQ(result->verdict, Verdict::Inconclusive);
 }
 
+TEST(CompilerVerification, ResolvesLoopCarriedBoundsAndPhaseTables) {
+  auto program = QCOProgram::fromMLIRString(R"(
+    module {
+      func.func @main() attributes {mqt.entry_point} {
+        %zero = arith.constant 0 : index
+        %one = arith.constant 1 : index
+        %three = arith.constant 3 : index
+        %start = arith.constant 1.0 : f64
+        %half = arith.constant 0.5 : f64
+        %mask = arith.constant dense<[true, false, true]> : tensor<3xi1>
+        %q = qco.alloc : !qco.qubit
+        %r:3 = scf.for %i = %zero to %three step %one
+            iter_args(%p = %q, %n = %one, %a = %start) -> (!qco.qubit, index, f64) {
+          %active = tensor.extract %mask[%i] : tensor<3xi1>
+          %next = qco.if %active args(%t = %p) -> (!qco.qubit) {
+            %out = scf.for %j = %zero to %n step %one iter_args(%u = %t) -> !qco.qubit {
+              %v = qco.p(%a) %u : !qco.qubit
+              scf.yield %v : !qco.qubit
+            }
+            qco.yield %out : !qco.qubit
+          } else args(%t = %p) {
+            qco.yield %t : !qco.qubit
+          }
+          %count = arith.addi %n, %one : index
+          %angle = arith.mulf %a, %half : f64
+          scf.yield %next, %count, %angle : !qco.qubit, index, f64
+        }
+        qco.sink %r#0 : !qco.qubit
+        return
+      }
+    })");
+  MQT_ASSERT_SUCCESS(program);
+  // One phase of 1, skip the two halves, then three quarters.
+  auto flat = value(fromQASM("qubit q; p(1.75) q;"));
+  const auto before = program->str();
+  qco::VerificationOptions options{.method = Method::ZX, .tolerance = 0.};
+  EXPECT_EQ(value(verify(*program, flat, options)).verdict,
+            Verdict::Equivalent);
+  EXPECT_EQ(program->str(), before);
+  options.limits.maxSteps = 20;
+  EXPECT_EQ(value(verify(*program, flat, options)).verdict,
+            Verdict::Inconclusive);
+}
+
 TEST(CompilerVerification, RejectsAliasedLoopSlots) {
   // The two indices refer to the same slot only in the second iteration.
   auto program = QCOProgram::fromMLIRString(R"(
@@ -869,6 +913,10 @@ TEST(CompilerVerification, ChecksSymbolicReadoutByDestination) {
     EXPECT_FALSE(result.distance);
     return result.verdict;
   };
+  EXPECT_EQ(check("for int i in [0:2] { c[2-i] = measure q[2-i]; }"),
+            Verdict::Equivalent);
+  EXPECT_EQ(check("for int i in [0:2] { c[2-i] = measure q[i]; }"),
+            Verdict::NotEquivalent);
   // Starting with control |0> and target |+>, the CNOT correlates
   // two uniform bits without changing their individual distributions.
   const std::string controlled = "cx q[0], q[1]; c = measure q;";

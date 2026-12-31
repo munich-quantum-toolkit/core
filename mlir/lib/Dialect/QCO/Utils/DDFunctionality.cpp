@@ -799,19 +799,19 @@ static void allocateRegister(cbit::AllocOp alloc, ClassicalEnv& classical,
 }
 
 // Whole-register and indexed operations share storage and bounds.
-// ZX already resolves induction variables while expanding static loops.
+// ZX supplies the register index resolved during its own walk.
 template <typename Op>
 static LogicalResult accessRegister(Op op, ClassicalEnv& classical,
                                     bool preserveDeferred,
-                                    std::optional<int64_t> induction = {}) {
+                                    std::optional<int64_t> resolvedIndex = {}) {
   const auto it = classical.registers.find(op.getReg());
   if (it == classical.registers.end()) {
     return op.emitError("CBit register is not mapped for QCO DD simulation");
   }
   MutableArrayRef<ClassicalEnv::RegisterBit> bits = it->second->bits;
   if constexpr (requires { op.getIndex(); }) {
-    const auto index = induction && isa<BlockArgument>(op.getIndex())
-                           ? FailureOr<int64_t>(*induction)
+    const auto index = resolvedIndex
+                           ? FailureOr<int64_t>(*resolvedIndex)
                            : lookupIndex(op.getIndex(), classical, op);
     if (failed(index)) {
       return failure();

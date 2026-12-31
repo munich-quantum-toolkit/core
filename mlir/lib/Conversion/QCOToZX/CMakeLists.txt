@@ -21,6 +21,7 @@ add_mlir_conversion_library(
   MLIRDialectUtils
   MLIRMathDialect
   MLIRSCFDialect
+  MLIRTensorDialect
   MLIRMQTDialect
   MLIRMQTUtils
   MLIRQCODialect

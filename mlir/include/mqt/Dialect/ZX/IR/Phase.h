@@ -31,6 +31,9 @@ inline constexpr int64_t PHASE_PERIOD = 2 * PI_PHASE;
 struct Angle {
   DictionaryAttr terms;
   Attribute radians;
+
+  /// Divide a constant exactly by two or four if the result is representable.
+  [[nodiscard]] bool divideOffset(Builder& builder, int64_t divisor);
 };
 
 /// Accumulate exact angles in the units of a spider or diagram scalar.

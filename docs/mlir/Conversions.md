@@ -37,11 +37,17 @@ measurements are outside this standalone interface.
 
 The conversion follows direct, nonrecursive `func.call` and `qco.call`
 operations in the enclosing module. Each callee must have one block and return
-its qubits in order. Helpers can take and return `f64` angles. The caller
-supplies their values, so only the selected function declares parameters.
+its qubits in order. Helpers can take and return integers, indices and `f64`
+angles. The caller supplies their values, so only the selected function declares
+parameters.
 
-A counted `scf.for` loop needs constant bounds and a positive constant step.
-Pass qubits as iteration arguments. The loop can also carry and yield angles.
+The bounds and positive step of an `scf.for` loop must be known when the
+conversion reaches it. An inner bound can depend on an outer induction variable.
+Pass qubits as iteration arguments. The loop can also carry and yield integers,
+indices and angles. A `qco.if` with only quantum results can select a branch
+using a known condition, such as a bit from a constant table. Measurement
+feedback remains unsupported.
+
 The conversion visits the body once per iteration and builds the graph without
 unrolling the source IR. Each block entry and non-terminator operation costs one
 step. The standalone conversion allows 1,000,000 steps and 64 active calls,
@@ -77,9 +83,16 @@ with $a + b$ modulo $4\pi$. This preserves the rotation including its global
 phase. At a tangent pole, either limiting value gives the same rotation.
 
 The conversion tracks the period through `atan(tan(x))`, division by two or four
-and multiplication by $\pm 1/2$. At a gate, all divisions must cancel and the
-angle must be known modulo $4\pi$. A global phase can use half units because its
-period is $2\pi$. Other nonlinear expressions, unresolved fractions and values
+and multiplication by $\pm 1/2$. A constant angle can be halved repeatedly while
+the result fits the exact offset. This covers the controlled phases in a quantum
+Fourier transform. At a gate, the angle must be known modulo $4\pi$. A global
+phase can use half units because its period is $2\pi$.
+
+Read dense tables only at known, in-bounds indices. For concrete computations
+such as integer-to-float casts, square roots, cosines, inverse tangents and
+products or quotients outside the exact rules above, the conversion uses MLIR's
+folded constants. Each resulting finite `f64` becomes a literal angle.
+Unresolved expressions, violations of integer no-wrap assumptions and values
 outside the [dialect's bounds](ZX.md) fail conversion.
 
 ## `jeff` Conversions

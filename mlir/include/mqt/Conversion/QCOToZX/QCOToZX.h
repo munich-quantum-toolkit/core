@@ -32,8 +32,10 @@ namespace mlir::zx {
 /// Lower a coherent QCO function to an owning ZX diagram in the same context.
 ///
 /// The function must have one block and return its scalar qubit arguments
-/// in order. Direct, nonrecursive calls and constant-bound scf.for loops
-/// can pass qubits and f64 angles. Calls require a verified enclosing module.
+/// in order. Direct, nonrecursive calls and counted scf.for loops can pass
+/// qubits, integer and index values, and f64 angles. Loop bounds, steps and
+/// qco.if conditions must resolve during the visit. Branches may return only
+/// quantum values. Calls require a verified enclosing module.
 /// Conversion visits at most 1,000,000 blocks and operations in total, with
 /// at most 64 active calls including the entry function. The same depth
 /// limit applies to nested gate modifiers. Named gates support controls,
@@ -46,7 +48,9 @@ namespace mlir::zx {
 /// ideal real semantics, without intermediate floating-point rounding.
 /// Reduced angles atan(tan(x)), division by two or four and scaling by
 /// ±1/2 require a representable result modulo 4π at each gate or 2π at
-/// each global phase.
+/// each global phase. Constant fractions that fit the exact offset can also
+/// be used directly. Concrete casts and nonlinear operations use MLIR
+/// constant folding. Dense table accesses require in-bounds indices.
 ///
 /// Leaves the function unchanged. Emits a diagnostic and returns null for
 /// invalid IR, unsupported operations, overflow or exhausted visit limits.

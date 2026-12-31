@@ -76,6 +76,32 @@ static Attribute compact(Builder& builder, const llvm::APInt& offset) {
   return builder.getF64FloatAttr(truncateOffset(offset));
 }
 
+bool Angle::divideOffset(Builder& builder, int64_t divisor) {
+  if ((divisor != 2 && divisor != 4) || !terms.empty()) {
+    return false;
+  }
+  if (!radians) {
+    return true;
+  }
+  if (auto literal = dyn_cast<FloatAttr>(radians)) {
+    const auto value = literal.getValueAsDouble();
+    const auto scale = static_cast<double>(divisor);
+    const auto quotient = value / scale;
+    if (quotient * scale != value) {
+      return false;
+    }
+    radians = builder.getF64FloatAttr(quotient);
+    return true;
+  }
+  const auto& offset = cast<IntegerAttr>(radians).getValue();
+  const unsigned shift = divisor == 2 ? 1 : 2;
+  if (offset.countr_zero() < shift) {
+    return false;
+  }
+  radians = compact(builder, offset.ashr(shift));
+  return true;
+}
+
 LogicalResult AngleSum::add(Angle angle, int64_t factor) {
   if (!angle.radians && angle.terms.empty()) {
     return success();

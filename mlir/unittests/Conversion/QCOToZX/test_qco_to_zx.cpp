@@ -20,6 +20,7 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Math/IR/Math.h"
+#include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinOps.h"
@@ -307,8 +308,10 @@ TEST(QCOToZX, FusesNamedPhasesWithoutRounding) {
       %angle = arith.subf %theta, %twice : f64
       %t = qco.t %q : !qco.qubit
       %r = qco.rz(%angle) %t : !qco.qubit
-      %s = qco.rz(%one) %r : !qco.qubit
-      %z = qco.rz(%tiny) %s : !qco.qubit
+      %sum = arith.addf %one, %tiny : f64
+      %offset = arith.mulf %sum, %half : f64
+      %s = qco.rz(%offset) %r : !qco.qubit
+      %z = qco.rz(%offset) %s : !qco.qubit
       qco.gphase(%theta)
       return %z : !qco.qubit
     }
@@ -377,7 +380,7 @@ TEST(QCOToZX, KeepsSeparateSpidersWhenOnlyTheirSumOverflows) {
 TEST(QCOToZX, RejectsUnsupportedMapsAndInvalidWireOrder) {
   MLIRContext context;
   context.loadDialect<func::FuncDialect, math::MathDialect, mqt::MQTDialect,
-                      qco::QCODialect>();
+                      qco::QCODialect, tensor::TensorDialect>();
   auto moduleOp = parseSourceString<ModuleOp>(R"mlir(
     func.func @nonlinear(%x: f64 {mqt.input_name = "x"}) {
       %square = arith.mulf %x, %x : f64
@@ -389,6 +392,30 @@ TEST(QCOToZX, RejectsUnsupportedMapsAndInvalidWireOrder) {
       %angle = arith.mulf %n, %x : f64
       qco.gphase(%angle)
       return
+    }
+    func.func @out_of_bounds() {
+      %table = arith.constant dense<1.0> : tensor<1xf64>
+      %i = arith.constant 1 : index
+      %a = tensor.extract %table[%i] : tensor<1xf64>
+      qco.gphase(%a)
+      return
+    }
+    func.func @poison() {
+      %a = arith.constant 127 : i8
+      %b = arith.addi %a, %a overflow<nsw> : i8
+      %c = arith.sitofp %b : i8 to f64
+      qco.gphase(%c)
+      return
+    }
+    func.func @lost_turn(%q: !qco.qubit) -> !qco.qubit {
+      %a = arith.constant 2.0 : f64
+      %four = arith.constant 4.0 : f64
+      %t = math.tan %a : f64
+      %w = math.atan %t : f64
+      %n = arith.mulf %w, %four : f64
+      %half = arith.divf %n, %a : f64
+      %r = qco.rz(%half) %q : !qco.qubit
+      return %r : !qco.qubit
     }
     func.func @wrapped_power(%q: !qco.qubit) -> !qco.qubit {
       %a = arith.constant 2.0 : f64
