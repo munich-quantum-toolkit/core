@@ -744,8 +744,23 @@ CachedEdge<Node> Package::multiplyNodes(mNode* x, Node* y) {
       y->v == var && llvm::equal(y->e, edge, [](const auto& a, const auto& b) {
         return a.p == b.p && static_cast<ComplexValue>(a.w) == b.w;
       });
-  const auto e =
-      unchanged ? ResultEdge{y, ComplexValue{1.}} : makeDDNode(var, edge);
+  ResultEdge e{y, ComplexValue{1.}};
+  if (!unchanged) {
+    // At skipped levels a vector retains its normalization if only the
+    // successor pointers changed. Matrices can also lose identity levels.
+    if (IsVector<Node> && x->v < var &&
+        edge[0].w == static_cast<ComplexValue>(y->e[0].w) &&
+        edge[1].w == static_cast<ComplexValue>(y->e[1].w)) {
+      auto* p = vMemoryManager.get<Node>();
+      p->v = var;
+      p->e = y->e;
+      p->e[0].p = edge[0].p;
+      p->e[1].p = edge[1].p;
+      e.p = vUniqueTable.lookup(p);
+    } else {
+      e = makeDDNode(var, edge);
+    }
+  }
   computeTable.insertAt(key, x, y, e);
 
   return e;
