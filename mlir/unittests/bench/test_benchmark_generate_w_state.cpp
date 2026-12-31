@@ -27,6 +27,7 @@
 #include "llvm/Support/Error.h"
 #include "llvm/Support/LogicalResult.h"
 
+#include <bit>
 #include <cmath>
 #include <complex>
 #include <cstddef>
@@ -36,7 +37,7 @@
 namespace mqt::bench {
 
 TEST(GenerateProgramTest, WStatePreservesCoherenceAndStructuredLoops) {
-  for (const size_t qubits : {1U, 3U, 5U, 16U}) {
+  for (const size_t qubits : {1U, 3U, 7U, 16U, 17U}) {
     const auto benchmark = llvm::cantFail(WState::create({.qubits = qubits}));
     auto qc = generate(benchmark);
     ASSERT_TRUE(mlir::succeeded(qc));
@@ -52,6 +53,12 @@ TEST(GenerateProgramTest, WStatePreservesCoherenceAndStructuredLoops) {
         mlir::mqt::getEntryPoint(qco->module()), package);
     ASSERT_TRUE(mlir::succeeded(root));
     EXPECT_EQ(qco->str(), before);
+    ASSERT_TRUE(mlir::succeeded(qco->runPassPipeline(
+        "func.func(quantum-loop-unroll),canonicalize,cse")));
+    const auto info = qco->inspect();
+    ASSERT_TRUE(info.depth);
+    // Initial X, one controlled rotation and CX per level, then readout.
+    EXPECT_LE(*info.depth, 2U + 2U * std::bit_width(qubits - 1));
     qco.reset();
     EXPECT_NEAR(package.fidelity(
                     *root, llvm::cantFail(dd::makeWState(qubits, package))),
@@ -75,7 +82,8 @@ TEST(GenerateProgramTest, Simulates1024QubitWStateWithoutDenseExtraction) {
   const auto benchmark = llvm::cantFail(WState::create({.qubits = qubits}));
   auto qc = generate(benchmark);
   ASSERT_TRUE(mlir::succeeded(qc));
-  EXPECT_LT(test::countOperations(qc->module()), 100U);
+  // One structured loop per level, independent of the number of splits.
+  EXPECT_LT(test::countOperations(qc->module()), 16U * std::bit_width(qubits));
   auto program = std::move(*qc).intoQCO();
   ASSERT_TRUE(mlir::succeeded(program));
   auto qco = test::roundTripQCOThroughJeff(std::move(*program));

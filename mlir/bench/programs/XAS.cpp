@@ -38,7 +38,7 @@ SmallVector<Value> xas(qc::QCProgramBuilder& builder, const XAS& benchmark) {
   auto result = builder.allocClassicalBitRegister(2, benchmark.output().name);
 
   builder.h(imag).h(real);
-  detail::prepareWStates(builder, {imagModes, realModes}, sites);
+  detail::prepareModeRegisters(builder, {imagModes, realModes}, sites);
   if (benchmark.options().timeIndex != 0) {
     auto two = builder.floatConstant(2.);
     auto three = builder.floatConstant(3.);

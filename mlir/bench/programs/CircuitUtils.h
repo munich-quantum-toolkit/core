@@ -42,9 +42,13 @@ void measureXParity(mlir::qc::QCProgramBuilder& builder, mlir::Value data,
 mlir::Value indexToDouble(mlir::qc::QCProgramBuilder& builder,
                           mlir::Value index);
 
-/// Prepare independent W states with shared rotation angles.
-void prepareWStates(mlir::qc::QCProgramBuilder& builder,
-                    mlir::ValueRange registers, int64_t size);
+/// Prepare a W state by splitting disjoint groups in parallel.
+void prepareWState(mlir::qc::QCProgramBuilder& builder, mlir::Value data,
+                   int64_t size);
+
+/// Prepare the two XAS mode registers in order of use.
+void prepareModeRegisters(mlir::qc::QCProgramBuilder& builder,
+                          mlir::ValueRange registers, int64_t size);
 
 /// Prepare the trial state on a register initialized to zero.
 void prepareVQEAnsatz(mlir::qc::QCProgramBuilder& builder, mlir::Value qubits,

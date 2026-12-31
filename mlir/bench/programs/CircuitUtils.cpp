@@ -17,8 +17,10 @@
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
 
+#include <bit>
 #include <cmath>
 #include <cstdint>
+#include <numbers>
 
 namespace mqt::bench::detail {
 
@@ -87,8 +89,38 @@ static void split(qc::QCProgramBuilder& builder, ValueRange registers, Value i,
   }
 }
 
-void prepareWStates(qc::QCProgramBuilder& builder, ValueRange registers,
-                    int64_t size) {
+static double splitAngle(int64_t left, int64_t right) {
+  const auto ratio = static_cast<double>(right) / static_cast<double>(left);
+  return 2. * std::atan(std::sqrt(ratio));
+}
+
+void prepareWState(qc::QCProgramBuilder& builder, Value data, int64_t size) {
+  builder.x(builder.loadQubit(data, builder.indexConstant(0)));
+  // Each block carries its excitation on the first wire. Halve all full
+  // blocks in parallel. Only the last block can need an unequal split.
+  for (auto width = std::bit_ceil(static_cast<uint64_t>(size)); width > 1;
+       width /= 2) {
+    const auto half = static_cast<int64_t>(width / 2);
+    const auto tail = static_cast<int64_t>(static_cast<uint64_t>(size) % width);
+    const auto end = size - tail;
+    auto offset = builder.indexConstant(half);
+    if (end != 0) {
+      auto angle = builder.floatConstant(std::numbers::pi / 2.);
+      builder.scfFor(0, end, static_cast<int64_t>(width), [&](Value i) {
+        split(builder, data, i, arith::AddIOp::create(builder, i, offset),
+              angle);
+      });
+    }
+    if (tail > half) {
+      split(builder, data, builder.indexConstant(end),
+            builder.indexConstant(end + half),
+            builder.floatConstant(splitAngle(half, tail - half)));
+    }
+  }
+}
+
+void prepareModeRegisters(qc::QCProgramBuilder& builder, ValueRange registers,
+                          int64_t size) {
   auto zero = builder.indexConstant(0);
   for (auto data : registers) {
     builder.x(builder.loadQubit(data, zero));
@@ -98,11 +130,8 @@ void prepareWStates(qc::QCProgramBuilder& builder, ValueRange registers,
   // modes for the XAS probe. Up to four sites a single chain is as fast.
   const int64_t stride = size > 4 ? 2 : 1;
   if (stride == 2) {
-    const auto right = size / 2;
-    const auto ratio =
-        static_cast<double>(right) / static_cast<double>(size - right);
     split(builder, registers, zero, builder.indexConstant(1),
-          builder.floatConstant(2. * std::atan(std::sqrt(ratio))));
+          builder.floatConstant(splitAngle(size - size / 2, size / 2)));
   }
   auto step = builder.indexConstant(stride);
   auto last = builder.indexConstant(size - 1);

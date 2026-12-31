@@ -1252,10 +1252,12 @@ single-excitation states:
 ```
 
 `qubits` must be positive. The ideal probability is $1/n$ for each
-single-excitation bitstring and zero otherwise. Above four qubits, the first
-rotation splits the excitation between even and odd sites in proportion to their
-counts. The two chains then grow independently. They form a path, so the circuit
-can run on a line with a suitable initial placement.
+single-excitation bitstring and zero otherwise. Each level splits the excitation
+between the halves of disjoint blocks. A partial block splits in proportion to
+the number of sites on each side. The circuit uses $n-1$ controlled Y rotations
+and $n-1$ CNOTs in $2\lceil\log_2 n\rceil$ two-qubit layers with unrestricted
+connectivity. Generation emits at most one loop per level. On a line, routing
+the long-range gates can add depth.
 
 ```{code-cell} ipython3
 from mqt.core import mlir
