@@ -43,6 +43,8 @@ public:
 
   /// Return the number of search qubits.
   [[nodiscard]] size_t qubits() const noexcept;
+  /// Maximum number of probes before reporting a miss.
+  [[nodiscard]] size_t maxProbes() const noexcept;
   /// Return the ideal probability of a big-endian logical outcome.
   ///
   /// Requires a binary outcome of `output().width` bits.
@@ -52,6 +54,10 @@ public:
 
 private:
   explicit GroverWeakMeasurement(GroverWeakMeasurementOptions options);
+
+  double detected_ = 0.;
+  double missedMark_ = 0.;
+  double missedOther_ = 0.;
 };
 
 } // namespace mqt::bench

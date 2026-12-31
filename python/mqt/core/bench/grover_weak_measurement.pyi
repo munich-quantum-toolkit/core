@@ -29,10 +29,9 @@ class Grover:
     """A validated weak-measurement Grover benchmark.
 
     The benchmark prepares a uniform state and applies one Grover iteration before
-    each :math:`\\kappa`-measurement. The measurement computes the predicate with
-    :math:`O_\\chi`, applies the controlled :math:`R_\\kappa` rotation, uncomputes
-    :math:`O_\\chi`, and measures the probe. An outcome of :math:`0` continues the
-    loop; :math:`1` exits with the marked state.
+    each probe. Stop on detection or after ``max_probes`` attempts. The leading
+    result bit records detection and the remaining bits give the search word.
+    Success requires both detection and the marked word.
 
     By default, the measurement strength is :math:`\\kappa=2^{-n/2}` for :math:`n`
     search qubits. The accepted range :math:`0<\\kappa\\leq 2^{-n/2}` follows the
@@ -53,6 +52,10 @@ class Grover:
 
     def evaluate(self, counts: Mapping[str, int]) -> mqt.core.bench.Evaluation:
         """Compare sampled counts with the ideal distribution."""
+
+    @property
+    def max_probes(self) -> int:
+        """The maximum number of probes before reporting a miss."""
 
     @property
     def qubits(self) -> int:

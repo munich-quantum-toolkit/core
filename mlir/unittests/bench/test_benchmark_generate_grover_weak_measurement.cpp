@@ -72,13 +72,11 @@ TEST(GenerateProgramTest, EmitsWeakMeasurementAfterEachGroverIteration) {
 }
 
 TEST(GenerateProgramTest, SamplesGroverWeakMeasurementAgainstReference) {
-  auto program = test::generateQCO(llvm::cantFail(
+  test::expectSamplingMatchesReference(llvm::cantFail(
       GroverWeakMeasurement::create({.markedBitstring = "110"})));
-  ASSERT_TRUE(mlir::succeeded(program));
-  auto counts =
-      qco::sample(mlir::mqt::getEntryPoint(program->module()), 64, 17);
-  ASSERT_TRUE(succeeded(counts));
-  EXPECT_EQ(*counts, (Counts{{"110", 64}}));
+  test::expectSamplingMatchesReference(
+      llvm::cantFail(GroverWeakMeasurement::create(
+          {.markedBitstring = "01", .measurementStrength = 0.25})));
 }
 
 } // namespace mqt::bench
