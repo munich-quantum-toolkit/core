@@ -62,13 +62,13 @@ if TYPE_CHECKING or _USE_PENNYLANE2:
     from pennylane2.core import QuantumScript, Transform
     from pennylane2.devices import Device
     from pennylane2.devices.capabilities import OperatorProperties
-    from pennylane2.devices.preprocess import device_resolve_dynamic_wires
+    from pennylane2.devices.preprocess import decompose, device_resolve_dynamic_wires
     from pennylane2.wires import Wires
 else:
     import pennylane as qp
     from pennylane.devices import Device
     from pennylane.devices.capabilities import OperatorProperties
-    from pennylane.devices.preprocess import device_resolve_dynamic_wires
+    from pennylane.devices.preprocess import decompose, device_resolve_dynamic_wires
     from pennylane.tape import QuantumScript
     from pennylane.transforms.core import Transform
     from pennylane.wires import Wires
@@ -295,6 +295,15 @@ class QDMIDevice(Device):
             native = frozenset(self.capabilities.operations)
         pipeline.insert(0, _preprocess_tape(wires=self.wires, native=native, register_equality=self._register_equality))
         pipeline.insert(0, device_resolve_dynamic_wires(wires=self.wires))
+        if self.capabilities:
+            # PennyLane's default pipeline ignores this capability and always keeps a
+            # leading state preparation. Remove this once the pipeline respects it.
+            pipeline.add_transform(
+                decompose,
+                stopping_condition=self.capabilities.supports_operation,
+                skip_initial_state_prep=self.capabilities.initial_state_prep,
+                name=self.name,
+            )
         return pipeline
 
     def _tape_wires(self, tape: QuantumScript) -> Wires:
