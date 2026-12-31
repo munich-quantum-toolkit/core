@@ -16,9 +16,8 @@ import mqt.core.mlir
 class Teleportation:
     """A validated quantum teleportation benchmark.
 
-    The circuit teleports the fixed :math:`|+\\rangle` state and measures Bob's qubit
-    in the :math:`X` basis. The one-bit result is zero on success; Alice's
-    measurements stay internal.
+    The four-qubit circuit teleports half of a Bell pair. The result is zero
+    if Bob's qubit and the reference pass the Bell check.
     """
 
     def __init__(self) -> None: ...

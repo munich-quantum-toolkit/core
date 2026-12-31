@@ -1085,6 +1085,19 @@ assert counts == {"0": 128}
 print(counts)
 ```
 
+### Teleportation
+
+The `teleportation` family tests whether teleportation preserves entanglement.
+The four-qubit circuit prepares one Bell pair between a reference and the
+message, and another between Alice and Bob. Alice measures the message and her
+qubit in the Bell basis. Bob uses the two outcomes to apply the $X$ and $Z$
+corrections.
+
+The circuit then undoes the Bell preparation on the reference and Bob's qubit. A
+phase flip sets the reference bit and a bit flip sets Bob's bit. The one-bit
+`result` is their logical OR, so ideal execution always returns `0`. Omitting
+either correction makes half the shots fail.
+
 ### Toffoli-heavy circuits
 
 The `toffoli-heavy` family computes the three-party generalized inner product

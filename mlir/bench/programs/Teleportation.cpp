@@ -14,6 +14,7 @@
 
 #include "Programs.h"
 
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Support/LLVM.h"
 
@@ -25,26 +26,29 @@ using namespace mlir;
 
 SmallVector<Value> teleportation(qc::QCProgramBuilder& builder,
                                  const Teleportation& benchmark) {
+  auto reference = builder.allocQubit();
   auto message = builder.allocQubit();
   auto alice = builder.allocQubit();
   auto bob = builder.allocQubit();
   auto result = builder.allocClassicalBitRegister(
       static_cast<int64_t>(benchmark.output().width), benchmark.output().name);
 
-  builder.h(message);
-  builder.h(alice);
-  builder.cx(alice, bob);
+  builder.h(reference).cx(reference, message);
+  builder.h(alice).cx(alice, bob);
 
-  builder.cx(message, alice);
-  builder.h(message);
+  builder.cx(message, alice).h(message);
 
   auto messageMeasurement = builder.measure(message);
   auto aliceMeasurement = builder.measure(alice);
   builder.scfIf(aliceMeasurement, [&] { builder.x(bob); });
   builder.scfIf(messageMeasurement, [&] { builder.z(bob); });
 
-  builder.h(bob);
-  builder.measure(bob, result, 0);
+  // Undo the Bell preparation on the reference and Bob's output.
+  builder.cx(reference, bob).h(reference);
+  auto phaseFlip = builder.measure(reference);
+  auto bitFlip = builder.measure(bob);
+  auto failed = arith::OrIOp::create(builder, phaseFlip, bitFlip);
+  builder.storeClassicalBit(failed, result, 0);
   return {result};
 }
 
