@@ -31,7 +31,7 @@ import cudaq
 
 from mqt.core import mlir
 from mqt.core.mlir._qdmi import Context, Readout
-from mqt.core.qdmi import Job, ProgramFormat, builtin_driver
+from mqt.core.qdmi import ProgramFormat, builtin_driver
 
 if TYPE_CHECKING:
     from cudaq._experimental import CustomTarget
@@ -91,25 +91,16 @@ class _Endpoint:
         if width is None:
             msg = "QDMI sampling requires a compiled program with binary measurement results."
             raise RuntimeError(msg)
-        job = self._execution.try_submit((program,), shots_count)
-        if job is None:
-            msg = "The QDMI device declined the compiled program."
-            raise RuntimeError(msg)
-        finished = False
+        batch = self._execution.batch((program,), shots_count)
         try:
-            finished = job.wait()
-        finally:
+            batch.submit()
+            batch.wait()
+        except BaseException:
             # Synchronous sampling gives the caller no handle for unfinished work.
-            if not finished:
-                with suppress(Exception):
-                    job.cancel()
-        if not finished:
-            msg = "QDMI job did not finish."
-            raise RuntimeError(msg)
-        status = job.check()
-        if status != Job.Status.DONE:
-            msg = f"QDMI job did not complete successfully (status: {status.name})."
-            raise RuntimeError(msg)
+            with suppress(Exception):
+                batch.cancel()
+            raise
+        job = batch.job(0)
         return cudaq.SampleResult(Readout(job, width, shots_count, result_layout=program.result_layout).counts())
 
 

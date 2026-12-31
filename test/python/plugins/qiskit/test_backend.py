@@ -17,7 +17,6 @@ import re
 import weakref
 from pathlib import Path
 from typing import TYPE_CHECKING, assert_type, cast, get_type_hints
-from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
@@ -35,6 +34,7 @@ from mqt.core.mlir import (
     PayloadSpecification,
     TargetEnvironment,
     compile_program,
+    decode_counts,
     sample,
     serialize_program,
 )
@@ -42,15 +42,18 @@ from mqt.core.plugins.qiskit import (
     CircuitValidationError,
     DDSIMBackend,
     QDMIBackend,
+    QDMIJob,
     QDMIProvider,
     UnsupportedOperationError,
 )
 from mqt.core.plugins.qiskit import backend as backend_module
-from mqt.core.qdmi import CustomSessionParameter, Job, ProgramFormat, open_ddsim_device
+from mqt.core.qdmi import CustomSessionParameter, ProgramFormat, open_ddsim_device
 from mqt.core.qdmi.builtin_driver import open_device as open_builtin_device
 from mqt.core.typing import QDMISessionParameters
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from mqt.core.qdmi import Device as QDMIDevice
 
 
@@ -150,8 +153,7 @@ def test_primitive_seed_defaults(ddsim_backend: QDMIBackend) -> None:
 
     def seed() -> int:
         assert ddsim_backend.last_job is not None
-        handle = ddsim_backend.last_job.entries[0].attempts[0].handle
-        assert handle is not None
+        handle = ddsim_backend.last_job.submissions[0].handle
         return handle.seed
 
     sampler = ddsim_backend.sampler()
@@ -181,11 +183,13 @@ def test_result_header_is_independent_of_compiled_program(ddsim_backend: QDMIBac
     header = first.results[0].header
     header["metadata"]["nested"]["value"] = 2
     header["memory_slots"] = 2
+    header["creg_sizes"][0][1] = 2
 
     second = ddsim_backend.run(program, shots=2).result()
     assert second.get_counts() == {"1": 2}
     assert second.results is not None
     assert second.results[0].header["metadata"] == {"nested": {"value": 1}}
+    assert second.results[0].header["creg_sizes"] == [["c", 1]]
 
 
 def test_backend_runs_circuit_without_classical_outputs(ddsim_backend: QDMIBackend) -> None:
@@ -253,10 +257,10 @@ def test_unsupported_operation(ddsim_backend: QDMIBackend) -> None:
         ddsim_backend.run(qc)
 
 
-@pytest.mark.parametrize(("shots", "message"), [("invalid", "Invalid 'shots' value"), (-100, "'shots' must be >= 0")])
-def test_backend_rejects_invalid_shots(ddsim_backend: QDMIBackend, shots: object, message: str) -> None:
+@pytest.mark.parametrize("shots", ["invalid", -100, True])
+def test_backend_rejects_invalid_shots(ddsim_backend: QDMIBackend, shots: object) -> None:
     """Reject invalid shot types and negative counts before submission."""
-    with pytest.raises(CircuitValidationError, match=message):
+    with pytest.raises(CircuitValidationError, match="shots"):
         ddsim_backend.run(QuantumCircuit(1), shots=shots)
 
 
@@ -310,6 +314,45 @@ def test_backend_run_binds_parameters_per_circuit(ddsim_backend: QDMIBackend) ->
 
     assert result.success
     assert [result.get_counts(index) for index in range(3)] == [{"0": 100}, {"1": 100}, {"1": 100}]
+
+
+def test_run_snapshots_iterable_inputs() -> None:
+    """Serialize each circuit before its producer can change it."""
+    backend = DDSIMBackend(num_qubits=1)
+
+    def inputs() -> Iterator[QuantumCircuit]:
+        circuit = QuantumCircuit(1, 1)
+        circuit.measure(0, 0)
+        yield circuit
+        circuit.clear()
+        circuit.x(0)
+        circuit.measure(0, 0)
+        yield circuit
+
+    result = backend.run(inputs(), parameter_values=[{}, {}], shots=2).result()
+    assert result.get_counts() == [{"0": 2}, {"1": 2}]
+    with pytest.raises(CircuitValidationError, match="Length of parameter_values"):
+        backend.run(inputs(), parameter_values=[{}])
+
+
+def test_provider_requirements_apply_before_submission() -> None:
+    """Validate device constraints consistently in eager and direct jobs."""
+
+    class SamplingBackend(DDSIMBackend):
+        min_shots = 1
+        requires_output = True
+
+    backend = SamplingBackend(num_qubits=1)
+    source = iter([QuantumCircuit(1)])
+    with pytest.raises(CircuitValidationError, match="shots"):
+        backend.run(source, shots=0)
+    circuit = next(source)
+    circuit.x(0)
+    with pytest.raises(CircuitValidationError, match="shots"):
+        QDMIJob(backend, [backend.compile(circuit)], shots=0, memory=False)
+    with pytest.raises(CircuitValidationError, match="measured output"):
+        backend.run(circuit)
+    assert backend.last_job is None
 
 
 def test_backend_run_empty_circuit_list(ddsim_backend: QDMIBackend) -> None:
@@ -655,7 +698,7 @@ def test_native_submission_preserves_folded_unitary_sequence(
 
 @pytest.mark.usefixtures("mock_device_snapshot")
 def test_resonator_compilation_uses_native_device_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A native star snapshot compiles and submits with permuted result decoding."""
+    """A native star snapshot compiles with permuted result decoding."""
     config = {
         "schema-version": 1,
         "name": "Offline star",
@@ -680,20 +723,6 @@ def test_resonator_compilation_uses_native_device_snapshot(monkeypatch: pytest.M
     )
     transport = MockQDMIDevice(sites=[0, 1, 2], operations=[Op("r", 1, 2), CZ, MEASURE])
     monkeypatch.setattr(TargetEnvironment, "from_device", lambda *_args, **_kwargs: environment)
-    submitted = []
-
-    def submit(payload: str, program_format: ProgramFormat, num_shots: int, **_kwargs: object) -> MagicMock:
-        assert program_format == ProgramFormat.IQM_JSON
-        submitted.append(payload)
-        job = MagicMock()
-        job.id = "offline-star"
-        job.num_shots = num_shots
-        job.check.return_value = Job.Status.DONE
-        job.get_program_status.return_value = None
-        job.get_counts.return_value = {"01": num_shots}
-        return job
-
-    monkeypatch.setattr(transport, "submit_job", submit)
     backend = QDMIBackend(cast("QDMIDevice", transport))
     circuit = QuantumCircuit(2, 2)
     circuit.h(0)
@@ -703,10 +732,9 @@ def test_resonator_compilation_uses_native_device_snapshot(monkeypatch: pytest.M
     circuit.measure([0, 1], [1, 0])
     compiled = backend.compile(circuit)
     assert isinstance(compiled, CompiledProgram)
-    result = backend.run(compiled, shots=3).result()
-    assert submitted == [compiled.payload]
-    assert result.get_counts() == {"10": 3}
-    instructions = json.loads(submitted[0])["instructions"]
+    assert compiled.program_format == ProgramFormat.IQM_JSON
+    assert decode_counts({"01": 3}, 2, 3, compiled.result_layout) == {"10": 3}
+    instructions = json.loads(compiled.payload)["instructions"]
     assert sum(instruction["name"] == "move" for instruction in instructions) == 2
 
 
@@ -717,40 +745,25 @@ def test_invalid_sampling_seeds(seed: object) -> None:
         DDSIMBackend(num_qubits=1).run(QuantumCircuit(1), seed_simulator=seed)
 
 
-@pytest.mark.parametrize("max_retries", [0, 1])
-def test_seeded_retries_keep_circuit_streams(monkeypatch: pytest.MonkeyPatch, max_retries: int) -> None:
-    """Retry nonconsecutive circuits of a seeded run without changing their samples."""
+def test_seeded_subset_keeps_circuit_streams() -> None:
+    """Submitting nonconsecutive circuits keeps their original streams across uint32 wraparound."""
     circuit = QuantumCircuit(3, 3)
     circuit.h(range(3))
     circuit.measure(range(3), range(3))
     backend = DDSIMBackend(num_qubits=3)
-    reference = backend.run([circuit] * 3, shots=64, memory=True, seed_simulator=2**32 - 1).result()
+    reference = backend.run([circuit] * 3, shots=64, memory=True, seed_simulator=np.uint32(2**32 - 1)).result()
     expected = [reference.get_memory(index) for index in range(3)]
     assert len({tuple(memory) for memory in expected}) == 3
-    job = backend.run(
-        [circuit] * 3, shots=64, memory=True, seed_simulator=np.uint32(2**32 - 1), max_retries=max_retries
-    )
-    failed = job.entries[0].attempts[0].handle
-    assert failed is not None
-    assert failed.wait()
-    original_check = Job.check
-    original_status = Job.get_program_status
-
-    def check(handle: Job) -> Job.Status:
-        return Job.Status.FAILED if handle is failed else original_check(handle)
-
-    def status(handle: Job, program_index: int = 0) -> Job.Status | None:
-        if handle is failed and program_index in {0, 2}:
-            return Job.Status.FAILED
-        return original_status(handle, program_index)
-
-    monkeypatch.setattr(Job, "check", check)
-    monkeypatch.setattr(Job, "get_program_status", status)
-    if not max_retries:
-        job.collect()
-        job.resubmit([2, 0])
+    program = backend.compile(circuit)
+    assert isinstance(program, CompiledProgram)
+    job = QDMIJob(backend, [program] * 3, shots=64, memory=True, seed=2**32 - 1)
+    with pytest.raises(ValueError, match="indices"):
+        job.submit([0, -1])
+    assert not job.submissions
+    job.submit([2, 0])
+    job.submit()
     result = job.result()
-    assert [len(entry.attempts) for entry in job.entries] == [2, 1, 2]
+    assert [s.inputs for s in job.submissions] == [[2], [0], [1]]
     assert [result.get_memory(index) for index in range(3)] == expected
 
 
@@ -763,11 +776,9 @@ def test_explicit_none_clears_backend_seed() -> None:
     backend.set_options(seed_simulator=0, job_parameters=ddsim.job_parameters(max_workers=1))
     circuit = QuantumCircuit(1, 1)
     circuit.measure(0, 0)
-    inherited = backend.run(circuit, shots=1).entries[0].attempts[0].handle
-    cleared = backend.run(circuit, shots=1, seed_simulator=None).entries[0].attempts[0].handle
-    assert inherited is not None
+    inherited = backend.run(circuit, shots=1).submissions[0].handle
+    cleared = backend.run(circuit, shots=1, seed_simulator=None).submissions[0].handle
     assert inherited.seed == 0
-    assert cleared is not None
     with pytest.raises(RuntimeError, match="Querying simulator seed"):
         _ = cleared.seed
 

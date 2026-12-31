@@ -36,6 +36,7 @@
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
@@ -1416,6 +1417,60 @@ trySubmitPrograms(const qdmi::Device& device,
     payloads.push_back(*bytes);
   }
   return device.trySubmitJob(payloads, format, parameters);
+}
+
+llvm::Expected<qdmi::Batch> prepareProgramBatch(
+    const qdmi::Device& device, ArrayRef<const CompiledProgram*> programs,
+    const qdmi::JobParameters& parameters, const TargetEnvironment* destination,
+    size_t maxRetries, ArrayRef<size_t> shotCounts) {
+  if (!shotCounts.empty() && shotCounts.size() != programs.size()) {
+    return llvm::createStringError(std::errc::invalid_argument,
+                                   "Expected one shot count per input");
+  }
+  // Validate mixed snapshots together against one destination.
+  const bool shared =
+      destination != nullptr &&
+      llvm::all_of(programs, [&](const auto* program) {
+        return !program || program->environment().sharesSnapshot(*destination);
+      });
+  llvm::SmallMapVector<QDMI_Program_Format,
+                       llvm::SmallVector<const CompiledProgram*>, 4>
+      groups;
+  llvm::SmallVector<std::optional<qdmi::Batch::Program>> inputs(
+      programs.size());
+  for (const auto [i, program] : llvm::enumerate(programs)) {
+    if (program == nullptr) {
+      continue;
+    }
+    const auto format = program->programFormat();
+    auto payload = qdmi::detail::programBytes(program->payload(), format);
+    if (!payload) {
+      return payload.takeError();
+    }
+    inputs[i] = qdmi::Batch::Program{
+        *payload,
+        format,
+        shotCounts.empty() ? parameters.shots : shotCounts[i],
+    };
+    if (!shared) {
+      groups[format].push_back(program);
+    }
+  }
+  for (const auto& group : llvm::make_second_range(groups)) {
+    const bool retained =
+        destination != nullptr && llvm::all_of(group, [&](const auto* program) {
+          return program->environment().payloadSpecification().format() ==
+                     destination->payloadSpecification().format() &&
+                 program->environment().target().sharesSnapshot(
+                     destination->target());
+        });
+    if (auto prepared = prepareProgramSubmission(
+            device, group, retained ? destination : nullptr);
+        !prepared) {
+      return prepared.takeError();
+    }
+  }
+  return qdmi::Batch(device, inputs, parameters, maxRetries);
 }
 
 } // namespace mlir

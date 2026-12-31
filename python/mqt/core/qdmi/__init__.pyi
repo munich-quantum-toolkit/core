@@ -10,7 +10,7 @@
 
 import enum
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Annotated, overload
 
 import numpy as np
@@ -230,6 +230,88 @@ class Job:
         CANCELED = 5
 
         FAILED = 6
+
+class JobFailure:
+    """A provider error for one attempt."""
+
+    @property
+    def stage(self) -> str:
+        """Operation that failed."""
+
+    @property
+    def message(self) -> str:
+        """Native error description."""
+
+class JobAttempt:
+    """One attempt to execute a batch input."""
+
+    @property
+    def job_index(self) -> int | None:
+        """Accepted job index, or None for a local result or uncertain admission."""
+
+    @property
+    def program_index(self) -> int:
+        """Position within the job."""
+
+    @property
+    def program_count(self) -> int:
+        """Number of programs in the submission."""
+
+    @property
+    def status(self) -> Job.Status | None:
+        """Individual program status, if known."""
+
+    @property
+    def job_status(self) -> Job.Status | None:
+        """Aggregate job status, if known."""
+
+    @property
+    def failures(self) -> list[JobFailure]:
+        """Provider errors in order."""
+
+class Batch:
+    """Native QDMI jobs prepared by an execution context."""
+
+    def submit(self, indices: Sequence[int] | None = None) -> None:
+        """Submit selected inputs or all untouched inputs."""
+
+    def resubmit(self, indices: Sequence[int], *, allow_unknown: bool = False) -> None:
+        """Replace failed or cancelled inputs. Replacing unknown outcomes may duplicate work."""
+
+    def check(self) -> Job.Status | None:
+        """Return the aggregate job status or None for an uncertain submission. Inspect attempts(index) for individual program statuses."""
+
+    def wait(self, max_workers: int = 1) -> None:
+        """Wait for successful execution, retrying confirmed failures."""
+
+    def collect(self, read: Callable[[int, Job, int], bool], max_workers: int = 1, *, complete: bool = True) -> None:
+        """Wait and decode each successful program once.
+
+        Args:
+            read: Receives the input index, job and program index. Return True on success.
+            max_workers: Maximum number of jobs collected concurrently.
+            complete: Retry confirmed failures and report missing results.
+        """
+
+    def cancel(self) -> bool:
+        """Disable retries and request cancellation of all unfinished jobs."""
+
+    def __len__(self) -> int: ...
+    @property
+    def num_jobs(self) -> int:
+        """Number of accepted jobs including retries."""
+
+    def job(self, job_index: int) -> Job:
+        """Return an accepted job in submission order."""
+
+    def inputs(self, job_index: int) -> list[int]:
+        """Input indices of one accepted job in program order."""
+
+    def retries(self, index: int) -> int:
+        """Automatic replacements of this input."""
+
+    def attempts(self, index: int) -> list[JobAttempt]:
+        """Return the input's attempt history without contacting the device."""
 
 class ProgramFormat(enum.Enum):
     """Enumeration of program formats."""

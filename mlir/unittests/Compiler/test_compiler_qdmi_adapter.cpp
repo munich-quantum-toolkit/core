@@ -37,6 +37,7 @@
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/FormatVariadic.h"
@@ -916,7 +917,17 @@ TEST(CompilerQDMIAdapterTest,
       mlir::trySubmitPrograms(device, {&compiled, &compiled, &changed},
                               {.shots = 16}, &destination)
           .takeError()));
+  EXPECT_TRUE(llvm::errorToBool(
+      mlir::prepareProgramBatch(device, {&compiled, &compiled, &changed},
+                                {.shots = 1}, &destination)
+          .takeError()));
+  auto batch = llvm::cantFail(mlir::prepareProgramBatch(
+      device, {&compiled, &compiled}, {.shots = 1, .seed = 19}, &destination));
   EXPECT_EQ(creations, 2);
+  llvm::cantFail(batch.submit());
+  llvm::cantFail(batch.wait());
+  ASSERT_EQ(batch.numJobs(), 1U);
+  EXPECT_EQ(llvm::cantFail(batch.job(0).getSeed()), 19U);
 
   const auto restricted = llvm::cantFail(mlir::PayloadSpecification::create(
       payload.format(), {{.id = "forward-branching"}}));

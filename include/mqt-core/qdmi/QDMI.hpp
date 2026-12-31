@@ -18,6 +18,7 @@
 #include "qdmi/client.h"
 #include "qdmi/types.h"
 
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringRef.h"
@@ -871,6 +872,121 @@ private:
   std::unique_ptr<QDMI_Job_impl_d, detail::JobDeleter> job_;
 
   friend class Device;
+};
+
+/// An ordered group of programs, split into jobs as the device requires.
+///
+/// The batch retains its device session and all accepted jobs, including
+/// those accepted before an error. Operations on one batch are synchronous.
+/// Use multiple workers only for devices supporting concurrent jobs.
+class Batch {
+public:
+  /// One input in a batch with mixed formats or shot counts.
+  struct Program {
+    std::span<const std::byte> payload;
+    QDMI_Program_Format format;
+    std::optional<size_t> shots;
+  };
+
+  /// A provider error retained for one attempt.
+  struct Failure {
+    std::string_view stage;
+    std::string message;
+  };
+
+  /// One submission of an input, with its index inside the shared job.
+  ///
+  /// A missing job index denotes a local result or uncertain admission. No
+  /// status means the program's outcome is unknown, even if its job has
+  /// finished.
+  struct Attempt {
+    size_t program;
+    std::optional<QDMI_Job_Status> status;
+    std::optional<QDMI_Job_Status> jobStatus;
+    size_t programCount;
+    /// Index among accepted jobs, shared by every program in that job.
+    std::optional<size_t> jobIndex;
+    std::vector<Failure> failures;
+  };
+
+  /// Prepare exact-byte programs without contacting the device.
+  ///
+  /// The payload bytes and any custom byte parameters must stay valid
+  /// until the last submission, including retries. The batch copies the
+  /// spans. A seed advances by the original input index across splits.
+  Batch(const Device& device,
+        std::span<const std::span<const std::byte>> programs,
+        QDMI_Program_Format format, const JobParameters& parameters = {},
+        size_t maxRetries = 0);
+  /// Group inputs by format and shots. Empty slots already have local results.
+  /// Payloads and parameter bytes follow the same lifetime rules as above.
+  Batch(const Device& device, std::span<const std::optional<Program>> programs,
+        const JobParameters& parameters = {}, size_t maxRetries = 0);
+  ~Batch();
+  Batch(Batch&&) noexcept;
+  Batch& operator=(Batch&&) noexcept;
+  Batch(const Batch&) = delete;
+  Batch& operator=(const Batch&) = delete;
+
+  /// Submit untouched inputs. Only a definite refusal permits splitting.
+  [[nodiscard]] llvm::Error submit();
+
+  /// Submit only the selected untouched inputs, in the given order.
+  [[nodiscard]] llvm::Error submit(std::span<const size_t> indices);
+
+  /// Replace failed or canceled inputs. Allowing unknowns may duplicate work.
+  [[nodiscard]] llvm::Error resubmit(std::span<const size_t> indices,
+                                     bool allowUnknown = false);
+
+  /// Refresh unfinished jobs once and report the aggregate status.
+  /// A failed submission with an unknown remote outcome returns std::nullopt.
+  /// Use attempts(i) for individual program and job statuses.
+  [[nodiscard]] llvm::Expected<std::optional<QDMI_Job_Status>> check();
+
+  /// Wait for all inputs. Retry only confirmed failures within the lifetime
+  /// limit.
+  [[nodiscard]] llvm::Error wait(size_t maxWorkers = 1);
+
+  /// Wait and read each successful program once, retrying failed reads on the
+  /// same job.
+  ///
+  /// The reader receives the input index, job and program index. Return errors
+  /// instead of throwing. Returning std::errc::operation_canceled prevents
+  /// new submissions. With multiple workers the reader must be thread-safe.
+  [[nodiscard]] llvm::Error
+  collect(llvm::function_ref<llvm::Error(size_t, const Job&, size_t)> read,
+          size_t maxWorkers = 1);
+
+  /// Read existing attempts without replacements. Missing results alone
+  /// are not errors. Job and reader errors are returned after collection.
+  [[nodiscard]] llvm::Error collectAvailable(
+      llvm::function_ref<llvm::Error(size_t, const Job&, size_t)> read,
+      size_t maxWorkers = 1);
+
+  /// Number of inputs, including local results.
+  [[nodiscard]] size_t size() const;
+
+  /// Number of accepted jobs, including replacements.
+  [[nodiscard]] size_t numJobs() const;
+
+  /// The accepted job at this index stays valid for the batch lifetime.
+  [[nodiscard]] const Job& job(size_t jobIndex) const;
+
+  /// Original input indices of an accepted job in program order.
+  [[nodiscard]] std::span<const size_t> inputs(size_t jobIndex) const;
+
+  /// Disable automatic retries and request cancellation of all unfinished jobs.
+  [[nodiscard]] llvm::Error cancel();
+
+  /// Number of automatic replacements for an input.
+  [[nodiscard]] size_t retries(size_t index) const;
+
+  /// Return snapshots for one input in submission order.
+  [[nodiscard]] llvm::SmallVector<Attempt, 1> attempts(size_t index) const;
+
+private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
 };
 
 static_assert(!std::is_copy_constructible<Job>());

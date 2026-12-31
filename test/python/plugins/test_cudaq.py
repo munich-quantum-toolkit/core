@@ -55,7 +55,7 @@ def test_cudaq_samples_specialized_quake(monkeypatch: pytest.MonkeyPatch) -> Non
 
     from mqt.core import ddsim, mlir
     from mqt.core.mlir._qdmi import Context  # ruff: ignore[import-private-name]
-    from mqt.core.qdmi import CustomJobParameter, CustomSessionParameter, Job
+    from mqt.core.qdmi import Batch, CustomJobParameter, CustomSessionParameter
 
     monkeypatch.setattr(cudaq, "has_target", lambda _: False)
 
@@ -106,15 +106,9 @@ def test_cudaq_samples_specialized_quake(monkeypatch: pytest.MonkeyPatch) -> Non
         with pytest.raises(RuntimeError, match="Setting custom parameter: Not supported"):
             cudaq.sample(implicit, angle, shots_count=1)
 
-        # A QDMI wait can succeed even when execution has failed.
-        failed = Mock(spec=Job)
-        failed.wait.return_value = True
-        failed.check.return_value = Job.Status.FAILED
-        monkeypatch.setattr(Context, "try_submit", Mock(return_value=failed))
-        with pytest.raises(RuntimeError, match=r"QDMI job did not complete successfully .*FAILED"):
-            cudaq.sample(implicit, angle, shots_count=16)
-        failed.cancel.assert_not_called()
-
+        # Synchronous sampling must cancel unfinished work without hiding the wait error.
+        failed = Mock(spec=Batch)
+        monkeypatch.setattr(Context, "batch", Mock(return_value=failed))
         failed.wait.side_effect = RuntimeError("poll failed")
         failed.cancel.side_effect = RuntimeError("cancel failed")
         with pytest.raises(RuntimeError, match="poll failed"):

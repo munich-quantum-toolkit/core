@@ -244,12 +244,28 @@ the count with the requested shot count and custom parameters, which are set
 before the programs. Device unavailability and submission errors propagate,
 since retrying an uncertain submission could duplicate execution.
 
-The Qiskit and PennyLane adapters split a declined list into consecutive groups.
-They probe program counts to find an upper limit and divide the list into nearly
-equal groups within that limit. If the limit is unknown or the device still
-declines a group, they halve it. If the device declines a single program, the
-adapter raises a submission error. A refusal consumes no attempt or retry. Use
-`job.submit()` to resume entries that have never been submitted.
+Qiskit, PennyLane and CUDA-Q use the same C++ `qdmi::Batch`. It groups programs
+by format and shot count. If the device declines a list, the batch probes the
+supported count and splits the list into nearly equal groups. It halves a group
+if the limit is unknown or the device still declines it. Refusing a single
+program raises a submission error. A refusal consumes no attempt or retry.
+
+In C++, construct a batch from payloads or call `mlir::prepareProgramBatch` with
+compiled programs. Keep the payloads and custom parameter bytes alive through
+the last submission. Call `submit()` to send untouched inputs, then `wait()` or
+`collect(reader)`. The reader receives the input index, the accepted job and the
+program index within that job. A second collection visits only missing results.
+Use `job(i)` and `inputs(i)` to inspect an accepted job and the original input
+indices in its program order. The batch owns the job handles. `batch.check()`
+refreshes pending jobs once and returns the aggregate status. A failed
+submission with an unknown outcome takes precedence over any known status.
+Otherwise the priority is failed, canceled, running, queued, submitted, created
+and done. Use `batch.attempts(i)` for the individual statuses.
+
+In Qiskit and PennyLane, use `job.submit()` to resume untouched inputs.
+`job.submissions` returns the handles and input indices in submission order
+without querying the provider. Read `job.attempts(i)` to inspect provider errors
+for one input, including a possible submission with no known handle.
 
 Use `job.num_programs` and the optional `program_index` argument on result
 methods to retrieve results in input order. Use `job.get_program(index)` for
@@ -257,12 +273,12 @@ text or `job.get_program(bytes, index)` for exact bytes; a retrieved historical
 job may not expose it. `job.get_program_status(index)` reports one outcome when
 supported, or `None` otherwise. If a shared job fails or is cancelled, the
 Qiskit and PennyLane adapters collect programs reported as successful. When
-individual outcomes are unavailable, the error from `result()` identifies the
-shared job's status, its ID when available, and the affected program indices
-within that job. Only a confirmed program failure is eligible for automatic
-retry. Replacing an entry with an unknown outcome requires
-`resubmit([index], allow_unknown=True)` and can repeat an execution.
-Cancellation applies to the shared native job.
+individual outcomes are unavailable, the native batch reports the shared job's
+status, its ID when available, and the affected program indices within that job.
+Both SDKs include these details in the exception raised by `result()`. Only a
+confirmed program failure is eligible for automatic retry. Replacing an entry
+with an unknown outcome requires `resubmit([index], allow_unknown=True)` and can
+repeat an execution. Cancellation applies to the shared native job.
 
 ```{code-cell} ipython3
 job = device.submit_job([program, program], ProgramFormat.QASM3, num_shots=32)
@@ -320,10 +336,8 @@ The setting applies to every batch that the backend or device runs, including
 those from Qiskit primitives and QNodes. Each thread reads all programs on one
 job in order. Results keep their input order. A single job uses no extra thread.
 
-An interrupted call waits for active threads to finish. A second interruption
-returns at once and leaves them running. The next call that reads or replaces
-jobs in the batch waits for them first, while `job.cancel()` does not wait.
-Avoid other calls on the same batch during collection.
+Collection joins all workers before returning, including when a result callback
+raises an exception. Avoid other calls on the same batch during collection.
 
 ### Provider reservations
 

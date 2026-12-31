@@ -43,6 +43,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -56,6 +57,7 @@
 #endif
 
 using mqt::test::errorStatus;
+using mqt::test::succeeded;
 using mqt::test::value;
 
 namespace {
@@ -1384,6 +1386,160 @@ TEST(DeviceRegistrationTest, JudgesProgramListsWithRequestedShots) {
   EXPECT_EQ(value(job->check()), QDMI_JOB_STATUS_DONE);
   EXPECT_EQ(value(job->getNumPrograms()), 2U);
   EXPECT_EQ(value(job->getNumShots()), 4U);
+}
+
+TEST(DeviceRegistrationTest, SplitsAtTheShotLimitBeforeAdmittingJobs) {
+  const auto device = sessionTestDevice();
+  constexpr auto format = QDMI_PROGRAM_FORMAT_QASM3;
+  const qdmi::JobParameters parameters{.shots = 2U};
+  constexpr auto program = std::to_array("OPENQASM 3.0;");
+  const std::vector<std::span<const std::byte>> programs(
+      10, std::as_bytes(std::span(program)));
+  qdmi::Batch batch(device, programs, format, parameters);
+  EXPECT_FALSE(succeeded(batch.submit(std::array<size_t, 2>{1, 1})));
+  EXPECT_TRUE(batch.attempts(1).empty());
+  MQT_ASSERT_SUCCESS(batch.submit());
+  MQT_ASSERT_SUCCESS(batch.submit());
+  EXPECT_EQ(value(batch.check()), QDMI_JOB_STATUS_DONE);
+  std::vector<size_t> sizes;
+  for (size_t i = 0; i < programs.size(); ++i) {
+    EXPECT_EQ(batch.attempts(i).back().status, QDMI_JOB_STATUS_DONE);
+    const auto history = batch.attempts(i);
+    ASSERT_EQ(history.size(), 1U);
+    if (history.front().program == 0) {
+      EXPECT_EQ(history.front().jobIndex, sizes.size());
+      EXPECT_EQ(history.front().programCount,
+                value(batch.job(sizes.size()).getNumPrograms()));
+      sizes.push_back(history.front().programCount);
+    }
+  }
+  EXPECT_EQ(sizes, (std::vector<size_t>{4, 3, 3}));
+  EXPECT_FALSE(succeeded(batch.resubmit(std::array<size_t, 1>{1}, true)));
+
+  // Reading again must visit only the missing result, on the original job.
+  std::array<size_t, 10> visits{};
+  const auto read = [&](size_t i, const qdmi::Job& job,
+                        size_t index) -> llvm::Error {
+    if (++visits[i] == 1 && i == 4) {
+      return qdmi::makeError(QDMI_ERROR_FATAL, "Read failed");
+    }
+    auto shots = job.getShots(index);
+    if (!shots) {
+      return shots.takeError();
+    }
+    const bool first = i == 0 || i == 4 || i == 7;
+    EXPECT_THAT(*shots,
+                testing::ElementsAre(first ? "10" : "11", first ? "01" : "00"));
+    return llvm::Error::success();
+  };
+  MQT_ASSERT_SUCCESS(batch.wait());
+  EXPECT_FALSE(succeeded(batch.collect(read, 2)));
+  MQT_ASSERT_SUCCESS(batch.collect(read, 2));
+  EXPECT_EQ(visits, (std::array<size_t, 10>{1, 1, 1, 1, 2, 1, 1, 1, 1, 1}));
+  MQT_ASSERT_SUCCESS(batch.cancel());
+}
+
+TEST(DeviceRegistrationTest, RejectedJobParametersLeaveInputsUnsubmitted) {
+  constexpr auto source = std::to_array("OPENQASM 3.0;");
+  const std::array<std::span<const std::byte>, 1> programs{
+      std::as_bytes(std::span(source)),
+  };
+  qdmi::Batch batch(sessionTestDevice(), programs, QDMI_PROGRAM_FORMAT_QASM3,
+                    {.seed = 42});
+  EXPECT_EQ(errorStatus([&] { return batch.submit(); }),
+            QDMI_ERROR_NOTSUPPORTED);
+  EXPECT_TRUE(batch.attempts(0).empty());
+  MQT_ASSERT_SUCCESS(batch.cancel());
+}
+
+TEST(DeviceRegistrationTest, KeepsAcceptedJobsAcrossAnUncertainSubmission) {
+  constexpr auto source = std::to_array("OPENQASM 3.0;");
+  const auto program =
+      [&](size_t shots) -> std::optional<qdmi::Batch::Program> {
+    return qdmi::Batch::Program{
+        std::as_bytes(std::span(source)),
+        QDMI_PROGRAM_FORMAT_QASM3,
+        shots,
+    };
+  };
+  const std::array programs{program(1), program(2), program(3)};
+  qdmi::Batch batch(sessionTestDevice(), programs,
+                    {.reservationId = "interrupted"}, 2);
+  EXPECT_EQ(errorStatus([&] { return batch.submit(); }), QDMI_ERROR_BADSTATE);
+  ASSERT_EQ(batch.numJobs(), 1U);
+  const auto* first = &batch.job(0);
+  const auto uncertain = batch.attempts(1).front();
+  EXPECT_FALSE(uncertain.jobIndex);
+  ASSERT_FALSE(uncertain.failures.empty());
+  EXPECT_EQ(uncertain.failures.front().stage, "submission");
+  EXPECT_TRUE(batch.attempts(2).empty());
+  MQT_ASSERT_SUCCESS(batch.submit());
+  EXPECT_FALSE(succeeded(batch.wait()));
+  EXPECT_EQ(batch.numJobs(), 2U);
+  EXPECT_EQ(&batch.job(0), first);
+  EXPECT_EQ(batch.attempts(2).back().status, QDMI_JOB_STATUS_DONE);
+  EXPECT_FALSE(succeeded(batch.resubmit(std::array<size_t, 1>{1})));
+  EXPECT_FALSE(succeeded(batch.cancel()));
+}
+
+TEST(DeviceRegistrationTest, ReplacesOnlyConfirmedFailures) {
+  constexpr auto source = std::to_array("OPENQASM 3.0;");
+  const auto bytes = std::as_bytes(std::span(source));
+  const std::array<std::span<const std::byte>, 3> programs{bytes, bytes, bytes};
+  constexpr auto format = QDMI_PROGRAM_FORMAT_QASM3;
+  qdmi::Batch batch(sessionTestDevice(), programs, format,
+                    {.shots = 1, .reservationId = "mixed"}, 1);
+  MQT_ASSERT_SUCCESS(batch.submit());
+  // An interrupted read must not start a replacement for another program.
+  EXPECT_FALSE(succeeded(batch.collect([](size_t, const qdmi::Job&, size_t) {
+    return llvm::createStringError(std::errc::operation_canceled,
+                                   "Interrupted");
+  })));
+  EXPECT_EQ(batch.numJobs(), 1U);
+  MQT_ASSERT_SUCCESS(batch.wait());
+  EXPECT_EQ(batch.numJobs(), 2U);
+  EXPECT_EQ(batch.attempts(0).size(), 1U);
+  EXPECT_EQ(batch.attempts(2).size(), 1U);
+  const auto history = batch.attempts(1);
+  ASSERT_EQ(history.size(), 2U);
+  EXPECT_EQ(history.front().status, QDMI_JOB_STATUS_FAILED);
+  ASSERT_EQ(history.front().failures.size(), 1U);
+  EXPECT_EQ(history.front().failures.front().stage, "execution");
+  EXPECT_EQ(history.back().status, QDMI_JOB_STATUS_DONE);
+  EXPECT_EQ(value(batch.job(1).getReservationId()), "mixed");
+  EXPECT_EQ(batch.retries(1), 1U);
+
+  // Refresh only the replaced input, then collect both jobs in parallel.
+  qdmi::Batch manual(sessionTestDevice(), programs, format,
+                     {.shots = 1, .reservationId = "mixed"});
+  MQT_ASSERT_SUCCESS(manual.submit());
+  MQT_ASSERT_SUCCESS(manual.resubmit(std::array<size_t, 1>{1}));
+  std::array<size_t, 3> reads{};
+  MQT_ASSERT_SUCCESS(manual.collect(
+      [&](size_t i, const qdmi::Job&, size_t program) {
+        reads.at(i) = program + 1;
+        return llvm::Error::success();
+      },
+      2));
+  EXPECT_EQ(reads, (std::array<size_t, 3>{1, 1, 3}));
+
+  // The same aggregate status without program outcomes authorizes no retry.
+  qdmi::Batch unknown(sessionTestDevice(), programs, format,
+                      {.shots = 1, .reservationId = "failed"}, 1);
+  MQT_ASSERT_SUCCESS(unknown.submit());
+  const auto message = llvm::toString(unknown.wait());
+  EXPECT_NE(message.find("session-job"), std::string::npos);
+  EXPECT_NE(message.find("FAILED with unknown outcomes for programs [0, 1, 2]"),
+            std::string::npos);
+  EXPECT_EQ(unknown.numJobs(), 1U);
+  EXPECT_FALSE(unknown.attempts(1).back().status);
+  constexpr std::array<size_t, 1> selected{1};
+  EXPECT_FALSE(succeeded(unknown.resubmit(selected)));
+  MQT_ASSERT_SUCCESS(unknown.resubmit(selected, true));
+  EXPECT_FALSE(succeeded(unknown.wait()));
+  EXPECT_FALSE(succeeded(unknown.wait()));
+  EXPECT_EQ(unknown.numJobs(), 3U);
+  EXPECT_EQ(unknown.retries(1), 1U);
 }
 
 TEST(DeviceRegistrationTest, RetrievesIndexedHistograms) {

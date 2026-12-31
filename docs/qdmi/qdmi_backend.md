@@ -216,8 +216,20 @@ try:
     result = job.result()
 except (JobSubmissionError, JobExecutionError) as error:
     job = error.job
-    entries = job.collect()
+    partial_results = job.collect()
 ```
+
+Explicit submission failures raise `JobSubmissionError`. A failure during
+`result()`, including an automatic replacement or final result assembly, raises
+`JobExecutionError`. Both exceptions retain the job. An assembly error applies
+to the whole batch.
+
+`job.submissions` lists each accepted job once. Each submission contains a
+native `handle` and the original `inputs` in program order. Use
+`job.attempts(i)` for the history of circuit `i`. Each attempt's `job_index`
+identifies its submission when known. `collect()` returns the individual
+experiment results in circuit order, with `None` for missing results.
+`job.read_errors` holds decoding exceptions from the last collection.
 
 After an interruption, `backend.last_job` retains the most recently prepared
 batch. `collect()` reads accepted work without starting executions. A repeated
@@ -345,6 +357,12 @@ without reserialization. Persist all three for cross-process recovery; a remote
 job ID alone cannot recover frontend outputs.
 
 ### Device-specific execution options
+
+Provider backends can set `min_shots` and `requires_output` to enforce their
+sampling requirements. `run` checks the shot count before consuming input and
+checks the output of each program before submitting its batch. The generic
+backend allows zero shots and programs without classical output bits. The device
+may still reject them.
 
 For a generic `QDMIBackend`, including one returned by discovery, pass a slot
 mapping with `backend.run(circuit, job_parameters=parameters)` or set the

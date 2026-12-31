@@ -11,10 +11,10 @@
 from __future__ import annotations
 
 __lazy_modules__ = {
+    "itertools",
     "mqt.core.mlir._pennylane",
     "mqt.core.mlir._qdmi",
     "mqt.core.plugins.pennylane.exceptions",
-    "mqt.core.qdmi",
     "numpy",
     "pennylane",
     "pennylane.measurements",
@@ -22,6 +22,8 @@ __lazy_modules__ = {
     "pennylane2.measurements",
 }
 
+from dataclasses import dataclass
+from itertools import islice
 from typing import TYPE_CHECKING, cast
 
 import numpy as np
@@ -31,8 +33,7 @@ from mqt.core.mlir._pennylane import samples
 from mqt.core.mlir._qdmi import Readout
 from mqt.core.plugins.pennylane import _USE_PENNYLANE2
 from mqt.core.plugins.pennylane.exceptions import PennyLaneExecutionError
-from mqt.core.plugins.qdmi_batch import Batch, BatchEntry, JobAttempt
-from mqt.core.qdmi import Job
+from mqt.core.plugins.qdmi_batch import BatchJob
 
 if TYPE_CHECKING or _USE_PENNYLANE2:
     from pennylane2 import math
@@ -42,20 +43,32 @@ else:
     from pennylane.measurements import CountsMP, ExpectationMP, ProbabilityMP, VarianceMP
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Sequence
 
     from pennylane2.core.measurements import SampleMeasurement
-    from pennylane2.core.qscript import QuantumScript
+    from pennylane2.core.shots import Shots
+    from pennylane2.measurements import MeasurementProcess
     from pennylane2.typing import Result, ResultBatch
     from pennylane2.wires import Wires
 
     from mqt.core.mlir import CompiledProgram
     from mqt.core.plugins.pennylane.device import QDMIDevice
+    from mqt.core.qdmi import Job
 
 __all__ = ["PennyLaneJob"]
 
 
-class PennyLaneJob(Batch[object]):
+@dataclass(slots=True)
+class PreparedTape:
+    """Keep the readout information needed after a tape has been consumed."""
+
+    wires: Wires
+    measurements: tuple[MeasurementProcess, ...]
+    shots: Shots
+    program: CompiledProgram | None = None
+
+
+class PennyLaneJob(BatchJob[object]):
     """Retain results and attempts for one preprocessed device batch.
 
     Obtain this handle through ``device.last_job`` or an execution error's
@@ -68,76 +81,40 @@ class PennyLaneJob(Batch[object]):
     def __init__(
         self,
         device: QDMIDevice,
-        prepared: Sequence[tuple[CompiledProgram | None, Iterable[int]]],
-        tapes: Sequence[QuantumScript],
+        tapes: Sequence[PreparedTape],
         *,
         single: bool,
-        max_retries: int,
-        collection_threads: int,
     ) -> None:
         """Snapshot prepared programs and shot partitions before the first submission."""
         self._device = device
-        self._context = device._context  # ruff:ignore[private-member-access] Use the device context that prepared the programs.
-        # Snapshot only the measurements and shot partitions needed for readout.
-        self._tapes = tuple(tape.copy(operations=()) for tape in tapes)
-        self._wires: list[Wires] = []
+        context = device._context  # ruff:ignore[private-member-access] Use the device context that prepared the programs.
+        self._tapes = tapes
+        self._new_batch = bool(tapes)
         self._single = single
-        self._prepared: list[tuple[CompiledProgram | None, int, int]] = []
-        entries: list[BatchEntry[object]] = []
-        groups = []
-        for index, (tape, (program, copies)) in enumerate(zip(tapes, prepared, strict=True)):
-            self._wires.append(device._tape_wires(tape))  # ruff:ignore[private-member-access] Match the compiled tape wire order.
-            program_format = program.program_format if program is not None else None
-            for copy, shots in enumerate(copies):
-                attempts = ()
-                if program is None:
-                    attempts = (JobAttempt(status=Job.Status.DONE, result=self._local_result(index, shots)),)
-                self._prepared.append((program, shots, index))
-                entries.append(BatchEntry(index, copy, attempts))
-                groups.append((program_format, shots))
-        super().__init__(
-            entries,
-            seed=self._context.reserve_seeds(len(self._prepared)),
-            group_by=groups,
-            max_retries=max_retries,
-            collection_threads=collection_threads,
+        self._copies = [(tape, shots) for tape in tapes for shots in tape.shots]
+        batch = context.tape_batch(
+            ((tape.program, shots) for tape, shots in self._copies),
+            max_retries=device._max_retries,  # ruff:ignore[private-member-access] Validated by the device.
         )
+        super().__init__(batch, device._collection_threads)  # ruff:ignore[private-member-access] Validated by the device.
+        for i, (tape, shots) in enumerate(self._copies):
+            if tape.program is None:
+                self._results[i] = self._local_result(tape, shots)
+
+    @property
+    def programs(self) -> tuple[CompiledProgram | None, ...]:
+        """One program per tape before shot expansion, or None for a local result."""
+        return tuple(tape.program for tape in self._tapes)
 
     @override
-    def _submission_error(self, message: str) -> PennyLaneExecutionError:
+    def _error(self, message: str, *, submission: bool) -> PennyLaneExecutionError:
         return PennyLaneExecutionError(message, job=self)
 
-    _execution_error = _submission_error
-
-    def _program(self, index: int) -> CompiledProgram:
-        program = self._prepared[index][0]
-        assert program is not None
-        return program
-
-    @override
-    def _submit_programs(self, indices: Sequence[int]) -> Job | None:
-        _, shots, _ = self._prepared[indices[0]]
-        return self._context.try_submit(
-            [self._program(index) for index in indices],
-            shots,
-            seed=self._seed_for(indices[0]),
-        )
-
-    @override
-    def _supports_programs(self, indices: Sequence[int]) -> bool:
-        _, shots, _ = self._prepared[indices[0]]
-        return self._context.supports(
-            self._program(indices[0]).program_format,
-            len(indices),
-            shots,
-            seed=self._seed_for(indices[0]),
-        )
-
-    def _local_result(self, tape_index: int, shots: int) -> object:
-        wires = self._wires[tape_index]
+    def _local_result(self, tape: PreparedTape, shots: int) -> object:
+        wires = tape.wires
         measured = []
         samples = None
-        for measurement in self._tapes[tape_index].measurements:
+        for measurement in tape.measurements:
             if type(measurement) is CountsMP:
                 selected = measurement.wires or wires
                 measured.append(self._counts(measurement, selected, {"0" * len(selected): shots}))
@@ -162,28 +139,31 @@ class PennyLaneJob(Batch[object]):
         processor = measurement if measurement.wires else CountsMP(wires=wires, all_outcomes=measurement.all_outcomes)
         return processor.process_counts(counts, wires)
 
-    def _process_samples(self, tape_index: int, values: np.ndarray) -> object:
+    @staticmethod
+    def _process_samples(tape: PreparedTape, values: np.ndarray) -> object:
         measured = tuple(
-            cast("SampleMeasurement", measurement).process_samples(values, self._wires[tape_index])
-            for measurement in self._tapes[tape_index].measurements
+            cast("SampleMeasurement", measurement).process_samples(values, tape.wires)
+            for measurement in tape.measurements
         )
         return measured[0] if len(measured) == 1 else measured
 
     @override
     def _readout(self, index: int, job: Job, program_index: int) -> object:
-        _, shots, tape_index = self._prepared[index]
-        tape = self._tapes[tape_index]
-        wires = self._wires[tape_index]
+        tape, shots = self._copies[index]
+        measurements = tape.measurements
+        wires = tape.wires
         width = len(wires)
-        layout = self._program(index).result_layout
+        program = tape.program
+        assert program is not None
+        layout = program.result_layout
         if not all(
             type(m) in {CountsMP, ProbabilityMP} or (type(m) in {ExpectationMP, VarianceMP} and bool(m.wires))
-            for m in tape.measurements
+            for m in measurements
         ):
-            return self._process_samples(tape_index, samples(job, width, shots, program_index, layout))
+            return self._process_samples(tape, samples(job, width, shots, program_index, layout))
         readout = Readout(job, width, shots, program_index, layout)
         measured = []
-        for measurement in tape.measurements:
+        for measurement in measurements:
             selection = measurement.wires or wires
             if type(measurement) is CountsMP:
                 counts = readout.counts() if selection == wires else readout.counts(wires.indices(selection))
@@ -201,13 +181,26 @@ class PennyLaneJob(Batch[object]):
         return measured[0] if len(measured) == 1 else tuple(measured)
 
     @override
-    def _record_submission(self, indices: Sequence[int]) -> None:
-        self._device._submitted_jobs += 1  # ruff:ignore[private-member-access] Update the device's read-only total.
-        if self._device.tracker.active:
-            self._device.tracker.update(
-                executions=len(indices), shots=sum(self._prepared[index][1] for index in indices)
-            )
-            self._device.tracker.record()
+    def _record_submissions(self, first: int) -> None:
+        end = self._batch.num_jobs
+        self._device._submitted_jobs += end - first  # ruff:ignore[private-member-access] Update the device's read-only total.
+        tracker = self._device.tracker
+        new_batch, self._new_batch = self._new_batch, False
+        if not tracker.active:
+            return
+
+        def record(**values: int) -> None:
+            try:
+                tracker.update(**values)
+                tracker.record()
+            except Exception as exc:
+                raise PennyLaneExecutionError(str(exc), job=self) from exc
+
+        if new_batch:
+            record(batches=1, batch_len=len(self._tapes))
+        for job in range(first, end):
+            indices = self._batch.inputs(job)
+            record(executions=len(indices), shots=self._copies[indices[0]][1] * len(indices))
 
     def result(self) -> Result | ResultBatch:
         """Collect, retry confirmed failures, and assemble the device's usual output.
@@ -219,14 +212,11 @@ class PennyLaneJob(Batch[object]):
         Returns:
             Measurement results for the preprocessed input tapes.
         """
-        self._complete()
-        tape_results: list[list[object]] = [[] for _ in self._tapes]
-        for entry in self.entries:
-            assert entry.result is not None
-            tape_results[entry.input_index].append(entry.result)
+        self._collect()
+        copies = iter(self._results)
         results = tuple(
-            tuple(samples) if tape.shots.has_partitioned_shots else samples[0]
-            for tape, samples in zip(self._tapes, tape_results, strict=True)
+            tuple(islice(copies, tape.shots.num_copies)) if tape.shots.has_partitioned_shots else next(copies)
+            for tape in self._tapes
         )
         if self._single:
             return cast("Result", results[0])

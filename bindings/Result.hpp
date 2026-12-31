@@ -12,6 +12,7 @@
 
 #include "nanobind/nanobind.h"
 
+#include "llvm-c/Error.h"
 #include "llvm/Support/Error.h"
 
 #include <functional>
@@ -20,13 +21,22 @@
 #include <utility>
 
 namespace mqt::bindings {
+/// Consume the error and report whether the operation failed.
+inline bool consumeFailure(llvm::Error error) {
+  if (!error) {
+    return false;
+  }
+  // Keep LLVM's inline handlers out of nanobind's RTTI-enabled code.
+  LLVMConsumeError(llvm::wrap(std::move(error)));
+  return true;
+}
+
 /// Raise the Python exception matching an owned native error.
 [[noreturn]] inline void raiseError(llvm::Error error) {
   std::error_code code;
   llvm::visitErrors(error, [&](const llvm::ErrorInfoBase& info) {
     code = info.convertToErrorCode();
   });
-  // Consume inside LLVM, whose RTTI setting may differ from nanobind's.
   const auto message = llvm::toString(std::move(error));
   const nanobind::gil_scoped_acquire acquire;
   if (code == std::errc::invalid_argument) {

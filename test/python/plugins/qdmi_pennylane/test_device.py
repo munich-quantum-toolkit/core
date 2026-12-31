@@ -21,15 +21,14 @@ from typing_extensions import override
 
 from mqt.core import UntestedVersionWarning
 from mqt.core.mlir import CompilationOptions, QCProgram, TargetEnvironment, serialize_program
-from mqt.core.qdmi import Job as QDMIJobHandle
 from mqt.core.qdmi import ProgramFormat, open_ddsim_device
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+    from pathlib import Path
 
     from pennylane2.measurements import SampleMP
 
-    from mqt.core.mlir import CompiledProgram
     from mqt.core.plugins.pennylane import QDMIDevice
     from mqt.core.typing import QDMISessionParameters
 
@@ -109,10 +108,6 @@ def test_compiles_only_requested_wires(ddsim_device: partial[QDMIDevice], *, all
     result = device.execute(tape)
     expected = [0] * 7 + [1] if all_wires else [1]
     np.testing.assert_array_equal(result, np.tile(expected, (2, 1)))
-    assert device.last_job is not None
-    entry = device.last_job.entries[0]
-    assert isinstance(entry.result, np.ndarray)
-    assert entry.result.shape == (2, 8 if all_wires else 1)
 
 
 def test_forwards_device_seed(ddsim_device: partial[QDMIDevice]) -> None:
@@ -121,9 +116,7 @@ def test_forwards_device_seed(ddsim_device: partial[QDMIDevice]) -> None:
 
     tape = QuantumScript([ops.Hadamard(0)], [qp.sample(wires=[0, 1])], shots=64)
     job = ddsim_device(wires=2, seed=42).submit(tape)
-    handle = job.entries[0].attempts[0].handle
-    assert handle is not None
-    assert handle.seed == 42
+    assert job.submissions[0].handle.seed == 42
 
 
 def test_submit_exposes_native_jobs_before_collection(ddsim_device: partial[QDMIDevice]) -> None:
@@ -136,14 +129,10 @@ def test_submit_exposes_native_jobs_before_collection(ddsim_device: partial[QDMI
         QuantumScript([ops.X(1)], [qp.sample(wires=[1, 0])], shots=3),
     )
     with qp.Tracker(device) as tracker:
-        job = device.submit(tapes)
+        job = device.submit(iter(tapes))
         assert device.last_job is job
-        assert len(job.entries) == 4
-        assert all(entry.result is None for entry in job.entries)
-        for entry in job.entries:
-            handle = entry.attempts[0].handle
-            assert handle is not None
-            assert handle.id
+        assert [s.inputs for s in job.submissions] == [[0, 2], [1, 3]]
+        assert all(s.handle.id for s in job.submissions)
         assert device.submitted_jobs == 2
         results = job.result()
     assert tracker.totals == {"batches": 1, "batch_len": 2, "executions": 4, "shots": 10}
@@ -162,8 +151,8 @@ def test_submit_retains_measurement_wires(ddsim_device: partial[QDMIDevice]) -> 
     assert job.result() == {"1": 3}
 
 
-def test_tracker_cannot_submit_pending_shot_copy(ddsim_device: partial[QDMIDevice]) -> None:
-    """Keep accepted work and allow recovery after a tracker tries to submit the next group."""
+def test_tracker_cannot_reenter_submission(ddsim_device: partial[QDMIDevice]) -> None:
+    """Keep accepted work and allow recovery after a tracker reenters submission."""
     from mqt.core.plugins.pennylane import PennyLaneExecutionError
 
     from .sdk import QuantumScript, ops, qp
@@ -172,14 +161,15 @@ def test_tracker_cannot_submit_pending_shot_copy(ddsim_device: partial[QDMIDevic
     tape = QuantumScript([ops.X(0)], [qp.counts(wires=[0])], shots=[2, 3])
 
     def submit_next(**_kwargs: object) -> None:
-        if device.submitted_jobs == 1:
+        if device.submitted_jobs:
             assert device.last_job is not None
-            device.last_job.submit([1])
+            device.last_job.submit()
 
-    with qp.Tracker(device, callback=submit_next), pytest.raises(PennyLaneExecutionError, match="already in progress"):
+    with qp.Tracker(device, callback=submit_next), pytest.raises(PennyLaneExecutionError) as caught:
         device.submit(tape)
     job = device.last_job
     assert job is not None
+    assert caught.value.job is job
     job.submit()
     assert job.result() == ({"1": 2}, {"1": 3})
     assert device.submitted_jobs == 2
@@ -209,33 +199,14 @@ def test_submitted_jobs_accumulate_across_batches(ddsim_device: partial[QDMIDevi
     assert device.submitted_jobs == 4
 
 
-@pytest.mark.parametrize("max_retries", [0, 3])
-def test_retry_shot_copies_preserves_order_and_tracking(
-    ddsim_device: partial[QDMIDevice], monkeypatch: pytest.MonkeyPatch, max_retries: int
+def test_shot_copies_preserve_order_and_tracking(
+    ddsim_device: partial[QDMIDevice], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Inject one failed job while retaining real compiled programs and jobs."""
-    from mqt.core.plugins.pennylane import PennyLaneExecutionError
-
+    """Restore permuted wires across shot copies and track each native job."""
     from .sdk import QuantumScript, ops, qp
 
-    original_check = QDMIJobHandle.check
-    failed: QDMIJobHandle | None = None
-
-    def check(job: QDMIJobHandle) -> QDMIJobHandle.Status:
-        nonlocal failed
-        if failed is None:
-            failed = job
-        if job is failed:
-            return QDMIJobHandle.Status.FAILED
-        return original_check(job)
-
-    monkeypatch.setattr(QDMIJobHandle, "check", check)
     wires = ["left", "idle", "right"]
-    device = ddsim_device(
-        wires=wires,
-        max_retries=max_retries,
-        program_format=ProgramFormat.QASM3,
-    )
+    device = ddsim_device(wires=wires, program_format=ProgramFormat.QASM3)
     program = serialize_program(
         QCProgram.from_openqasm_str("""
             OPENQASM 3.0;
@@ -250,29 +221,18 @@ def test_retry_shot_copies_preserves_order_and_tracking(
     )
     assert program.result_layout is not None
     assert program.result_layout.bits == [2, 1, 0]
-    monkeypatch.setattr(device, "prepare_program", lambda _tape: program)
+
+    monkeypatch.setattr("mqt.core.mlir._pennylane.Context.compile", lambda *_: program)
     tape = QuantumScript([ops.X("right")], [qp.sample(wires=["right", "left", "idle"])], shots=[2, 3, 4])
 
     with qp.Tracker(device) as tracker:
-        if max_retries:
-            result = device.execute(tape)
-        else:
-            job = device.submit(tape)
-            with pytest.raises(PennyLaneExecutionError) as caught:
-                job.result()
-            assert caught.value.job is device.last_job
-            assert device.last_job is not None
-            device.last_job.resubmit([0])
-            result = device.last_job.result()
+        result = device.execute(tape)
     reference = qp.device("default.qubit", wires=wires)
     (expected,) = qp.execute((tape,), reference, diff_method=None)
     for actual, oracle in zip(result, expected, strict=True):
         np.testing.assert_array_equal(actual, oracle)
-    assert device.submitted_jobs == 4
-    assert tracker.totals == {"batches": 1, "batch_len": 1, "executions": 4, "shots": 11}
-    assert device.last_job is not None
-    assert [(entry.input_index, entry.shot_index) for entry in device.last_job.entries] == [(0, 0), (0, 1), (0, 2)]
-    assert device.last_job.entries[0].automatic_retries == int(bool(max_retries))
+    assert device.submitted_jobs == 3
+    assert tracker.totals == {"batches": 1, "batch_len": 1, "executions": 3, "shots": 9}
 
 
 @pytest.mark.parametrize("compiled", [False, True])
@@ -301,35 +261,45 @@ def test_openqasm2_execution(
     assert "Execution time report" in capfd.readouterr().err
 
 
-def test_subclass_observes_each_compiled_program() -> None:
-    """An override of prepare_program sees each tape's program in batch order."""
-    from mqt.core.plugins.pennylane import QDMIDevice
-
+def test_prepared_job_exposes_compiled_programs(ddsim_device: partial[QDMIDevice]) -> None:
+    """Inspect one program per tape before any provider jobs are created."""
     from .sdk import QuantumScript, ops, qp
 
-    class RecordingDevice(QDMIDevice):
-        programs: list[CompiledProgram | None]
-
-        @override
-        def prepare_program(self, tape: QuantumScript) -> CompiledProgram | None:
-            program = super().prepare_program(tape)
-            self.programs.append(program)
-            return program
-
-    device = RecordingDevice(device=open_ddsim_device(16), wires=2)
-    device.programs = []
+    device = ddsim_device(wires=2)
     tapes = (
         QuantumScript([ops.X(1)], [qp.sample(wires=[1, 0])], shots=2),
         QuantumScript([], [qp.sample(wires=[0])], shots=2),
         QuantumScript([ops.X(0)], [qp.sample(wires=[0])], shots=3),
     )
-    results = device.execute(tapes)
+    job = device.prepare(tapes)
+    assert not job.submissions
+    assert [program and program.result_width for program in job.programs] == [2, None, 1]
+    assert all(program.payload for program in job.programs if program)
+    with qp.Tracker(device) as tracker:
+        job.submit([0])
+        job.submit()
+    assert tracker.totals == {"batches": 1, "batch_len": 3, "executions": 2, "shots": 5}
     expected = qp.execute(tapes, qp.device("default.qubit", wires=2), diff_method=None)
-    for actual, oracle in zip(results, expected, strict=True):
+    for actual, oracle in zip(job.result(), expected, strict=True):
         np.testing.assert_array_equal(actual, oracle)
-    assert [program and program.result_width for program in device.programs] == [2, None, 1]
-    assert all(program.payload for program in device.programs if program)
     assert device.submitted_jobs == 2
+
+
+def test_single_tape_trace(ddsim_device: partial[QDMIDevice], tmp_path: Path) -> None:
+    """A second tape cannot overwrite the trace of the first."""
+    from mqt.core.plugins.pennylane import PennyLaneValidationError
+
+    from .sdk import QuantumScript, ops, qp
+
+    path = tmp_path / "trace.json"
+    device = ddsim_device(wires=1, compile_options=CompilationOptions(trace_file=path))
+    tape = QuantumScript([ops.X(0)], [qp.sample(wires=0)], shots=1)
+    device.prepare([tape])
+    trace = path.read_bytes()
+    assert trace
+    with pytest.raises(PennyLaneValidationError, match="trace_file"):
+        device.prepare([tape, tape])
+    assert path.read_bytes() == trace
 
 
 def test_catalyst_patch_does_not_warn(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -388,7 +358,8 @@ def test_local_results_need_no_provider_job(ddsim_device: partial[QDMIDevice]) -
         np.testing.assert_array_equal(samples, np.zeros((shots, 2)))
     assert device.submitted_jobs == 0
     assert device.last_job is not None
-    assert all(entry.result is not None for entry in device.last_job.entries)
+    assert not device.last_job.submissions
+    assert all(result is not None for result in device.last_job.collect())
 
 
 def test_aggregate_readout_preserves_wires_and_shot_partitions(ddsim_device: partial[QDMIDevice]) -> None:
@@ -414,10 +385,8 @@ def test_aggregate_readout_preserves_wires_and_shot_partitions(ddsim_device: par
     actual = batch.result()
     (expected,) = qp.execute((tape,), qp.device("default.qubit", wires=wires), diff_method=None)
     np.testing.assert_equal(actual, expected)
-    np.testing.assert_equal([entry.result for entry in batch.entries], actual)
-    retained = batch.entries[0].result
+    np.testing.assert_equal(batch.collect(), actual)
     np.testing.assert_equal(batch.result(), actual)
-    assert batch.collect()[0].result is retained
 
     counts_tape = tape.copy(measurements=[qp.counts(all_outcomes=True)])
     (counts,) = device.execute((counts_tape,))

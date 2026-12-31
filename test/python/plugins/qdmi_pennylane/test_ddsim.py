@@ -57,7 +57,7 @@ def test_seed_streams_do_not_depend_on_batching(shots: list[int]) -> None:
         QuantumScript([ops.Hadamard(wire) for wire in range(3)], [qp.sample(wires=range(3))], shots=count)
         for count in shots
     ]
-    batched = DDSIMDevice(wires=3, seed=2**32 - 1)
+    batched = DDSIMDevice(wires=3, seed=2**32 - 1, collection_threads=2)
     split = DDSIMDevice(wires=3, seed=2**32 - 1)
 
     expected = [np.asarray(result) for result in batched.execute(tapes)]
@@ -80,9 +80,8 @@ def test_seed_validation(seed: object) -> None:
         DDSIMDevice(wires=1, seed=cast("int", seed))
 
 
-@pytest.mark.parametrize("max_retries", [0, 1])
-def test_seeded_shot_copies_retain_streams_on_retry(monkeypatch: pytest.MonkeyPatch, max_retries: int) -> None:
-    """Retry nonconsecutive copies without changing their samples or later streams."""
+def test_seeded_shot_copies_keep_streams_in_subsets() -> None:
+    """Submitting nonconsecutive copies preserves samples and later streams."""
     from mqt.core.plugins.pennylane import DDSIMDevice
 
     from .sdk import QuantumScript, ops, qp
@@ -90,30 +89,11 @@ def test_seeded_shot_copies_retain_streams_on_retry(monkeypatch: pytest.MonkeyPa
     tape = QuantumScript([ops.Hadamard(0)], [qp.sample(wires=0)], shots=[(64, 3)])
     reference = DDSIMDevice(wires=1, seed=17)
     expected = reference.execute(tape)
-    device = DDSIMDevice(wires=1, seed=17, max_retries=max_retries)
-    batch = device.submit(tape)
-    np.testing.assert_array_equal(device.execute(tape), reference.execute(tape))
-    failed = batch.entries[0].attempts[0].handle
-    assert failed is not None
-    assert failed.wait()
-    original_check = Job.check
-    original_status = Job.get_program_status
-
-    def check(job: Job) -> Job.Status:
-        return Job.Status.FAILED if job is failed else original_check(job)
-
-    def status(job: Job, program_index: int = 0) -> Job.Status | None:
-        if job is failed and program_index in {0, 2}:
-            return Job.Status.FAILED
-        return original_status(job, program_index)
-
-    monkeypatch.setattr(Job, "check", check)
-    monkeypatch.setattr(Job, "get_program_status", status)
-    if not max_retries:
-        batch.collect()
-        batch.resubmit([2, 0])
+    device = DDSIMDevice(wires=1, seed=17)
+    batch = device.prepare(tape)
+    batch.submit([2, 0])
+    batch.submit()
     np.testing.assert_array_equal(batch.result(), expected)
-    assert [len(entry.attempts) for entry in batch.entries] == [2, 1, 2]
     np.testing.assert_array_equal(device.execute(tape), reference.execute(tape))
 
 
@@ -643,10 +623,7 @@ def test_postprocessor_recovers_forward_measurements(monkeypatch: pytest.MonkeyP
     batch = device.last_job
     assert batch is not None
     submitted = device.submitted_jobs
-    first_result = batch.entries[0].result
-    assert first_result is not None
     recovered = postprocess(batch.result())[0]
     np.testing.assert_equal(recovered, expected)
     assert device.submitted_jobs == submitted
-    assert batch.entries[0].result is first_result
     assert reads.count(reads[0]) == 1

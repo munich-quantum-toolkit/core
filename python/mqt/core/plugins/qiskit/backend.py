@@ -23,11 +23,9 @@ __lazy_modules__ = {
     "mqt.core.plugins.qiskit.job",
     "mqt.core.plugins.qiskit.sampler",
     "mqt.core.qdmi.builtin_driver",
-    "numbers",
     "qiskit.circuit",
 }
 
-from numbers import Integral
 from typing import TYPE_CHECKING, Any, cast, overload
 
 from qiskit.circuit import Parameter, QuantumCircuit
@@ -93,6 +91,12 @@ class QDMIBackend(BackendV2):
 
         >>> backend = QDMIBackend.from_device_id("mqt.ddsim.default")
     """
+
+    min_shots: ClassVar[int] = 0
+    """Minimum shot count accepted by this provider."""
+
+    requires_output: ClassVar[bool] = False
+    """Whether every program must have at least one classical output bit."""
 
     _options: Options
     _job_options: ClassVar[Mapping[str, object]] = {"job_parameters": None}
@@ -287,7 +291,7 @@ class QDMIBackend(BackendV2):
     @override
     def run(
         self,
-        run_input: QuantumCircuit | CompiledProgram | Sequence[QuantumCircuit | CompiledProgram],
+        run_input: QuantumCircuit | CompiledProgram | Iterable[QuantumCircuit | CompiledProgram],
         parameter_values: Sequence[ParametersType | None] | None = None,
         **options: Any,
     ) -> QDMIJob:
@@ -299,12 +303,13 @@ class QDMIBackend(BackendV2):
         it does not change the compiled quantum operations or placement.
 
         Args:
-            run_input: Native circuits or compiled programs, individually or in a sequence.
+            run_input: Native circuits or compiled programs, individually or in an iterable.
             parameter_values: Optional parameter values to bind to the circuits. If provided, must be a sequence
                 with one entry per circuit or compiled program. For a circuit, supply a mapping from parameters to
                 values or a sequence of values in circuit parameter order. Use ``None`` for a compiled program.
             **options: Execution options: nonnegative integer ``shots`` and ``max_retries``,
                 positive integer ``collection_threads``, and boolean ``memory``.
+                Some devices require positive shots or at least one classical output bit.
                 Memory requires genuine QDMI SHOTS results. Supporting devices accept
                 ``seed_simulator`` for reproducible sampling.
                 Devices with reservation support accept ``reservation_id`` for the whole run.
@@ -345,17 +350,6 @@ class QDMIBackend(BackendV2):
         self.last_job = None
         circuits = [run_input] if isinstance(run_input, (QuantumCircuit, CompiledProgram)) else run_input
 
-        if not circuits:
-            msg = "No circuits provided to run. At least one circuit is required."
-            raise CircuitValidationError(msg)
-
-        if parameter_values is not None and len(parameter_values) != len(circuits):
-            msg = (
-                f"Length of parameter_values ({len(parameter_values)}) must match "
-                f"the number of circuits ({len(circuits)})"
-            )
-            raise CircuitValidationError(msg)
-
         options = {**self._options, **options}
         unsupported = options.keys() - self._supported_options
         reservation_id = options.pop("reservation_id", None)
@@ -367,14 +361,7 @@ class QDMIBackend(BackendV2):
             msg = f"Unsupported execution options: {', '.join(sorted(unsupported))}"
             raise CircuitValidationError(msg)
 
-        shots_opt = options.pop("shots")
-        if not isinstance(shots_opt, Integral) or isinstance(shots_opt, bool):
-            msg = f"Invalid 'shots' value: {shots_opt!r}"
-            raise CircuitValidationError(msg)
-        shots = int(shots_opt)
-        if shots < 0:
-            msg = f"'shots' must be >= 0, got {shots}"
-            raise CircuitValidationError(msg)
+        shots = validate_limit("shots", options.pop("shots"), self.min_shots, CircuitValidationError)
         memory = options.pop("memory")
         if not isinstance(memory, bool):
             msg = f"Invalid 'memory' value: {memory!r}"
@@ -390,10 +377,14 @@ class QDMIBackend(BackendV2):
             )
         except (TypeError, ValueError) as exc:
             raise CircuitValidationError(str(exc)) from exc
+
         prepared_programs: list[CompiledProgram] = []
         # Prepare every circuit before submitting any job, so validation cannot leave a partial batch.
 
         for idx, circuit in enumerate(circuits):
+            if parameter_values is not None and idx >= len(parameter_values):
+                msg = "Length of parameter_values must match the number of circuits."
+                raise CircuitValidationError(msg)
             if isinstance(circuit, CompiledProgram):
                 if parameter_values is not None and parameter_values[idx] is not None:
                     msg = "Parameter bindings do not apply to compiled programs."
@@ -434,6 +425,13 @@ class QDMIBackend(BackendV2):
             except Exception as exc:
                 msg = f"Failed to serialize circuit {idx}: {exc}"
                 raise TranslationError(msg) from exc
+
+        if not prepared_programs:
+            msg = "No circuits provided to run. At least one circuit is required."
+            raise CircuitValidationError(msg)
+        if parameter_values is not None and len(parameter_values) != len(prepared_programs):
+            msg = "Length of parameter_values must match the number of circuits."
+            raise CircuitValidationError(msg)
 
         job = QDMIJob(
             self,

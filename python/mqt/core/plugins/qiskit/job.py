@@ -17,6 +17,7 @@ __lazy_modules__ = {
     "mqt.core.mlir._qiskit",
     "mqt.core.plugins.qiskit.exceptions",
     "mqt.core.qdmi",
+    "numbers",
     "qiskit.result",
     "qiskit.result.models",
     "uuid",
@@ -26,6 +27,7 @@ import datetime as dt
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from functools import lru_cache
+from numbers import Integral
 from os import getpid
 from typing import TYPE_CHECKING, Any, TypeVar
 from uuid import uuid4
@@ -37,8 +39,8 @@ from qiskit.result.models import ExperimentResult, ExperimentResultData
 from typing_extensions import override
 
 from mqt.core.mlir._qiskit import ResultDecodingError, readout
-from mqt.core.plugins.qdmi_batch import Batch, BatchEntry, FailureStage
-from mqt.core.plugins.qiskit.exceptions import JobExecutionError, JobSubmissionError
+from mqt.core.plugins.qdmi_batch import BatchJob, validate_limit
+from mqt.core.plugins.qiskit.exceptions import CircuitValidationError, JobExecutionError, JobSubmissionError
 from mqt.core.qdmi import Job as QDMIJobHandle
 
 if TYPE_CHECKING:
@@ -124,7 +126,7 @@ def batch_job(
     return PrimitiveJob(evaluate)
 
 
-class QDMIJob(Batch["ExperimentResult"], JobV1):
+class QDMIJob(BatchJob["ExperimentResult"], JobV1):
     """Qiskit job wrapping one or more QDMI jobs.
 
     This class handles both single-circuit and multi-circuit execution,
@@ -162,6 +164,7 @@ class QDMIJob(Batch["ExperimentResult"], JobV1):
 
         Raises:
             ValueError: If programs are empty or incompatible with the backend, or a limit is invalid.
+            CircuitValidationError: If the shot count or program output violates backend requirements.
             JobError: If outputs cannot form Qiskit results or have inconsistent widths.
         """
         if not programs:
@@ -169,87 +172,63 @@ class QDMIJob(Batch["ExperimentResult"], JobV1):
             raise ValueError(msg)
         JobV1.__init__(self, backend=backend, job_id="")
         self._backend: QDMIBackend = backend
-        self._programs = tuple(programs)
-        self._context = backend._context  # ruff:ignore[private-member-access] Shared native execution context.
+        programs = tuple(programs)
+        context = backend._context  # ruff:ignore[private-member-access] Shared native execution context.
         if job_parameters is not None or reservation_id is not None:
-            self._context = self._context.with_parameters(job_parameters, reservation_id=reservation_id)
-        for program in self._programs:
-            if program.result_width is None:
-                msg = "Qiskit results require Boolean or classical-bit outputs."
-                raise JobError(msg)
-        self._headers: list[dict[str, Any]] = [
-            getattr(
-                program,
-                "_qiskit_header",
-                {
-                    "name": f"circuit-{index}",
-                    "memory_slots": program.result_width,
-                    "creg_sizes": [["c", program.result_width]] if bool(program.result_width) else [],
-                    "metadata": {},
-                },
-            )
-            for index, program in enumerate(self._programs)
-        ]
-        self._shots = shots
+            context = context.with_parameters(job_parameters, reservation_id=reservation_id)
+        self._shots = validate_limit("shots", shots, backend.min_shots, CircuitValidationError)
         self._memory = memory
         self._result: Result | None = None
-        self._result_layouts = tuple(program.result_layout for program in self._programs)
-        for header, layout in zip(self._headers, self._result_layouts, strict=True):
+        self._headers: list[dict[str, Any]] = []
+        self._result_layouts = []
+        for index, program in enumerate(programs):
+            width = program.result_width
+            if width is None:
+                msg = "Qiskit results require Boolean or classical-bit outputs."
+                raise JobError(msg)
+            if width == 0 and backend.requires_output:
+                msg = "The program needs at least one classical bit for measured output."
+                raise CircuitValidationError(msg)
+            header = getattr(program, "_qiskit_header", None)
+            if header is None:
+                header = {
+                    "name": f"circuit-{index}",
+                    "memory_slots": width,
+                    "creg_sizes": [["c", width]] if width else [],
+                    "metadata": {},
+                }
+            layout = program.result_layout
             if layout is not None and len(layout.bits) != header["memory_slots"]:
                 msg = "Serialized result layout does not match the circuit's classical width."
                 raise JobError(msg)
-        self._destinations = self._context.prepare(self._programs)
-        super().__init__(
-            [BatchEntry(i) for i in range(len(programs))],
-            seed=seed,
-            group_by=[program.program_format for program in self._programs],
-            max_retries=max_retries,
-            collection_threads=collection_threads,
+            self._headers.append(header)
+            self._result_layouts.append(layout)
+        if seed is not None:
+            if not isinstance(seed, Integral) or not 0 <= seed < 2**32:
+                msg = "The base seed must be None or an unsigned 32-bit integer."
+                raise ValueError(msg)
+            seed = int(seed)
+        batch = context.batch(
+            programs, self._shots, seed=seed, max_retries=validate_limit("max_retries", max_retries, 0)
         )
+        super().__init__(batch, validate_limit("collection_threads", collection_threads, 1))
 
     @override
-    def _submission_error(self, message: str) -> JobSubmissionError:
-        return JobSubmissionError(message, job=self)
-
-    @override
-    def _execution_error(self, message: str) -> JobExecutionError:
-        return JobExecutionError(message, job=self)
-
-    @override
-    def _submit_programs(self, indices: Sequence[int]) -> QDMIJobHandle | None:
-        programs = [self._programs[index] for index in indices]
-        return self._context.try_submit(
-            programs,
-            self._shots,
-            destination=self._destinations[programs[0].program_format],
-            seed=self._seed_for(indices[0]),
-        )
-
-    @override
-    def _supports_programs(self, indices: Sequence[int]) -> bool:
-        program_format = self._programs[indices[0]].program_format
-        return self._context.supports(
-            program_format,
-            len(indices),
-            self._shots,
-            seed=self._seed_for(indices[0]),
-        )
+    def _error(self, message: str, *, submission: bool) -> JobSubmissionError | JobExecutionError:
+        return (JobSubmissionError if submission else JobExecutionError)(message, job=self)
 
     @override
     def job_id(self) -> str:
-        """Return the first entry's earliest accepted remote job ID.
-
-        The ID is queried on demand and stays unchanged across replacements.
+        """Return the first accepted job ID, queried on demand.
 
         Raises:
-            JobExecutionError: If the first entry has no job handle.
+            JobExecutionError: If no submission has been accepted.
         """
         if not self._job_id:
-            handle = next((attempt.handle for attempt in self.entries[0].attempts if attempt.handle is not None), None)
-            if handle is None:
-                msg = "The first batch entry has no job handle."
+            if not self._batch.num_jobs:
+                msg = "The batch has no accepted jobs."
                 raise JobExecutionError(msg, job=self)
-            self._job_id = handle.id
+            self._job_id = self._batch.job(0).id
         return self._job_id
 
     @override
@@ -257,18 +236,16 @@ class QDMIJob(Batch["ExperimentResult"], JobV1):
         """Get the result of the job.
 
         For multi-circuit jobs, this aggregates results from all submitted circuits.
-        An automatic replacement can propagate :class:`~mqt.core.plugins.qiskit.exceptions.JobSubmissionError` with
-        this batch handle if submission fails.
 
         Returns:
             The result of the job with one ExperimentResult per circuit.
 
         Raises:
-            JobExecutionError: If collection or result assembly fails.
+            JobExecutionError: If collection, automatic replacement or result assembly fails.
         """
         if self._result is not None:
             return self._result
-        self._complete()
+        self._collect()
         try:
             self._result = Result(
                 backend_name=self._backend.name,
@@ -276,12 +253,9 @@ class QDMIJob(Batch["ExperimentResult"], JobV1):
                 job_id=self.job_id(),
                 success=True,
                 date=dt.datetime.now(dt.UTC).isoformat(),
-                results=[entry.result for entry in self.entries],
+                results=self._results.copy(),
             )
-        except BaseException as exc:
-            self._record_failure(0, FailureStage.ASSEMBLY, exc)
-            if not isinstance(exc, Exception):
-                raise
+        except Exception as exc:
             msg = f"Failed to assemble Qiskit results: {exc}"
             raise JobExecutionError(msg, job=self) from exc
         return self._result
@@ -297,11 +271,12 @@ class QDMIJob(Batch["ExperimentResult"], JobV1):
             JobError: If execution failed or the result cannot be decoded as the circuit's output.
         """
         header = self._headers[index]
+        shots = self._shots
         try:
             data = readout(
                 job,
                 header["memory_slots"],
-                self._shots,
+                shots,
                 program_index,
                 self._result_layouts[index],
                 memory=self._memory,
@@ -312,28 +287,25 @@ class QDMIJob(Batch["ExperimentResult"], JobV1):
             if self._memory:
                 exc.add_note("memory=True and QDMISampler require valid QDMI SHOTS results.")
             raise
-        return ExperimentResult(
-            shots=self._shots, success=True, data=ExperimentResultData(**data), header=deepcopy(header)
-        )
+        # Register sizes are pairs of a name and a width. Only user metadata
+        # can contain arbitrary nested objects.
+        header = {
+            **header,
+            "creg_sizes": [size.copy() for size in header["creg_sizes"]],
+            "metadata": deepcopy(header["metadata"]),
+        }
+        return ExperimentResult(shots=shots, success=True, data=ExperimentResultData(**data), header=header)
 
     @override
     def status(self) -> JobStatus:
-        """Get the status of the job.
-
-        For multi-circuit jobs, returns the most relevant status:
-        - ERROR if any job failed
-        - CANCELLED if any job was canceled (and none failed)
-        - RUNNING if any job is running (and none failed/canceled)
-        - QUEUED if any job is queued (and none failed/canceled/running)
-        - DONE if all jobs are done
+        """Refresh each pending job once.
 
         Returns:
-            The aggregated status of the job(s).
-
-        Raises:
-            ValueError: If the job status is unknown.
+            The aggregate Qiskit status across all programs.
         """
-        status_map = {
+        with self._operation():
+            status = self._batch.check()
+        return {
             QDMIJobHandle.Status.DONE: JobStatus.DONE,
             QDMIJobHandle.Status.RUNNING: JobStatus.RUNNING,
             QDMIJobHandle.Status.CANCELED: JobStatus.CANCELLED,
@@ -341,29 +313,5 @@ class QDMIJob(Batch["ExperimentResult"], JobV1):
             QDMIJobHandle.Status.QUEUED: JobStatus.QUEUED,
             QDMIJobHandle.Status.CREATED: JobStatus.INITIALIZING,
             QDMIJobHandle.Status.FAILED: JobStatus.ERROR,
-        }
-
-        statuses = []
-        for program_status, entry in zip(self._statuses(), self.entries, strict=True):
-            if not entry.attempts:
-                statuses.append(JobStatus.INITIALIZING)
-                continue
-            qdmi_status = program_status if program_status is not None else entry.attempts[-1].job_status
-            if qdmi_status is None:
-                statuses.append(JobStatus.ERROR)
-                continue
-            if qdmi_status not in status_map:
-                msg = f"Unknown job status: {qdmi_status}"
-                raise ValueError(msg)
-            statuses.append(status_map[qdmi_status])
-
-        for status in (
-            JobStatus.ERROR,
-            JobStatus.CANCELLED,
-            JobStatus.RUNNING,
-            JobStatus.QUEUED,
-            JobStatus.INITIALIZING,
-        ):
-            if status in statuses:
-                return status
-        return JobStatus.DONE
+            None: JobStatus.ERROR,
+        }[status]

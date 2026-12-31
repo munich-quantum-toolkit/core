@@ -11,8 +11,10 @@
 from __future__ import annotations
 
 __lazy_modules__ = {
+    "copy",
     "dataclasses",
     "importlib.metadata",
+    "itertools",
     "mqt.core",
     "mqt.core.mlir._pennylane",
     "mqt.core.plugins.pennylane.exceptions",
@@ -37,8 +39,10 @@ __lazy_modules__ = {
 
 import operator
 import warnings
+from copy import copy
 from dataclasses import replace
 from importlib.metadata import version
+from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -52,7 +56,7 @@ from mqt.core.plugins.pennylane import _USE_PENNYLANE2
 from mqt.core.plugins.pennylane.exceptions import PennyLaneConfigurationError as ConfigurationError
 from mqt.core.plugins.pennylane.exceptions import PennyLaneTranslationError as TranslationError
 from mqt.core.plugins.pennylane.exceptions import PennyLaneValidationError as ValidationError
-from mqt.core.plugins.pennylane.job import PennyLaneJob
+from mqt.core.plugins.pennylane.job import PennyLaneJob, PreparedTape
 from mqt.core.plugins.qdmi_batch import validate_limit
 from mqt.core.qdmi import Device as QDMIDeviceHandle
 from mqt.core.qdmi.builtin_driver import open_device
@@ -74,14 +78,14 @@ else:
     from pennylane.wires import Wires
 
 if TYPE_CHECKING:
-    from collections.abc import Hashable, Sequence
+    from collections.abc import Hashable, Iterable, Sequence
 
     from pennylane2.core.qscript import QuantumScriptOrBatch
     from pennylane2.core.shots import Shots
     from pennylane2.devices import ExecutionConfig
     from pennylane2.typing import PostprocessingFn, Result, ResultBatch
 
-    from mqt.core.mlir import CompilationOptions, CompiledProgram
+    from mqt.core.mlir import CompilationOptions
     from mqt.core.qdmi import ProgramFormat
     from mqt.core.typing import QDMIJobParameters, QDMISessionParameters
 
@@ -314,39 +318,50 @@ class QDMIDevice(Device):
         """
         return self.wires if any(not measurement.wires for measurement in tape.measurements) else tape.wires
 
-    def prepare_program(self, tape: QuantumScript) -> CompiledProgram | None:
-        """Compile one preprocessed tape for this device.
+    def _compile(self, tapes: Iterable[QuantumScript]) -> list[PreparedTape]:
+        prepared: list[PreparedTape] = []
+        for tape in tapes:
+            _require_finite_shots(tape.shots)
+            entry = PreparedTape(self._tape_wires(tape), tuple(map(copy, tape.measurements)), tape.shots)
+            if entry.measurements:
+                try:
+                    entry.program = self._context.compile(tape, entry.wires)
+                except (KeyError, RuntimeError, TypeError, ValueError) as exc:
+                    raise TranslationError(str(exc)) from exc
+            prepared.append(entry)
+        return prepared
 
-        ``submit()`` calls this method once for each tape, in batch order, and
-        compiles all tapes before it submits a job. A subclass can call
-        ``super().prepare_program(tape)`` to record the payload, program
-        format, and result layout of each returned program.
+    def prepare(self, circuits: QuantumScript | Iterable[QuantumScript]) -> PennyLaneJob:
+        """Compile preprocessed tapes without submitting any work.
 
-        Args:
-            tape: A tape after this device's preprocessing.
+        Compilation failures raise ``PennyLaneTranslationError``. Exceptions
+        from the input iterable propagate unchanged.
 
         Returns:
-            The program to submit, or None if the results are known without
-            device execution.
+            An unsubmitted job. Its ``programs`` property lists the compiled
+            programs before shot copies are expanded. Preparing a job reserves
+            its simulator seeds.
 
         Raises:
-            PennyLaneTranslationError: If an operation or target cannot be compiled.
+            PennyLaneValidationError: If a tape lacks finite shots or tracing covers multiple tapes.
         """
-        if not tape.measurements:
-            return None
-        try:
-            return self._context.compile(tape, self._tape_wires(tape))
-        except (KeyError, RuntimeError, TypeError, ValueError) as exc:
-            raise TranslationError(str(exc)) from exc
+        single = isinstance(circuits, QuantumScript)
+        tapes = (circuits,) if single else circuits
+        if self._context.options.trace_file is not None:
+            tapes = tuple(islice(tapes, 2))
+            if len(tapes) > 1:
+                msg = "trace_file requires a single tape."
+                raise ValidationError(msg)
+        return PennyLaneJob(self, self._compile(tapes), single=single)
 
     def submit(
         self,
-        circuits: QuantumScriptOrBatch,
+        circuits: QuantumScript | Iterable[QuantumScript],
         execution_config: ExecutionConfig | None = None,
     ) -> PennyLaneJob:
         """Submit preprocessed tapes without waiting for their results.
 
-        Accepted handles are available through the returned job's ``entries``.
+        Accepted handles are available through the returned job's ``submissions``.
         Submission failures retain the job on ``last_job``; uncertain
         submissions are never retried automatically.
 
@@ -355,27 +370,9 @@ class QDMIDevice(Device):
         """
         self.last_job = None
         del execution_config
-        single = isinstance(circuits, QuantumScript)
-        tapes = (circuits,) if single else tuple(circuits)
-        for tape in tapes:
-            _require_finite_shots(tape.shots)
-        prepared = [(self.prepare_program(tape), tape.shots) for tape in tapes]
-        job = PennyLaneJob(
-            self,
-            prepared,
-            tapes,
-            single=single,
-            max_retries=self._max_retries,
-            collection_threads=self._collection_threads,
-        )
-
-        if tapes and self.tracker.active:
-            self.tracker.update(batches=1, batch_len=len(tapes))
-            self.tracker.record()
-
+        job = self.prepare(circuits)
         self.last_job = job
-        if tapes:
-            job.submit()
+        job.submit()
         return job
 
     @override
@@ -405,6 +402,7 @@ class DDSIMDevice(QDMIDevice):
         max_workers: Worker limit. Zero selects automatic concurrency.
         seed: Optional unsigned 32-bit base seed for the device stream.
         max_retries: Maximum automatic replacements per failed entry; disabled by default.
+        collection_threads: Number of jobs to collect concurrently. Independent of simulator workers.
         compile_options: Compiler controls for every program, or the defaults.
     """
 
@@ -416,6 +414,7 @@ class DDSIMDevice(QDMIDevice):
         max_workers: int = 0,
         seed: int | None = None,
         max_retries: int = 0,
+        collection_threads: int = 1,
         compile_options: CompilationOptions | None = None,
     ) -> None:
         """Open a DDSIM session sized for the requested wires.
@@ -436,5 +435,6 @@ class DDSIMDevice(QDMIDevice):
             job_parameters=parameters,
             seed=seed,
             max_retries=max_retries,
+            collection_threads=collection_threads,
             compile_options=compile_options,
         )

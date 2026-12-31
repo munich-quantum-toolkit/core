@@ -8,7 +8,7 @@
 
 """Runtime support for the PennyLane QDMI device."""
 
-from collections.abc import Hashable, Mapping, Sequence
+from collections.abc import Hashable, Iterable, Mapping, Sequence
 from typing import Annotated
 
 import numpy as np
@@ -46,6 +46,10 @@ class Context(_ExecutionContext):
         Byte parameters are copied so later submissions do not borrow Python storage.
         """
 
+    @property
+    def options(self) -> mqt.core.mlir.CompilationOptions:
+        """Compiler options of this device."""
+
     def compile(
         self, tape: pennylane.tape.QuantumScript | pennylane2.core.qscript.QuantumScript, wires: Sequence[Hashable]
     ) -> mqt.core.mlir.CompiledProgram | None:
@@ -59,8 +63,17 @@ class Context(_ExecutionContext):
             The compiled program, or None if no operation touches a wire.
         """
 
-    def reserve_seeds(self, count: int) -> int | None:
-        """Reserve seeds for a batch of prepared programs."""
+    def tape_batch(
+        self, copies: Iterable[tuple[mqt.core.mlir.CompiledProgram | None, int]], *, max_retries: int = 0
+    ) -> mqt.core.qdmi.Batch:
+        """Prepare one batch in tape and shot-vector order.
+
+        Args:
+            copies: Program and shot count for each copy. Use None when the
+                measurement is known locally. Such copies retain their result
+                positions and seed offsets without occupying a device job.
+            max_retries: Maximum automatic replacements per failed copy.
+        """
 
     @property
     def id(self) -> int:

@@ -26,20 +26,17 @@ from qiskit.circuit import (
     QuantumCircuit,
 )
 from qiskit.circuit.library import CU3Gate, CUGate
-from qiskit.quantum_info import Operator, SparsePauliOp
+from qiskit.quantum_info import Operator
 
-from mqt.core import ddsim
 from mqt.core.mlir import CompiledProgram, CompilerTarget, serialize_program
 from mqt.core.plugins.qiskit import (
     CircuitValidationError,
-    DDSIMBackend,
     QDMIBackend,
     TranslationError,
     UnsupportedOperationError,
 )
 from mqt.core.plugins.qiskit.exceptions import UnsupportedDeviceError
-from mqt.core.qdmi import CustomJobParameter, ProgramFormat
-from mqt.core.qdmi import Job as QDMIJobHandle
+from mqt.core.qdmi import ProgramFormat
 
 pytestmark = pytest.mark.usefixtures("mock_device_snapshot")
 
@@ -54,61 +51,12 @@ CZ = Op("cz", 2, 0)
 
 
 class MockQDMIDevice:
-    """Supply a compiler target and simulate QDMI job submission."""
+    """Supply a compiler target and capture serialized programs."""
 
     @staticmethod
     def job_parameter_support() -> SimpleNamespace:
         """Return the optional parameters supported by the mock device."""
         return SimpleNamespace(seed=False, reservation_id=False)
-
-    class MockJob:
-        """Mock QDMI job with simulated results."""
-
-        def __init__(self, num_clbits: int, shots: int) -> None:
-            """Initialize mock job with number of classical bits and shots."""
-            self.num_clbits = num_clbits
-            self._shots = shots
-            self._id = "mock-job"
-            self._status = QDMIJobHandle.Status.DONE
-
-        @property
-        def id(self) -> str:
-            """The job ID."""
-            return self._id
-
-        @property
-        def num_shots(self) -> int:
-            """The number of shots."""
-            return self._shots
-
-        def check(self) -> QDMIJobHandle.Status:
-            """Return job status."""
-            return self._status
-
-        @staticmethod
-        def get_program_status(_program_index: int = 0) -> None:
-            """This mock exposes only an aggregate job outcome."""
-            return
-
-        @staticmethod
-        def wait() -> bool:
-            """Return immediately for this completed job."""
-            return True
-
-        def get_counts(self, program_index: int = 0) -> dict[str, int]:  # ruff:ignore[unused-method-parameter] Match the indexed result interface.
-            """Return the all-zero outcome for every shot."""
-            return {"0" * self.num_clbits: self._shots}
-
-        def cancel(self) -> None:
-            """Cancel job (no-op for mock)."""
-
-        def get_shots(self, program_index: int = 0) -> list[str]:
-            """Raise unless the test device implements individual shots.
-
-            Raises:
-                NotImplementedError: This device only supports counts.
-            """
-            raise NotImplementedError
 
     def __init__(
         self,
@@ -122,6 +70,7 @@ class MockQDMIDevice:
         ),
     ) -> None:
         """Build the target from physical addresses and explicit gate signatures."""
+        self.programs: list[tuple[str | bytes, ProgramFormat]] = []
         self.id = "mock.device"
         self.target = CompilerTarget(
             [CompilerTarget.Site(site) for site in sites],
@@ -145,52 +94,6 @@ class MockQDMIDevice:
         """Return list of supported program formats."""
         return [ProgramFormat.QASM3, ProgramFormat.QASM2]
 
-    def try_submit_job(self, *_args: object, **_kwargs: object) -> None:
-        """Reject native groups before submission to exercise independent jobs."""
-
-    def submit_job(self, program: str, program_format: ProgramFormat, num_shots: int, **_kwargs: object) -> MockJob:  # ruff:ignore[unused-method-parameter]
-        """Submit a mock job to the device.
-
-        Returns:
-            A mock job with simulated results.
-        """
-        # Look for "creg <name>[<size>];" pattern in QASM2
-        matches_qasm2 = re.findall(r"creg\s+\w+\[(\d+)]", program)
-        count_qasm2 = sum(int(m) for m in matches_qasm2)
-
-        # Look for "bit[<size>] <name>;" pattern in QASM3
-        matches_qasm3_arrays = re.findall(r"\bbit\[(\d+)]\s+\w+\s*(?:=\s*[^;]+)?;", program)
-        count_qasm3_arrays = sum(int(m) for m in matches_qasm3_arrays)
-
-        # Look for scalar-bit declarations in QASM3, including declarations with
-        # optional initializer expressions.
-        matches_qasm3_scalars = re.findall(r"\bbit(?!\s*\[)\s+\w+\s*(?:=\s*[^;]+)?;", program)
-        count_qasm3_scalars = len(matches_qasm3_scalars)
-
-        num_clbits = count_qasm2 + count_qasm3_arrays + count_qasm3_scalars
-        return self.MockJob(num_clbits=num_clbits, shots=num_shots)
-
-
-def _record_submissions(device: MockQDMIDevice) -> list[tuple[str | bytes, ProgramFormat]]:
-    """Make a mock device record every submission instead of parsing the program.
-
-    Args:
-        device: The mock device to change.
-
-    Returns:
-        The list the device appends each (program, format) pair to.
-    """
-    submissions: list[tuple[str | bytes, ProgramFormat]] = []
-
-    def submit_job(
-        program: str | bytes, program_format: ProgramFormat, num_shots: int, **_kwargs: object
-    ) -> MockQDMIDevice.MockJob:
-        submissions.append((program, program_format))
-        return device.MockJob(num_clbits=2, shots=num_shots)
-
-    device.submit_job = submit_job
-    return submissions
-
 
 def test_backend_serialization_without_supported_formats() -> None:
     """Reject a device without a usable payload when taking its snapshot."""
@@ -209,7 +112,7 @@ def test_backend_qasm_serialization(expected: ProgramFormat) -> None:
     circuit.measure_all()
     device = MockQDMIDevice(sites=[0, 1], operations=[Op("h", 1, 0), Op("cx", 2, 0), MEASURE])
     device.supported_program_formats = lambda: [expected]
-    submissions = _record_submissions(device)
+    submissions = device.programs
     QDMIBackend(device).run(circuit, shots=100)  # ty: ignore[invalid-argument-type]
     assert len(submissions) == 1
     program, fmt = submissions[0]
@@ -246,7 +149,7 @@ def test_controlled_u_signatures_are_distinct(
     """Advertising one controlled-U signature must not enable the other."""
     device = MockQDMIDevice(sites=[0, 1], operations=[Op(gate.name, 2, len(gate.params)), MEASURE, X])
     monkeypatch.setattr(device, "supported_program_formats", lambda: [fmt])
-    submissions = _record_submissions(device)
+    submissions = device.programs
     backend = QDMIBackend(device)  # ty: ignore[invalid-argument-type]
     advertised = backend.target.operation_from_name(gate.name)
     assert isinstance(advertised, type(gate))
@@ -284,7 +187,7 @@ def test_native_serialization_rejects_invalid_native_placements_before_submittin
     """Validate the whole batch against ordered native pairs before submission."""
     device = MockQDMIDevice(sites=[0, 1], operations=[Op("cx", 2, 0, [[0, 1]]), MEASURE, X])
     monkeypatch.setattr(device, "supported_program_formats", lambda: [program_format])
-    submissions = _record_submissions(device)
+    submissions = device.programs
     backend = QDMIBackend(device)  # ty: ignore[invalid-argument-type] Device boundary double.
     valid = QuantumCircuit(2)
     valid.cx(0, 1)
@@ -303,7 +206,7 @@ def test_native_serialization_rejects_invalid_native_placements_before_submittin
 def test_native_sparse_site_addresses() -> None:
     """Keep physical addresses and allow idle wires outside the device."""
     device = MockQDMIDevice(sites=[0, 2], operations=[Op("measure", 1, 0, [[0], [2]]), X])
-    submissions = _record_submissions(device)
+    submissions = device.programs
     backend = QDMIBackend(device)  # ty: ignore[invalid-argument-type] Device boundary double.
     circuit = QuantumCircuit(7, 1)
     circuit.measure(2, 0)
@@ -326,7 +229,7 @@ def test_builtin_preflight_maps_control_flow_operands(
     """Validate block-local operands against their enclosing native qubits."""
     device = MockQDMIDevice(sites=[0, 1, 2], operations=[Op("cx", 2, 0, [[2, 0]]), MEASURE, X])
     monkeypatch.setattr(device, "supported_program_formats", lambda: [program_format])
-    submissions = _record_submissions(device)
+    submissions = device.programs
     backend = QDMIBackend(device)  # ty: ignore[invalid-argument-type] Device boundary double.
     body = QuantumCircuit(2)
     body.cx(0, 1)
@@ -354,10 +257,10 @@ def test_backend_submits_qpy(monkeypatch: pytest.MonkeyPatch) -> None:
 
     device = MockQDMIDevice(sites=[0, 1], operations=[CZ, MEASURE, X])
     monkeypatch.setattr(device, "supported_program_formats", lambda: [ProgramFormat.QPY])
-    submissions = _record_submissions(device)
+    submissions = device.programs
     backend = QDMIBackend(device)  # ty: ignore[invalid-argument-type]
 
-    job = backend.run(qc, shots=2)
+    backend.run(qc, shots=2)
     assert len(submissions) == 1
     payload, fmt = submissions[0]
     assert fmt == ProgramFormat.QPY
@@ -369,9 +272,6 @@ def test_backend_submits_qpy(monkeypatch: pytest.MonkeyPatch) -> None:
         Operator(cast("QuantumCircuit", qc.remove_final_measurements(inplace=False)))
     )
     assert restored[0].count_ops()["measure"] == 2
-    result = job.result()
-    assert result.results is not None
-    assert result.results[0].header["metadata"] == qc.metadata
 
 
 def test_backend_qpy_serialization_failure(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -381,7 +281,7 @@ def test_backend_qpy_serialization_failure(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(qpy, "dump", Mock(side_effect=RuntimeError("QPY encoding failed")))
     device = MockQDMIDevice(sites=[0], operations=[X, MEASURE])
     monkeypatch.setattr(device, "supported_program_formats", lambda: [ProgramFormat.QPY])
-    submissions = _record_submissions(device)
+    submissions = device.programs
     backend = QDMIBackend(device)  # ty: ignore[invalid-argument-type] Device boundary double.
     with pytest.raises(TranslationError, match="Failed to serialize circuit") as error:
         backend.run(circuit, shots=2)
@@ -397,56 +297,8 @@ def test_backend_validation_uses_inverse_mapping() -> None:
     circuit.r(1.5708, 0.0, 0)
     circuit.cz(0, 1)
     circuit.measure_all()
-    assert backend.run(circuit, shots=100).result().success
-
-
-def test_execution_options_survive_retry(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A replacement keeps submitted options despite backend or caller mutations."""
-    device = MockQDMIDevice(sites=[0])
-    backend = QDMIBackend(device)  # ty: ignore[invalid-argument-type]
-    failed = device.MockJob(num_clbits=1, shots=3)
-    failed._status = QDMIJobHandle.Status.FAILED  # ruff:ignore[private-member-access] Simulate a failed job.
-    submit = Mock(side_effect=[failed, device.MockJob(num_clbits=1, shots=3)])
-    monkeypatch.setattr(device, "submit_job", submit)
-    circuit = QuantumCircuit(1, 1)
-    circuit.measure(0, 0)
-    parameters = {CustomJobParameter.CUSTOM1: b"\x00\xff"}
-    with pytest.raises(CircuitValidationError, match="Unsupported execution options: custom_parameters"):
-        backend.run(circuit, custom_parameters=parameters)
-    backend.set_options(job_parameters={CustomJobParameter.CUSTOM1: b"default"})
-    job = backend.run(circuit, shots=3, max_retries=1, job_parameters=parameters)
-    backend.set_options(job_parameters=None)
-    assert backend.options.job_parameters is None
-    parameters[CustomJobParameter.CUSTOM1] = b"changed"
-    job.result()
-    assert [call.kwargs["custom_parameters"][CustomJobParameter.CUSTOM1] for call in submit.call_args_list] == [
-        b"\x00\xff",
-        b"\x00\xff",
-    ]
-
-
-@pytest.mark.parametrize("primitive", ["sampler", "estimator"])
-def test_primitives_forward_backend_execution_options(monkeypatch: pytest.MonkeyPatch, primitive: str) -> None:
-    """Native primitives preserve backend defaults; sampler accepts run overrides."""
-    device = MockQDMIDevice(sites=[0])
-    monkeypatch.setattr(ddsim, "open_device", lambda _width: device)
-    backend = DDSIMBackend(max_workers=2)
-    job = device.MockJob(num_clbits=1, shots=4)
-    monkeypatch.setattr(job, "get_shots", lambda _program_index=0: ["0"] * 4)
-    submit = Mock(return_value=job)
-    monkeypatch.setattr(device, "submit_job", submit)
-    circuit = QuantumCircuit(1)
-    if primitive == "sampler":
-        circuit.measure_all()
-        backend.sampler().run([circuit], shots=4).result()
-        assert submit.call_args.kwargs["custom_parameters"][CustomJobParameter.CUSTOM3] == 2
-        sampler = backend.sampler(run_options={"max_workers": 1})
-        sampler.run([circuit], shots=4).result()
-        expected = 1
-    else:
-        backend.estimator().run([(circuit, SparsePauliOp("Z"))], precision=0.5).result()
-        expected = 2
-    assert submit.call_args.kwargs["custom_parameters"][CustomJobParameter.CUSTOM3] == expected
+    backend.run(circuit, shots=100)
+    assert backend.last_job is not None
 
 
 def test_declared_options_without_encoding_are_rejected() -> None:
@@ -461,7 +313,7 @@ def test_declared_options_without_encoding_are_rejected() -> None:
 def test_qasm3_rejects_empty_register_before_submission() -> None:
     """The compiler's root-register limits are enforced before creating a job."""
     device = MockQDMIDevice(sites=[0], operations=[MEASURE, X])
-    submissions = _record_submissions(device)
+    submissions = device.programs
     backend = QDMIBackend(device)  # ty: ignore[invalid-argument-type] Device boundary double.
     circuit = QuantumCircuit(1)
     circuit.add_register(ClassicalRegister(0, "empty"))
@@ -473,7 +325,7 @@ def test_qasm3_rejects_empty_register_before_submission() -> None:
 def test_native_opaque_gate_validation() -> None:
     """An opaque native gate remains usable without a Qiskit transpilation mapping."""
     device = MockQDMIDevice(sites=[0, 1], operations=[Op("hop", 2, 0), MEASURE, X])
-    submissions = _record_submissions(device)
+    submissions = device.programs
     backend = QDMIBackend(device)  # ty: ignore[invalid-argument-type] Device boundary double.
     assert "hop" in backend.target.operation_names
     circuit = QuantumCircuit(2)
