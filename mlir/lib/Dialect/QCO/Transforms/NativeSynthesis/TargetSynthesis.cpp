@@ -621,8 +621,11 @@ LogicalResult orientIndexedGates(ModuleOp moduleOp,
   uint64_t remaining = 100'000;
   auto result = moduleOp.walk<WalkOrder::PreOrder, ReverseIterator>(
       [&](UnitaryOpInterface gate) {
-        if (!gate.isTwoQubit() || isa<BarrierOp>(gate)) {
+        if (isa<BarrierOp>(gate) || gate.getNumQubits() < 2) {
           return WalkResult::skip();
+        }
+        if (!gate.isTwoQubit()) {
+          return WalkResult::interrupt();
         }
         auto loop = gate->getParentOfType<scf::ForOp>();
         APInt iv(64, 0);
