@@ -56,7 +56,7 @@ jobs:
             const today = new Date().toISOString().split('T')[0];
             const run = `[${context.workflow} #${context.runNumber}](${workflowRunUrl})`;
             const trigger = { schedule: 'scheduled ', workflow_dispatch: 'manually triggered ' }[context.eventName] ?? '';
-            const body = [
+            const report = [
               `The ${trigger}${name} checks failed${matchingIssue ? ' again' : ''} in ${run} on ${today}.`,
               process.env.DETAILS,
             ].join('\n\n').trimEnd();
@@ -64,13 +64,13 @@ jobs:
               await github.rest.issues.createComment({
                 ...context.repo,
                 issue_number: matchingIssue.number,
-                body,
+                body: report,
               });
             } else {
               await github.rest.issues.create({
                 ...context.repo,
                 title: issueTitle,
-                body: `${body}\n\n*Further failures will be added as comments while this issue is open.*`,
+                body: `${report}\n\n*Further failures will be added as comments while this issue is open.*`,
                 labels: ['continuous integration'],
               });
             }
