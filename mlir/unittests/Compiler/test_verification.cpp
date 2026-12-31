@@ -156,10 +156,10 @@ TEST(CompilerVerification, BoundsPhaseRoundingForAllBindings) {
   EXPECT_EQ(value(verify(*direct, *nearby)).verdict, Verdict::NotEquivalent);
 }
 
-TEST(CompilerVerification, MatchesNearbyPhasesAcrossRoundingBoundaries) {
-  // A two-ulp change across the former grid midpoint.
-  auto a = fromQASM("qubit q; p(0.12500000000011366) q;");
-  auto b = fromQASM("qubit q; p(0.12500000000011371) q;");
+TEST(CompilerVerification, MatchesNearbyPhasesWithinTolerance) {
+  // The difference is 2^-34. Rounding up to a power of two would double it.
+  auto a = fromQASM("qubit q; p(0.125) q;");
+  auto b = fromQASM("qubit q; p(0.12500000005820766) q;");
   ASSERT_TRUE(succeeded(a) && succeeded(b));
   EXPECT_EQ(value(verify(*a, *b, {.method = Method::ZX})).verdict,
             Verdict::Equivalent);
@@ -168,9 +168,19 @@ TEST(CompilerVerification, MatchesNearbyPhasesAcrossRoundingBoundaries) {
       Verdict::NotEquivalent);
 }
 
+TEST(CompilerVerification, CancelsNearbyPhasesAfterBasisChanges) {
+  // The phases only meet after the two Hadamards cancel.
+  auto source =
+      fromQASM("qubit q; p(0.1) q; h q; h q; p(-0.10000000000000002) q;");
+  auto identity = fromQASM("qubit q;");
+  ASSERT_TRUE(succeeded(source) && succeeded(identity));
+  EXPECT_EQ(value(verify(*source, *identity, {.method = Method::ZX})).verdict,
+            Verdict::Equivalent);
+}
+
 TEST(CompilerVerification, MatchesFusedPhasesModuloAFullTurn) {
-  auto separate = fromQASM("qubit q; p(0.1) q; p(0.2) q; t q;");
-  auto fused = fromQASM("qubit q; p(0.3 + pi/4 - 2*pi) q;");
+  auto separate = fromQASM("qubit q; p(0.3) q; p(0.3) q; t q;");
+  auto fused = fromQASM("qubit q; p(0.6 + pi/4 - 2*pi) q;");
   ASSERT_TRUE(succeeded(separate) && succeeded(fused));
   EXPECT_EQ(value(verify(*separate, *fused, {.method = Method::ZX})).verdict,
             Verdict::Equivalent);

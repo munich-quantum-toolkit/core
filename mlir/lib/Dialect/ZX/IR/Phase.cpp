@@ -51,6 +51,17 @@ static llvm::APInt expand(double literal) {
   return value;
 }
 
+// Offsets count units of 2^-1074. Keep the leading binary64 significand.
+static double truncateOffset(const llvm::APInt& offset) {
+  const auto magnitude = offset.abs();
+  const unsigned length = magnitude.getActiveBits();
+  const unsigned shift = length > 53 ? length - 53 : 0;
+  const double value = std::ldexp(
+      static_cast<double>(magnitude.extractBitsAsZExtValue(53, shift)),
+      static_cast<int>(shift) - 1074);
+  return offset.isNegative() ? -value : value;
+}
+
 static Attribute compact(Builder& builder, const llvm::APInt& offset) {
   if (offset.isZero()) {
     return {};
@@ -62,25 +73,11 @@ static Attribute compact(Builder& builder, const llvm::APInt& offset) {
     return builder.getIntegerAttr(builder.getIntegerType(OFFSET_BITS),
                                   offset.trunc(OFFSET_BITS));
   }
-  // The leading bit of a normal significand supplies one exponent unit.
-  const unsigned shift = length > 53 ? length - 53 : 0;
-  auto bits = magnitude.extractBitsAsZExtValue(53, shift) +
-              (static_cast<uint64_t>(shift) << 52U);
-  bits |= static_cast<uint64_t>(offset.isNegative()) << 63U;
-  return builder.getF64FloatAttr(std::bit_cast<double>(bits));
+  return builder.getF64FloatAttr(truncateOffset(offset));
 }
 
 LogicalResult AngleSum::add(Angle angle, int64_t factor) {
   if (!angle.radians && angle.terms.empty()) {
-    return success();
-  }
-  // Scaling a lone literal by ±1 or ±2 is exact unless doubling overflows.
-  const auto literal = dyn_cast_if_present<FloatAttr>(angle.radians);
-  const double offset = literal ? literal.getValueAsDouble() : 0.;
-  if (literal && literal_ == 0. && radians_.isZero() && angle.terms.empty() &&
-      factor >= -2 && factor <= 2 &&
-      std::abs(offset) <= std::numeric_limits<double>::max() / 2) {
-    literal_ = offset * static_cast<double>(factor);
     return success();
   }
   SmallVector<std::pair<StringRef, int64_t>, 2> updates;
@@ -105,8 +102,9 @@ LogicalResult AngleSum::add(Angle angle, int64_t factor) {
     updates.emplace_back(id, value);
   }
   if (angle.radians) {
+    const auto literal = dyn_cast<FloatAttr>(angle.radians);
     auto value =
-        literal ? expand(offset)
+        literal ? expand(literal.getValueAsDouble())
                 : cast<IntegerAttr>(angle.radians).getValue().sext(SUM_BITS);
     if (factor != 1 && factor != -1) {
       value *= llvm::AbsoluteValue(factor);
@@ -114,15 +112,12 @@ LogicalResult AngleSum::add(Angle angle, int64_t factor) {
     if (factor < 0) {
       value.negate();
     }
-    if (literal_ != 0.) {
-      value += expand(literal_);
-    } else if (!radians_.isZero()) {
+    if (!radians_.isZero()) {
       value += radians_;
     }
     if (!value.isSignedIntN(OFFSET_BITS)) {
       return failure();
     }
-    literal_ = 0.;
     radians_ = std::move(value);
   }
   for (auto [id, value] : updates) {
@@ -136,35 +131,24 @@ LogicalResult AngleSum::add(Angle angle, int64_t factor) {
 }
 
 double AngleSum::magnitudeBound(int64_t eighths) const {
-  // An i2176 offset counts units of the least binary64 subnormal.
-  constexpr int scale = 1074;
-  if (!terms_.empty()) {
-    return std::numeric_limits<double>::infinity();
+  constexpr double infinity = std::numeric_limits<double>::infinity();
+  if (!terms_.empty() || !radians_.isSignedIntN(1074 + 52)) {
+    return infinity;
   }
-  auto residual = radians_.isZero() ? expand(literal_) : radians_;
-  double error = 0.;
-  if (eighths != 0 || !residual.isSignedIntN(scale + 3)) {
-    // A coarse estimate suffices to select a period. Subtract the chosen
-    // multiple exactly and account for π and the binary64 multiplication.
-    if (!residual.isSignedIntN(scale + 52)) {
-      return std::numeric_limits<double>::infinity();
-    }
-    const auto integral =
-        llvm::SignExtend64<52>(residual.extractBitsAsZExtValue(52, scale));
-    constexpr double unit = std::numbers::pi / 4;
-    const auto phase = static_cast<double>(eighths % PHASE_PERIOD);
-    const auto periods = std::nearbyint(
-        (static_cast<double>(integral) / unit + phase) / PHASE_PERIOD);
-    const double k = periods * PHASE_PERIOD - phase;
-    residual -= expand(k * unit);
-    error = std::abs(k) * 0x1p-52;
+  if (radians_.isZero()) {
+    return eighths == 0 ? 0. : infinity;
   }
-  if (residual.isZero()) {
-    return error;
-  }
-  const int bits = static_cast<int>(residual.abs().getActiveBits());
-  return std::nextafter(error + std::ldexp(1., bits - scale),
-                        std::numeric_limits<double>::infinity());
+  // Estimate the nearest period, then subtract the selected multiple
+  // exactly. Account for both the binary64 π constant and its product.
+  constexpr double unit = std::numbers::pi / 4;
+  const auto phase = static_cast<double>(eighths);
+  const double angle = truncateOffset(radians_);
+  const double periods = std::nearbyint((angle / unit + phase) / PHASE_PERIOD);
+  const double k = periods * PHASE_PERIOD - phase;
+  const auto residual = radians_ - expand(k * unit);
+  const double bound =
+      std::nextafter(std::abs(truncateOffset(residual)), infinity);
+  return std::nextafter(bound + std::abs(k) * 0x1p-52, infinity);
 }
 
 Angle AngleSum::get(Builder& builder) const {
@@ -173,11 +157,7 @@ Angle AngleSum::get(Builder& builder) const {
     coefficients.append(id, builder.getI64IntegerAttr(value));
   }
   auto termsAttr = coefficients.getDictionary(builder.getContext());
-  return {
-      termsAttr,
-      literal_ != 0. ? builder.getF64FloatAttr(literal_)
-                     : compact(builder, radians_),
-  };
+  return {termsAttr, compact(builder, radians_)};
 }
 
 } // namespace mlir::zx

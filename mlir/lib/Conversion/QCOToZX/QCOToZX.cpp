@@ -451,29 +451,35 @@ struct Circuit {
     if (!literal) {
       return;
     }
-    // A controlled phase needs two representable half-angles. A half
-    // coefficient also needs a whole quarter turn before scaling.
-    constexpr double eighth = std::numbers::pi / 8;
-    const double step = split || std::abs(gate.factor) == 1 ? 2. : 1.;
+    // A controlled phase and its explicit half-angles must use the same
+    // grid. Only whole phases can represent odd multiples of π/8.
+    constexpr double quarter = std::numbers::pi / 4;
     const double value = literal.getValueAsDouble();
-    const double nearest = step * std::nearbyint(value / (step * eighth));
-    if (std::abs(nearest) > 0x1p52) {
+    const double step = split ? 2. : 1.;
+    const double grid = step * 0x1p-42;
+    const double turns = value / (step * quarter);
+    double k = std::nearbyint(turns);
+    if (std::abs(gate.factor) == 2 && std::abs(turns - k) >= 0.5 - 0x1p-43) {
+      k += std::copysign(0.5, turns - k);
+    }
+    k *= step;
+    if (std::abs(k) > 0x1p52) {
       return;
     }
-    const double residual = std::fma(-nearest, eighth, value);
-    if (std::abs(residual) > (split ? 0x1p-42 : 0x1p-43)) {
-      return;
-    }
-    // Include the error of the π constant and fused remainder.
-    const auto scale = static_cast<double>(gate.factor) / 2;
+    const double residual = std::fma(-k, quarter, value);
+    const double rounded = std::round(residual / grid) * grid;
+    // Cover the π constant and fused remainder before scaling.
+    const auto factor = static_cast<double>(gate.factor);
     const double delta =
-        (std::abs(nearest) * 0x1p-54 + std::abs(residual)) * std::abs(scale);
+        (std::abs(k) * 0x1p-53 + std::abs(residual - rounded)) *
+        std::abs(factor / 2);
     const double next = std::nextafter(budget.error + delta,
                                        std::numeric_limits<double>::infinity());
-    if (next <= budget.maxError) {
+    if (delta > 0. && next <= budget.maxError) {
       budget.error = next;
-      gate.pi += static_cast<int64_t>(nearest * scale);
-      gate.angle.radians = {};
+      gate.pi += static_cast<int64_t>(k * factor);
+      gate.angle.radians =
+          rounded == 0 ? FloatAttr{} : builder.getF64FloatAttr(rounded);
     }
   }
 

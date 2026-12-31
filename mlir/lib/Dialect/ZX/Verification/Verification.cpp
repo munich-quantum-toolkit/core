@@ -656,15 +656,8 @@ static bool sameAngle(Angle a, int64_t leftPi, Angle b, int64_t rightPi,
                       double& slack) {
   const auto eighths =
       (leftPi % PHASE_PERIOD - rightPi % PHASE_PERIOD) % PHASE_PERIOD;
-  if (a.terms == b.terms || (a.terms.empty() && b.terms.empty())) {
-    if (a.radians == b.radians) {
-      return eighths == 0;
-    }
-    auto x = dyn_cast_if_present<FloatAttr>(a.radians);
-    auto y = dyn_cast_if_present<FloatAttr>(b.radians);
-    if (x && y && x.getValue().bitwiseIsEqual(y.getValue())) {
-      return eighths == 0;
-    }
+  if (a.terms == b.terms && a.radians == b.radians) {
+    return eighths == 0;
   }
   AngleSum difference;
   if (failed(difference.add(a)) || failed(difference.add(b, -1))) {
@@ -676,7 +669,7 @@ static bool sameAngle(Angle a, int64_t leftPi, Angle b, int64_t rightPi,
   // Only original circuit diagrams get a positive allowance. A literal
   // offset comes from a wire phase or a parity gadget, so changing it by
   // d changes the map or its readout by at most |d|/2.
-  if (slack <= 0. || !a.radians || !b.radians) {
+  if (slack <= 0.) {
     return false;
   }
   slack = std::nextafter(slack - difference.magnitudeBound(eighths),

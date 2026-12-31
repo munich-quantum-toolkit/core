@@ -95,12 +95,12 @@ exactly but lies within the default tolerance.
 ZX and DD verification use the same distance tolerance. The separate DD weight
 tolerance has no effect on ZX verification.
 
-For a positive tolerance, ZX recognizes literal angles near multiples of
-$\pi/4$. It also recognizes odd multiples of $\pi/8$ when the primitive needs no
-further division. The maximum displacement is $2^{-43}$ radians, or $2^{-42}$
-for a phase split into two halves. Other literals keep their exact binary64
-values. This preserves the relative sign of a controlled full turn. Parameter
-coefficients stay exact.
+For a positive tolerance, ZX separates multiples of $\pi/4$ from literal angles
+and rounds the remainder on a grid with spacing $2^{-42}$ radians. It also
+recognizes odd multiples of $\pi/8$ when no further division is needed. For a
+controlled phase, ZX doubles both the angular step and the grid spacing. Its
+half-angles then agree with an explicit decomposition. This preserves the
+relative sign of a controlled full turn. Parameter coefficients stay exact.
 
 Each circuit gets half the tolerance. If a reduction would exceed that share, ZX
 keeps the original angle. A phase change $d$ costs at most $|d|$ in operator
@@ -148,14 +148,15 @@ zero tolerance even a small synthesis error can change the verdict.
 | `Unsupported`                    | Conversion failed, the interfaces differ or an ancilla does not return to zero.                       |
 | `Inconclusive`                   | The proof is incomplete, the rewrite budget ran out or the miter exceeded the scalar or phase bounds. |
 
-When neither circuit uses ancillas, the checker first compares the lowered
-graphs in order. Matching graphs with aligned outputs need no rewrites. When
-corresponding vertices both carry literal offsets, ZX can spend the remaining
-tolerance on their differences modulo a full turn. This also covers a T gate
-fused into a neighboring phase. Each offset comes from a phase on a wire or a
-parity gadget. The stored offset is twice the angle, so half its absolute
-difference bounds the change even for joint readout. Identical offsets cost
-nothing. This check applies only to the original circuit diagrams.
+When neither circuit uses ancillas, ZX compares the lowered graphs in order.
+Matching graphs with aligned outputs need no rewrites. ZX can spend the
+remaining tolerance on differences between corresponding literal offsets modulo
+a full turn. This also covers a T gate fused into a neighboring phase.
+
+Each offset comes from a phase on a wire or a parity gadget. If only one side
+has an offset, ZX can adjust it on that side. The stored offset is twice the
+angle, so half its absolute difference bounds the change even for joint readout.
+This check applies only to the original circuit diagrams.
 
 A difference in the scalar phase alone gives `EquivalentUpToGlobalPhase` for a
 coherent comparison. Projecting out ancillas requires a cleanup proof.

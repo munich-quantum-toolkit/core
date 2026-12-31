@@ -1504,7 +1504,7 @@ verifyZX(func::FuncOp left, func::FuncOp right,
   // A controlled RX already has eigenphases 0 and ±d/2.
   zx::detail::Lowering visit{
       .limits = limits,
-      .maxError = options.tolerance / 2,
+      .maxError = std::nextafter(options.tolerance / 2, 0.),
   };
   if (!options.zeroInputs.empty()) {
     visit.zeroInputs.resize(a.inputs.size());
@@ -1579,7 +1579,8 @@ verifyZX(func::FuncOp left, func::FuncOp right,
   // projected maps to isometries with disjoint leakage spaces. Since the
   // original maps are clean, the same rounding bound applies there.
   const double tolerance = options.tolerance;
-  const double rounding = leftError + visit.error;
+  const double total = leftError + visit.error;
+  const double rounding = total == 0. ? 0. : std::nextafter(total, tolerance);
   double gap = 0.;
   if (tolerance > 0. && !differentLabels) {
     const double limit = std::nextafter(
@@ -1596,16 +1597,12 @@ verifyZX(func::FuncOp left, func::FuncOp right,
   auto verdict = zx::detail::verifyOverlap(
       *lhs, *rhs, a.inputs.size(), hasAncillas, remaining,
       readout ? &mask : nullptr, limits.stop, gap, phaseSlack);
-  if ((verdict == Verdict::Equivalent ||
-       verdict == Verdict::EquivalentUpToGlobalPhase) &&
-      rounding > tolerance) {
-    verdict = Verdict::Inconclusive;
-  }
   // Neither restricted effects nor a nearby circuit prove exact restoration.
-  if (hasAncillas &&
-      (mask.fixed || rounding > 0. || verdict == Verdict::NotEquivalent ||
-       verdict == Verdict::Inconclusive) &&
-      verdict != Verdict::Unsupported && !limits.stop.stop_requested()) {
+  const bool provedClean = !mask.fixed && rounding == 0. &&
+                           (verdict == Verdict::Equivalent ||
+                            verdict == Verdict::EquivalentUpToGlobalPhase);
+  if (hasAncillas && !provedClean && verdict != Verdict::Unsupported &&
+      !limits.stop.stop_requested()) {
     visit.maxError = 0.;
     for (auto [func, layout] : {std::pair{left, &a}, std::pair{right, &b}}) {
       if (!layout->hasAncillas()) {
