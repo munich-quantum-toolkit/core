@@ -757,7 +757,7 @@ static bool supportsCapability(const ProgramCapability& compiled,
   });
 }
 
-static Expected<QDMI_Program_Format>
+Expected<QDMI_Program_Format>
 qdmiFormatForPayload(const PayloadSpecification& payload) {
   if (payload.format().id == mqt::QPY_FORMAT_ID &&
       payload.format().encoding == PayloadEncoding::Binary &&

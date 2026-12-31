@@ -50,6 +50,16 @@ qdmi::JobParameters Context::jobParameters(size_t shots,
   return parameters;
 }
 
+llvm::Expected<size_t>
+Context::suggestBatchSize(size_t limit, size_t shots,
+                          std::optional<uint32_t> seed) const {
+  auto format = mlir::qdmiFormatForPayload(environment_.payloadSpecification());
+  if (!format) {
+    return format.takeError();
+  }
+  return device_.suggestBatchSize(*format, limit, jobParameters(shots, seed));
+}
+
 llvm::Expected<qdmi::Batch>
 Context::batch(llvm::ArrayRef<const mlir::CompiledProgram*> programs,
                llvm::ArrayRef<size_t> shots, std::optional<uint32_t> seed,

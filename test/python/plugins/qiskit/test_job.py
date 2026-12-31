@@ -180,8 +180,10 @@ def test_collection_failure_preserves_every_job(
     assert len(job.submissions) == 1
 
 
-def test_stream_preserves_accepted_jobs(ddsim_backend: QDMIBackend) -> None:
+def test_stream_preserves_accepted_jobs(ddsim_backend: QDMIBackend, monkeypatch: pytest.MonkeyPatch) -> None:
     """Yield the accepted prefix before a later producer error."""
+    suggest = MagicMock(return_value=2)
+    monkeypatch.setattr("mqt.core.mlir._qdmi.Context.suggest_batch_size", suggest)
     circuit = QuantumCircuit(1, 1)
     circuit.measure(0, 0)
 
@@ -194,8 +196,10 @@ def test_stream_preserves_accepted_jobs(ddsim_backend: QDMIBackend) -> None:
 
     jobs: list[QDMIJob] = []
     with pytest.raises(RuntimeError, match="producer failed"):
-        jobs.extend(ddsim_backend.submit_batches(inputs(), batch_size=2, shots=4))
+        jobs.extend(ddsim_backend.submit_batches(inputs(), batch_size=10, shots=4))
+    suggest.assert_called_once_with(10, 4, seed=None)
     (job,) = jobs
+    assert len(job.programs) == 2
     assert ddsim_backend.last_job is job
     results = job.result().results
     assert results is not None

@@ -70,6 +70,10 @@ void setQPYExporter(QPYExporter exporter, bool (*available)() = nullptr);
 [[nodiscard]] llvm::Expected<CompilerTarget>
 compilerTargetFromDevice(const qdmi::Device& device);
 
+/// QDMI format emitted for a target payload, including its encoding.
+[[nodiscard]] llvm::Expected<QDMI_Program_Format>
+qdmiFormatForPayload(const PayloadSpecification& payload);
+
 /// Compiler-supported capabilities of a QDMI program format.
 [[nodiscard]] llvm::Expected<PayloadSpecification>
 payloadSpecificationForProgramFormat(QDMI_Program_Format format);

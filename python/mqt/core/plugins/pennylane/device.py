@@ -42,7 +42,7 @@ import warnings
 from copy import copy
 from dataclasses import replace
 from importlib.metadata import version
-from itertools import islice
+from itertools import chain, islice
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -386,10 +386,11 @@ class QDMIDevice(Device):
 
         Args:
             tapes: Finite-shot tapes consumed once.
-            batch_size: Maximum tapes per SDK job before shot expansion.
+            batch_size: Maximum tapes per SDK job before shot expansion. The first
+                tape's shot count guides sizing. Mixed counts may split further.
 
-        Returns:
-            An iterator of submitted jobs. Advancing it may prepare one batch
+        Yields:
+            Submitted jobs. Advancing it may prepare one batch
             ahead. Keep each job as it arrives. Later failures leave earlier
             jobs running, and a submission error retains its job on ``last_job``.
 
@@ -399,8 +400,20 @@ class QDMIDevice(Device):
         if self._context.options.trace_file is not None:
             msg = "trace_file requires a single tape. Use prepare() to trace it."
             raise ValidationError(msg)
-        return submit_batches(
-            self, tapes, batch_size, self._compile, lambda prepared: PennyLaneJob(self, prepared, single=False)
+        batch_size = validate_limit("batch_size", batch_size, 1)
+        self.last_job = None
+        source = iter(tapes)
+        first = next(source, None)
+        if first is None:
+            return
+        if batch_size > 1 and first.shots and not first.shots.has_partitioned_shots:
+            batch_size = self._context.suggest_batch_size(batch_size, first.shots.total_shots)
+        yield from submit_batches(
+            self,
+            chain((first,), source),
+            batch_size,
+            self._compile,
+            lambda prepared: PennyLaneJob(self, prepared, single=False),
         )
 
     def submit(

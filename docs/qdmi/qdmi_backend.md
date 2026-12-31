@@ -376,10 +376,15 @@ for job in backend.submit_batches(circuits, batch_size=100, shots=100):
 results = [job.result() for job in jobs]
 ```
 
-Each SDK job covers a consecutive group of inputs. QDMI can split it into
-smaller provider jobs. A simulator seed advances across group boundaries. Choose
-a batch size that suits the provider. Smaller groups can start sooner but may
-incur additional submission fees.
+`batch_size` bounds how many inputs MQT Core prepares together. It probes the
+device with the selected format and shot count before compiling a group. For a
+finite workload you can pass the total circuit count as the bound. Use a smaller
+bound to start earlier on devices that accept the entire workload. More jobs can
+incur additional fees.
+
+Each SDK job retains its ordered compiled inputs in `job.programs`. The actual
+payload can require further splitting into provider jobs. Simulator seeds
+advance across group boundaries.
 
 Generation and compilation can run one batch ahead of submission. Stopping
 iteration leaves the next batch unsubmitted. Typed compiler inputs in that batch

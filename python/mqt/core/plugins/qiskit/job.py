@@ -126,12 +126,27 @@ def batch_job(
     return PrimitiveJob(evaluate)
 
 
+def validate_seed(seed: int | None) -> int | None:
+    """Return a Python integer suitable for a native job or capability query.
+
+    Raises:
+        ValueError: If the seed is outside the unsigned 32-bit range.
+    """
+    if seed is None:
+        return None
+    if not isinstance(seed, Integral) or not 0 <= seed < 2**32:
+        msg = "The base seed must be None or an unsigned 32-bit integer."
+        raise ValueError(msg)
+    return int(seed)
+
+
 class QDMIJob(BatchJob["ExperimentResult"], JobV1):
     """Qiskit job wrapping one or more QDMI jobs.
 
     This class handles both single-circuit and multi-circuit execution,
     using native program lists where supported and independent jobs otherwise.
-    Construction prepares an unsubmitted batch.
+    Construction prepares an unsubmitted batch. The ordered ``programs`` tuple
+    retains the compiled inputs, including the payload and readout layout.
 
     Args:
         backend: The backend this job runs on.
@@ -172,16 +187,14 @@ class QDMIJob(BatchJob["ExperimentResult"], JobV1):
             raise ValueError(msg)
         JobV1.__init__(self, backend=backend, job_id="")
         self._backend: QDMIBackend = backend
-        programs = tuple(programs)
-        context = backend._context  # ruff:ignore[private-member-access] Shared native execution context.
-        if job_parameters is not None or reservation_id is not None:
-            context = context.with_parameters(job_parameters, reservation_id=reservation_id)
+        self.programs = tuple(programs)
+        context = backend._job_context(job_parameters, reservation_id)  # ruff:ignore[private-member-access] Use the same parameters for probing and execution.
         self._shots = validate_limit("shots", shots, 1, CircuitValidationError)
         self._memory = memory
         self._result: Result | None = None
         self._headers: list[dict[str, Any]] = []
         self._result_layouts = []
-        for index, program in enumerate(programs):
+        for index, program in enumerate(self.programs):
             width = program.result_width
             if width is None:
                 msg = "Qiskit results require Boolean or classical-bit outputs."
@@ -203,13 +216,9 @@ class QDMIJob(BatchJob["ExperimentResult"], JobV1):
                 raise JobError(msg)
             self._headers.append(header)
             self._result_layouts.append(layout)
-        if seed is not None:
-            if not isinstance(seed, Integral) or not 0 <= seed < 2**32:
-                msg = "The base seed must be None or an unsigned 32-bit integer."
-                raise ValueError(msg)
-            seed = int(seed)
+        seed = validate_seed(seed)
         batch = context.batch(
-            programs, self._shots, seed=seed, max_retries=validate_limit("max_retries", max_retries, 0)
+            self.programs, self._shots, seed=seed, max_retries=validate_limit("max_retries", max_retries, 0)
         )
         super().__init__(batch, validate_limit("collection_threads", collection_threads, 1))
 

@@ -228,7 +228,6 @@ def submit_batches(
     Yields:
         Submitted SDK jobs. No submission is in flight while suspended.
     """
-    batch_size = validate_limit("batch_size", batch_size, 1)
     device.last_job = None
     source = iter(inputs)
     prepared = prepare(islice(source, batch_size))

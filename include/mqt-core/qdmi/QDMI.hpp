@@ -582,6 +582,14 @@ public:
   supportsJob(QDMI_Program_Format format, size_t count,
               const JobParameters& parameters = {}) const;
 
+  /// Suggest a prefix of at most `limit` programs for a streaming producer.
+  /// Probe one unsubmitted job with the given parameters. The hint can
+  /// underestimate capacity if a minimum shot count excludes smaller groups.
+  /// Actual admission is authoritative. A positive limit yields at least one.
+  [[nodiscard]] llvm::Expected<size_t>
+  suggestBatchSize(QDMI_Program_Format format, size_t limit,
+                   const JobParameters& parameters = {}) const;
+
   /// Probe optional job parameters on one temporary, unsubmitted job.
   /// A session that cannot configure jobs reports neither capability.
   /// @see QDMI_job_set_parameter

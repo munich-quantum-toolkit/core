@@ -281,12 +281,15 @@ computed locally, such as measurements of an untouched register.
 Catalyst-compiled QNodes use the native runtime directly.
 
 For a large iterable of preprocessed tapes, use
-`device.submit_batches(tapes, batch_size=100)`. Each iteration returns a
-submitted PennyLane job. MQT Core prepares at most one more batch while the
-device accepts the current one. It submits the next batch only when you advance
-the iterator. Keep the jobs as they arrive. A later error can leave earlier jobs
-running. See [streaming submission](qdmi_backend.md#streaming-submission) for
-the failure and ownership rules.
+`device.submit_batches(tapes, batch_size=100)`. This bounds the number of tapes
+before shot expansion. MQT Core probes the device using the first tape's shot
+count when it has a single shot partition. Mixed counts and shot vectors can
+still require multiple provider jobs. Each iteration returns a submitted
+PennyLane job. MQT Core prepares at most one more batch while the device accepts
+the current one. It submits the next batch only when you advance the iterator.
+Keep the jobs as they arrive. A later error can leave earlier jobs running. See
+[streaming submission](qdmi_backend.md#streaming-submission) for the failure and
+ownership rules.
 
 To inspect or transform a circuit without opening a device session, import a
 preprocessed tape with {py:meth}`~mqt.core.mlir.QCProgram.from_pennylane`:

@@ -44,7 +44,7 @@ from mqt.core.plugins.qiskit.exceptions import (
     UnsupportedDeviceError,
     UnsupportedOperationError,
 )
-from mqt.core.plugins.qiskit.job import QDMIJob
+from mqt.core.plugins.qiskit.job import QDMIJob, validate_seed
 from mqt.core.plugins.qiskit.sampler import QDMISampler
 from mqt.core.qdmi.builtin_driver import open_device
 
@@ -339,7 +339,7 @@ class QDMIBackend(BackendV2):
         self.last_job = None
         circuits = [run_input] if isinstance(run_input, (QuantumCircuit, CompiledProgram)) else run_input
 
-        make_job = self._job_factory(options)
+        make_job, _ = self._job_factory(options)
         prepared_programs: list[CompiledProgram] = []
         # Prepare every circuit before submitting any job, so validation cannot leave a partial batch.
 
@@ -412,7 +412,8 @@ class QDMIBackend(BackendV2):
 
         Args:
             circuits: Bound Qiskit circuits or other compiler inputs consumed in order.
-            batch_size: Maximum circuits per SDK job. QDMI may split each job further.
+            batch_size: Upper bound on circuits per SDK job. The device is queried
+                before compilation and can still split a batch at submission.
             compile_options: Compiler controls for each circuit.
             **options: Execution options accepted by :meth:`run`.
 
@@ -421,19 +422,28 @@ class QDMIBackend(BackendV2):
             ahead. Keep each job as it arrives. Later failures leave earlier
             jobs running, and a submission error retains its job on ``last_job``.
         """
+        make_job, batch_size = self._job_factory(options, batch_size)
         return submit_batches(
             self,
             circuits,
             batch_size,
             lambda chunk: self.compile(chunk, options=compile_options),
-            self._job_factory(options),
+            make_job,
         )
 
-    def _job_factory(self, options: dict[str, Any]) -> Callable[[list[CompiledProgram]], QDMIJob]:
+    def _job_context(self, parameters: QDMIJobParameters | None, reservation_id: str | None) -> Context:
+        """Return the execution context with any per-job parameter overrides."""
+        if parameters is None and reservation_id is None:
+            return self._context
+        return self._context.with_parameters(parameters, reservation_id=reservation_id)
+
+    def _job_factory(
+        self, options: dict[str, Any], batch_size: int = 1
+    ) -> tuple[Callable[[list[CompiledProgram]], QDMIJob], int]:
         """Resolve execution options once.
 
         Returns:
-            A job factory that advances the simulator seed across batches.
+            A job factory that advances the simulator seed and the suggested batch size.
 
         Raises:
             CircuitValidationError: If execution options are invalid.
@@ -483,7 +493,11 @@ class QDMIBackend(BackendV2):
                 seed = (int(seed) + len(programs)) % 2**32
             return job
 
-        return make_job
+        limit = validate_limit("batch_size", batch_size, 1)
+        if limit > 1:
+            context = self._job_context(job_parameters, reservation_id)
+            limit = context.suggest_batch_size(limit, shots, seed=validate_seed(seed))
+        return make_job, limit
 
 
 class DDSIMBackend(QDMIBackend):
