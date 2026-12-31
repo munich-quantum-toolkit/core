@@ -120,7 +120,9 @@ class CppApiDomain(Domain):
             # Only the HTML build publishes the native pages under cpp/.
             refuri = str(env.srcdir / _DOXYGEN_DIR / "html" / api_target.uri.partition("#")[0])
         else:
-            refuri = relative_uri(builder.get_target_uri(fromdocname), "cpp/") + api_target.uri
+            # sphinx-llm returns an opaque token for the page URI until it chooses a Markdown suffix.
+            source = fromdocname if builder.name == "llms-markdown" else builder.get_target_uri(fromdocname)
+            refuri = relative_uri(source, "cpp/") + api_target.uri
         return nodes.reference("", "", contnode, internal=True, refuri=refuri)
 
     @override

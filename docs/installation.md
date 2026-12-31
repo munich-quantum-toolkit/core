@@ -5,8 +5,8 @@ Python package is available on [PyPI](https://pypi.org/project/mqt.core/) and
 can be installed on all major operating systems with all
 [officially supported Python versions](https://devguide.python.org/versions/).
 
+(uv-recommendation)=
 :::::{tip}
-:name: uv-recommendation
 
 We recommend [uv][uv], a Python package and project manager from
 [Astral](https://astral.sh/), the creators of [Ruff][ruff]. You can use uv to
