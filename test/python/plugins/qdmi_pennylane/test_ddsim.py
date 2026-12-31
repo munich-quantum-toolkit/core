@@ -99,6 +99,67 @@ def test_seeded_shot_copies_keep_streams_in_subsets() -> None:
     np.testing.assert_array_equal(device.execute(tape), reference.execute(tape))
 
 
+def test_interrupted_stream_waits_for_submission(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An interrupted wait must publish and track the job only after submission."""
+    from concurrent.futures import Future, ThreadPoolExecutor
+    from unittest.mock import Mock
+
+    from mqt.core.plugins.pennylane import DDSIMDevice
+
+    from .sdk import QuantumScript, ops, qp
+
+    def delayed(_pool: ThreadPoolExecutor, submit: Callable[[], None]) -> Future[None]:
+        pending: Future[None] = Future()
+
+        def complete() -> None:
+            submit()
+            pending.set_result(None)
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(pending, "result", Mock(side_effect=KeyboardInterrupt))
+        monkeypatch.setattr(pending, "exception", complete)
+        return pending
+
+    monkeypatch.setattr(ThreadPoolExecutor, "submit", delayed)
+    device = DDSIMDevice(wires=1)
+    tape = QuantumScript([ops.X(0)], [qp.counts(wires=[0])], shots=3)
+    with pytest.raises(KeyboardInterrupt):
+        next(device.submit_batches([tape], batch_size=1))
+    assert device.submitted_jobs == 1
+    assert device.last_job is not None
+    assert device.last_job.result() == ({"1": 3},)
+
+
+def test_stream_preserves_shot_partitions_and_seeds() -> None:
+    """Look-ahead must not submit or reserve seeds for an abandoned batch."""
+    from contextlib import closing
+    from threading import get_ident
+
+    from mqt.core.plugins.pennylane import DDSIMDevice
+
+    from .sdk import QuantumScript, ops, qp
+
+    active = QuantumScript([ops.Hadamard(0)], [qp.sample(wires=0)], shots=[(32, 2)])
+    local = QuantumScript([], [qp.sample(wires=0)], shots=32)
+    tapes = (active, local, active)
+    expected = DDSIMDevice(wires=1, seed=2**32 - 2).execute(tapes)
+    device = DDSIMDevice(wires=1, seed=2**32 - 2)
+    caller = get_ident()
+
+    def track(**_kwargs: object) -> None:
+        assert get_ident() == caller
+        assert device.last_job is not None
+        assert device.submitted_jobs == 1
+
+    with qp.Tracker(device, callback=track), closing(device.submit_batches(iter(tapes), batch_size=2)) as stream:
+        first = next(stream)
+        assert device.last_job is first
+        assert device.submitted_jobs == 1
+    actual = (*first.result(), device.execute(active))
+    for result, oracle in zip(actual, expected, strict=True):
+        np.testing.assert_array_equal(result, oracle)
+
+
 def test_multi_controlled_gate_uses_no_spare_device_wires() -> None:
     """Execute a gate occupying the entire session without extra target sites."""
     from mqt.core.plugins.pennylane import DDSIMDevice
@@ -295,6 +356,8 @@ def test_invalid_native_program_prevents_batch_submission() -> None:
     invalid = QuantumScript([ops.RY(np.nan, 0)], [qp.sample(wires=[0])], shots=2)
     with pytest.raises(PennyLaneTranslationError, match="finite"):
         device.execute((tape, invalid))
+    with pytest.raises(PennyLaneTranslationError, match="finite"):
+        next(device.submit_batches((tape, invalid), batch_size=2))
     assert device.submitted_jobs == 1
     assert device.last_job is None
     np.testing.assert_array_equal(previous.result(), samples)

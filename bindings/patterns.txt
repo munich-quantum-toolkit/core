@@ -153,7 +153,6 @@ mqt\.core\.mlir\.__prefix__$:
     _CompilerTarget: TypeAlias = CompilerTarget | TargetEnvironment | qiskit.providers.BackendV2 | qiskit.transpiler.Target | mqt.core.qdmi.Device | str
     _CompilerOutput: TypeAlias = qiskit.circuit.QuantumCircuit | QCProgram | QCOProgram | JeffProgram | OpenQASMProgram | QIRProgram | IQMJSONProgram
     _ProgramT = TypeVar("_ProgramT", qiskit.circuit.QuantumCircuit, QCProgram, QCOProgram, JeffProgram, OpenQASMProgram, QIRProgram)
-    _CompilerInputT = TypeVar("_CompilerInputT", str, bytes, os.PathLike[str], qiskit.circuit.QuantumCircuit, QCProgram, QCOProgram, JeffProgram, OpenQASMProgram, QIRProgram)
     _SourceT = TypeVar("_SourceT", str, os.PathLike[str])
     _TargetResult: TypeAlias = _CompilerOutput | CompiledProgram
     _TargetResultT_co = TypeVar("_TargetResultT_co", bound=_TargetResult, default=_TargetResult, covariant=True)
@@ -228,7 +227,7 @@ mqt\.core\.mlir\._qdmi\.Context\.environment$:
 mqt\.core\.mlir\.compile_program$:
     \import mqt.core.plugins.qiskit.backend
     \from typing import overload, Literal
-    \from collections.abc import Sequence
+    \from collections.abc import Iterable
     @overload
     def compile_program(
         program: _CompilerInput,
@@ -384,7 +383,7 @@ mqt\.core\.mlir\.compile_program$:
 
     @overload
     def compile_program(
-        program: Sequence[_CompilerInputT],
+        program: Iterable[_CompilerInput],
         *,
         target: _CompilerTarget | None = None,
         output: Literal[OutputFormat.QC],
@@ -392,7 +391,7 @@ mqt\.core\.mlir\.compile_program$:
     ) -> list[QCProgram]: ...
     @overload
     def compile_program(
-        program: Sequence[_CompilerInputT],
+        program: Iterable[_CompilerInput],
         *,
         target: _CompilerTarget | None = None,
         output: Literal[OutputFormat.QCO_OPTIMIZED],
@@ -400,7 +399,7 @@ mqt\.core\.mlir\.compile_program$:
     ) -> list[QCOProgram]: ...
     @overload
     def compile_program(
-        program: Sequence[_CompilerInputT],
+        program: Iterable[_CompilerInput],
         *,
         target: None = None,
         output: Literal[OutputFormat.QC_IMPORT],
@@ -408,7 +407,7 @@ mqt\.core\.mlir\.compile_program$:
     ) -> list[QCProgram]: ...
     @overload
     def compile_program(
-        program: Sequence[_CompilerInputT],
+        program: Iterable[_CompilerInput],
         *,
         target: None = None,
         output: Literal[OutputFormat.QCO],
@@ -416,7 +415,7 @@ mqt\.core\.mlir\.compile_program$:
     ) -> list[QCOProgram]: ...
     @overload
     def compile_program(
-        program: Sequence[_CompilerInputT],
+        program: Iterable[_CompilerInput],
         *,
         target: _CompilerTarget | None = None,
         output: Literal[OutputFormat.OPENQASM2, OutputFormat.OPENQASM3],
@@ -424,7 +423,7 @@ mqt\.core\.mlir\.compile_program$:
     ) -> list[OpenQASMProgram]: ...
     @overload
     def compile_program(
-        program: Sequence[_CompilerInputT],
+        program: Iterable[_CompilerInput],
         *,
         target: _CompilerTarget,
         output: Literal[OutputFormat.IQM_JSON],
@@ -432,7 +431,7 @@ mqt\.core\.mlir\.compile_program$:
     ) -> list[IQMJSONProgram]: ...
     @overload
     def compile_program(
-        program: Sequence[_CompilerInputT],
+        program: Iterable[_CompilerInput],
         *,
         target: _CompilerTarget | None = None,
         output: Literal[OutputFormat.JEFF],
@@ -440,7 +439,7 @@ mqt\.core\.mlir\.compile_program$:
     ) -> list[JeffProgram]: ...
     @overload
     def compile_program(
-        program: Sequence[_CompilerInputT],
+        program: Iterable[_CompilerInput],
         *,
         target: _CompilerTarget | None = None,
         output: Literal[OutputFormat.QIR_BASE, OutputFormat.QIR_ADAPTIVE],
@@ -448,7 +447,7 @@ mqt\.core\.mlir\.compile_program$:
     ) -> list[QIRProgram]: ...
     @overload
     def compile_program(
-        program: Sequence[_CompilerInputT],
+        program: Iterable[_CompilerInput],
         *,
         target: _CompilerTarget | None = None,
         output: Literal[OutputFormat.QPY],
@@ -456,7 +455,7 @@ mqt\.core\.mlir\.compile_program$:
     ) -> list[bytes]: ...
     @overload
     def compile_program(
-        program: Sequence[_CompilerInputT],
+        program: Iterable[_CompilerInput],
         *,
         target: _CompilerTarget | None = None,
         output: Literal[OutputFormat.QISKIT],
@@ -464,7 +463,7 @@ mqt\.core\.mlir\.compile_program$:
     ) -> list[qiskit.circuit.QuantumCircuit]: ...
     @overload
     def compile_program(
-        program: Sequence[_CompilerInputT],
+        program: Iterable[_CompilerInput],
         *,
         target: mqt.core.plugins.qiskit.backend.QDMIBackend,
         output: None = None,
@@ -472,7 +471,7 @@ mqt\.core\.mlir\.compile_program$:
     ) -> list[CompiledProgram]: ...
     @overload
     def compile_program(
-        program: Sequence[_CompilerInputT],
+        program: Iterable[_CompilerInput],
         *,
         target: qiskit.transpiler.Target,
         output: None = None,
@@ -480,7 +479,7 @@ mqt\.core\.mlir\.compile_program$:
     ) -> list[qiskit.circuit.QuantumCircuit]: ...
     @overload
     def compile_program(
-        program: Sequence[_CompilerInputT],
+        program: Iterable[_CompilerInput],
         *,
         target: qiskit.providers.BackendV2 | qiskit.transpiler.Target,
         output: None = None,
@@ -488,7 +487,7 @@ mqt\.core\.mlir\.compile_program$:
     ) -> list[qiskit.circuit.QuantumCircuit] | list[CompiledProgram]: ...
     @overload
     def compile_program(
-        program: Sequence[_CompilerInputT],
+        program: Iterable[_CompilerInput],
         *,
         target: TargetEnvironment[_TargetResultT_co],
         output: None = None,
@@ -496,7 +495,7 @@ mqt\.core\.mlir\.compile_program$:
     ) -> list[_TargetResultT_co]: ...
     @overload
     def compile_program(
-        program: Sequence[_CompilerInputT],
+        program: Iterable[_CompilerInput],
         *,
         target: mqt.core.qdmi.Device | str,
         output: None = None,
@@ -504,7 +503,7 @@ mqt\.core\.mlir\.compile_program$:
     ) -> list[CompiledProgram]: ...
     @overload
     def compile_program(
-        program: Sequence[bytes],
+        program: Iterable[bytes],
         *,
         target: CompilerTarget | None = None,
         output: None = None,
@@ -512,7 +511,7 @@ mqt\.core\.mlir\.compile_program$:
     ) -> list[QIRProgram]: ...
     @overload
     def compile_program(
-        program: Sequence[_ProgramT],
+        program: Iterable[_ProgramT],
         *,
         target: CompilerTarget | None = None,
         output: None = None,
@@ -520,7 +519,7 @@ mqt\.core\.mlir\.compile_program$:
     ) -> list[_ProgramT]: ...
     @overload
     def compile_program(
-        program: Sequence[_SourceT],
+        program: Iterable[_SourceT],
         *,
         target: CompilerTarget | None = None,
         output: None = None,
@@ -528,7 +527,15 @@ mqt\.core\.mlir\.compile_program$:
     ) -> list[QCProgram | QCOProgram | JeffProgram | OpenQASMProgram | QIRProgram]: ...
     @overload
     def compile_program(
-        program: Sequence[_CompilerInputT],
+        program: Iterable[_CompilerInput],
+        *,
+        target: CompilerTarget | None = None,
+        output: None = None,
+        **kwargs: Unpack[_CompileOptions],
+    ) -> list[qiskit.circuit.QuantumCircuit | QCProgram | QCOProgram | JeffProgram | OpenQASMProgram | QIRProgram]: ...
+    @overload
+    def compile_program(
+        program: Iterable[_CompilerInput],
         *,
         target: _CompilerTarget | None = None,
         output: OutputFormat,

@@ -50,25 +50,27 @@ class Context(_ExecutionContext):
     def options(self) -> mqt.core.mlir.CompilationOptions:
         """Compiler options of this device."""
 
-    def compile(
-        self, tape: pennylane.tape.QuantumScript | pennylane2.core.qscript.QuantumScript, wires: Sequence[Hashable]
-    ) -> mqt.core.mlir.CompiledProgram | None:
-        """Compile a preprocessed tape for this context's target.
-
-        Args:
-            tape: Tape with supported gates and measurement conditions.
-            wires: Program wires in output order; touched wires are measured.
-
-        Returns:
-            The compiled program, or None if no operation touches a wire.
-        """
-
     def reserve_seeds(self, count: int) -> int | None:
         """Reserve a seed for each program on a seeded device."""
 
     @property
     def id(self) -> int:
         """Identifier used by Catalyst to retrieve this retained context."""
+
+def record_for_execution(
+    tape: pennylane.tape.QuantumScript | pennylane2.core.qscript.QuantumScript, wires: Sequence[Hashable]
+) -> mqt.core.mlir.QCProgram | None:
+    """Build a compiler input from a preprocessed PennyLane tape.
+
+    Args:
+        tape: Tape with supported operations and measurement conditions.
+        wires: Program wires in output order.
+
+    Returns:
+        The recorded program. If no operation touches any wire, the device
+        can compute the measurements locally from the all-zero state.
+        In that case this function returns None and skips compilation.
+    """
 
 def samples(
     job: mqt.core.qdmi.Job,

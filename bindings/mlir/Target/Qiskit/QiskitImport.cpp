@@ -22,6 +22,7 @@
 #include "mqt/Dialect/QC/Translation/StandardGate.h"
 #include "mqt/Support/IntegerExpressions.h"
 
+#include "Compiler/ProgramAccess.h"
 #include "Qiskit.h" // IWYU pragma: keep
 #include "QiskitTranslation.h"
 #include "QiskitVersion.h"
@@ -190,7 +191,6 @@ struct GateImportState {
   bool native = false;
   /// Whether translation emitted structured control flow.
   bool translatedControlFlow = false;
-  bool hasDenseUnitary = false;
   llvm::StringSet<> registerNames;
   llvm::StringMap<llvm::APInt> parameterNames;
   mlir::Block* moduleBody = nullptr;
@@ -1884,7 +1884,6 @@ void translateCircuit(mlir::qc::QCProgramBuilder& builder,
       builder.reset(getQubit(instruction.qubits[0]));
       break;
     case OperationKind::Unitary: {
-      gateState.hasDenseUnitary = true;
       auto operands = llvm::map_to_vector(instruction.qubits, getQubit);
       const auto arity = denseUnitaryArity(instruction);
       auto targets = std::span{operands}.subspan(arity.controls);
@@ -2447,26 +2446,8 @@ mlir::QCProgram importCircuit(const nb::handle circuit, const bool native,
     *resultHeader = std::move(header);
   }
 
-  // Loading dialects can dominate small imports. Borrow an idle context
-  // only when no live program owns it. A nested import gets its own.
-  struct Batch {
-    std::shared_ptr<mlir::MLIRContext> context;
-    size_t imports = 0;
-  };
-  static thread_local Batch idle;
-  constexpr size_t maxOperations = 4096;
-  const bool small =
-      view->numInstructions() + view->numQubits() + view->numClbits() <=
-      maxOperations;
-  // Verification holds the first program while importing the second.
-  if (small && idle.context.use_count() > 1) {
-    static thread_local Batch spare;
-    std::swap(idle, spare);
-  }
-  auto batch = small && idle.context.use_count() == 1
-                   ? std::exchange(idle, {})
-                   : Batch{mlir::createCompilerContext()};
-  auto& context = batch.context;
+  auto slot = mlir::ImportContext::acquire();
+  const auto& context = slot.context;
   const auto layout = ignoreLayout ? std::nullopt : view->layout();
   mlir::qc::QCProgramBuilder builder(context.get());
   auto function = llvm::cast<mlir::func::FuncOp>(
@@ -2583,14 +2564,8 @@ mlir::QCProgram importCircuit(const nb::handle circuit, const bool native,
     validateGeneratedControlFlow(moduleOp->getOperation());
   }
   auto program = mlir::QCProgram::fromBuiltModule(context, std::move(moduleOp));
-  // MLIR interns attributes for the lifetime of the context. Rotate it
-  // regularly and exclude imports with potentially large dense matrices.
-  constexpr size_t maxImports = 32;
-  if (small && !gateState.hasDenseUnitary &&
-      gateState.budget.root.operations <= maxOperations &&
-      ++batch.imports < maxImports) {
-    idle = std::move(batch);
-  }
+  slot.retain(program, gateState.budget.root.operations + qubits.size() +
+                           classicalBits.size());
   return program;
 }
 

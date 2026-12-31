@@ -74,7 +74,7 @@ from mqt.core.mlir import (
 from mqt.core.qdmi import ProgramFormat, open_ddsim_device
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
     from numpy.typing import NDArray
     from qiskit.circuit.annotated_operation import Modifier
@@ -6121,6 +6121,29 @@ def test_preserve_unitary_before_readout() -> None:
         assert Operator.from_circuit(result).equiv(Operator(circuit))
 
 
+def test_batch_propagates_qpy_export_error() -> None:
+    """Surface a Python error while exporting the last result in a batch."""
+    circuit = QuantumCircuit(1, metadata={"item": object()})
+    circuit.x(0)
+    with pytest.raises(TypeError, match="JSON serializable"):
+        compile_program([circuit], output=OutputFormat.QPY)
+
+
+def test_stream_reuses_qiskit_circuit() -> None:
+    """Snapshot each circuit before advancing a generator that mutates it."""
+    circuit = QuantumCircuit(1, name="first", metadata={"labels": [1]})
+
+    def inputs() -> Iterator[QuantumCircuit]:
+        yield circuit
+        circuit.name = "second"
+        circuit.metadata["labels"].append(2)
+        yield circuit
+
+    first, second = compile_program(inputs())
+    assert (first.name, first.metadata) == ("first", {"labels": [1]})
+    assert (second.name, second.metadata) == ("second", {"labels": [1, 2]})
+
+
 def test_qiskit_target_retains_disabled_site_holes_and_source_header() -> None:
     """Keep physical addresses and local metadata through explicit compilation."""
     sites = (0, 1, 3, 4)
@@ -6260,14 +6283,15 @@ def test_qpy_compilation_and_native_readout() -> None:
     native.metadata = {"labels": ["original"]}
     native.x(0)
     native.measure([0, 1], [2, 0])
-    program = serialize_program(native, target=environment)
-    assert program.program_format == ProgramFormat.QPY
-    assert program.result_width == 3
-    assert program.result_layout is not None
-    assert program.result_layout.decode_bits("01") == "100"
-    assert isinstance(program.payload, bytes)
-    restored = qpy.load(BytesIO(program.payload))[0]
-    assert restored.count_ops() == {"x": 1, "measure": 2}
+    for program in (serialize_program(native, target=environment), *compile_program([native], target=environment)):
+        assert isinstance(program, CompiledProgram)
+        assert program.program_format == ProgramFormat.QPY
+        assert program.result_width == 3
+        assert program.result_layout is not None
+        assert program.result_layout.decode_bits("01") == "100"
+        assert isinstance(program.payload, bytes)
+        restored = qpy.load(BytesIO(program.payload))[0]
+        assert restored.count_ops() == {"x": 1, "measure": 2}
 
 
 @pytest.mark.parametrize(

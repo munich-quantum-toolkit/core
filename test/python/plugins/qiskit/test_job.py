@@ -11,7 +11,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from typing import cast
+from typing import TYPE_CHECKING, cast
 from unittest.mock import DEFAULT, MagicMock
 
 import numpy as np
@@ -41,6 +41,9 @@ from mqt.core.plugins.qiskit import (
 )
 from mqt.core.plugins.qiskit import job as job_module
 from mqt.core.qdmi import Job, ProgramFormat, open_ddsim_device
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 
 @pytest.mark.parametrize("memory", [False, True])
@@ -175,6 +178,54 @@ def test_collection_failure_preserves_every_job(
     assert job.submissions[0].handle is handle
     assert not job.read_errors
     assert len(job.submissions) == 1
+
+
+def test_stream_preserves_accepted_jobs(ddsim_backend: QDMIBackend) -> None:
+    """Yield the accepted prefix before a later producer error."""
+    circuit = QuantumCircuit(1, 1)
+    circuit.measure(0, 0)
+
+    def inputs() -> Iterator[QuantumCircuit]:
+        for index in range(3):
+            circuit.name = str(index)
+            yield circuit
+        msg = "producer failed"
+        raise RuntimeError(msg)
+
+    jobs: list[QDMIJob] = []
+    with pytest.raises(RuntimeError, match="producer failed"):
+        jobs.extend(ddsim_backend.submit_batches(inputs(), batch_size=2, shots=4))
+    (job,) = jobs
+    assert ddsim_backend.last_job is job
+    results = job.result().results
+    assert results is not None
+    assert [item.header["name"] for item in results] == ["0", "1"]
+    assert job.result().get_counts() == [{"0": 4}] * 2
+
+
+def test_stream_stops_on_submission_error(ddsim_backend: QDMIBackend, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Do not let a later generator exception hide an uncertain admission."""
+    circuit = QuantumCircuit(1, 1)
+    circuit.measure(0, 0)
+
+    def inputs() -> Iterator[QuantumCircuit]:
+        yield circuit
+        yield circuit
+        msg = "later error"
+        raise LookupError(msg)
+
+    stream = ddsim_backend.submit_batches(inputs(), batch_size=1, shots=3)
+    first = next(stream)
+    with monkeypatch.context() as patch:
+        patch.setenv("MQT_CORE_DDSIM_PROGRAM_TRACE", "-")
+        with pytest.raises(JobSubmissionError) as caught:
+            next(stream)
+    failed = caught.value.job
+    assert failed is not None
+    assert failed is ddsim_backend.last_job
+    assert not failed.submissions
+    assert failed.attempts(0)[0].failures[0].stage == "submission"
+    assert first.result().get_counts() == {"0": 3}
 
 
 def test_submission_error_preserves_native_attempts(
@@ -350,10 +401,15 @@ def test_compile_retains_source_header(ddsim_backend: QDMIBackend, *, sequence: 
     backend = ddsim_backend
     circuit = QuantumCircuit(1, 1, name="original", metadata={"nested": {"value": 1}})
     circuit.measure(0, 0)
-    prepared = backend.compile([circuit] if sequence else circuit)
+
+    def circuits() -> Iterator[QuantumCircuit]:
+        yield circuit
+        circuit.metadata["nested"]["value"] = 2
+
+    prepared = backend.compile(circuits() if sequence else circuit)
     assert isinstance(prepared, list if sequence else CompiledProgram)
     circuit.name = "mutated"
-    circuit.metadata["nested"]["value"] = 2
+    circuit.metadata["nested"]["value"] = 3
     result = backend.run(prepared, shots=1).result()
     assert result.results is not None
     assert result.results[0].header == {
@@ -472,6 +528,8 @@ def test_compile_applies_provider_preprocessing(
     circuit = QuantumCircuit(1, 1)
     with pytest.raises(CircuitValidationError, match="measurement"):
         backend.compile([circuit] if sequence else circuit)
+    with pytest.raises(CircuitValidationError, match="measurement"):
+        compile_program([circuit] if sequence else circuit, target=backend)
     circuit.measure(0, 0)
     prepared = backend.compile([circuit] if sequence else circuit)
     assert isinstance(prepared, list if sequence else CompiledProgram)

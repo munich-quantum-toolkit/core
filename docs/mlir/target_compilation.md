@@ -79,10 +79,30 @@ gates or constraints MQT Core cannot represent. It imports control flow as
 execution capabilities. For native synthesis, pass the circuit's width as
 `native_num_qubits` to import a gate-set target and skip wider gates.
 
-A list or tuple of one input kind returns results in input order. Typed MLIR
-inputs are consumed unless `copy=True`; source text and Qiskit circuits remain
-reusable. A failed batch compilation returns no results, but processed typed
-inputs may already be consumed.
+Pass an iterable to compile independent programs in parallel. You can mix input
+formats in one batch. A generator lets MQT Core start compiling as you produce
+the programs. The compiler resolves the target once and returns a list in input
+order. The compiler reads all iterables on demand after resolving the target.
+Pass `tuple(inputs)` if callbacks can change the input list and you need to
+preserve its original members.
+
+For device execution,
+[streaming submission](../qdmi/qdmi_backend.md#streaming-submission) overlaps
+compilation with QDMI submission. C++ consumers can use
+`mlir::CompiledProgram::compileEach` to feed inputs and receive compiled
+programs on the calling thread without retaining the entire batch.
+
+Batch compilation and routing trials share the same LLVM worker pool. Programs
+that share an MLIR context compile sequentially to keep diagnostics separate.
+MQT Core limits read-ahead and reuses idle import contexts for small circuits,
+including OpenQASM, QIR, PennyLane, Qiskit and CUDA-Q inputs. The returned list
+still holds all results.
+
+Typed MLIR inputs are consumed by default. If compilation fails, MQT Core
+reports the first error in input order and returns no results. It can read
+ahead, so even inputs after the failing program may already be consumed. Use
+`copy=True` to preserve the originals. Source text and Qiskit circuits remain
+reusable.
 
 Before submission, MQT Core checks that the destination supports the sites,
 operations, connectivity, and program features recorded during compilation. IQM
@@ -1217,9 +1237,19 @@ int main() {
 }
 ```
 
-Use `qdmi::Session::getDeviceIds()` to list the devices in a session. For staged
-compilation, pass an open device to `mlir::compilerTargetFromDevice` to snapshot
-its hardware capabilities for a `TargetEnvironment`.
+Use `qdmi::Session::getDeviceIds()` to list the devices in a session. For a
+batch, call `mlir::targetEnvironmentFromDevice` once and pass the resulting
+environment and a mutable array of `mlir::CompilerInput` values to
+`mlir::CompiledProgram::compile`. The compiler consumes the inputs and returns
+the serialized programs in input order. For an intermediate representation, use
+the batch overloads of `mlir::runDefaultPipeline`.
+
+For a single-pass source, call
+`mlir::CompiledProgram::compileEach(next, environment, emit)`. The compiler
+calls `next` and `emit` on the calling thread in input order. Return an empty
+optional from `next` to end the stream. Move each program into storage that
+outlives any QDMI batch borrowing its payload. The compiler bounds read-ahead
+and stops delivery on the first error. The receiver keeps earlier programs.
 
 ## Qiskit export
 

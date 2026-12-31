@@ -36,7 +36,7 @@ from mqt.core import ddsim
 from mqt.core.mlir import CompiledProgram, CompilerTarget, OutputFormat, compile_program, serialize_program
 from mqt.core.mlir._qdmi import Context
 from mqt.core.mlir._qiskit import backend_target
-from mqt.core.plugins.qdmi_batch import validate_limit
+from mqt.core.plugins.qdmi_batch import submit_batches, validate_limit
 from mqt.core.plugins.qiskit.estimator import QDMIEstimator
 from mqt.core.plugins.qiskit.exceptions import (
     CircuitValidationError,
@@ -49,13 +49,13 @@ from mqt.core.plugins.qiskit.sampler import QDMISampler
 from mqt.core.qdmi.builtin_driver import open_device
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping, Sequence
+    from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
     from typing import ClassVar, Literal, Self, Unpack
 
     from qiskit.circuit.parameterexpression import ParameterValueType
     from qiskit.transpiler import CouplingMap, Target
 
-    from mqt.core.mlir import CompilationOptions, TargetEnvironment
+    from mqt.core.mlir import CompilationOptions, TargetEnvironment, _CompilerInput
     from mqt.core.plugins.qiskit.provider import QDMIProvider
     from mqt.core.qdmi import Device as QDMIDevice
     from mqt.core.typing import QDMIJobParameters, QDMISessionParameters, QiskitEstimatorOptions, QiskitSamplerOptions
@@ -212,8 +212,8 @@ class QDMIBackend(BackendV2):
     def _preprocess_circuit(self, circuit: QuantumCircuit) -> QuantumCircuit:  # ruff:ignore[unused-self]
         """Rewrite a bound circuit before validation and conversion.
 
-        Called once per circuit in :meth:`run`, after parameter binding and
-        before operation-support validation and program conversion.
+        Called once per bound Qiskit circuit before conversion for execution,
+        including compilation with this backend as the target.
         Subclasses may override this to enforce receiver-specific input
         requirements. The default implementation returns the circuit unchanged.
 
@@ -227,12 +227,12 @@ class QDMIBackend(BackendV2):
 
     @overload
     def compile(
-        self, circuits: QuantumCircuit, *, options: CompilationOptions | None = None, output: None = None
+        self, circuits: _CompilerInput, *, options: CompilationOptions | None = None, output: None = None
     ) -> CompiledProgram: ...
 
     @overload
     def compile(
-        self, circuits: Sequence[QuantumCircuit], *, options: CompilationOptions | None = None, output: None = None
+        self, circuits: Iterable[_CompilerInput], *, options: CompilationOptions | None = None, output: None = None
     ) -> list[CompiledProgram]: ...
 
     @overload
@@ -247,7 +247,7 @@ class QDMIBackend(BackendV2):
     @overload
     def compile(
         self,
-        circuits: Sequence[QuantumCircuit],
+        circuits: Iterable[QuantumCircuit],
         *,
         output: Literal[OutputFormat.QISKIT],
         options: CompilationOptions | None = None,
@@ -255,7 +255,7 @@ class QDMIBackend(BackendV2):
 
     def compile(
         self,
-        circuits: QuantumCircuit | Sequence[QuantumCircuit],
+        circuits: _CompilerInput | Iterable[_CompilerInput],
         *,
         options: CompilationOptions | None = None,
         output: Literal[OutputFormat.QISKIT] | None = None,
@@ -264,7 +264,7 @@ class QDMIBackend(BackendV2):
 
         Returns:
             A compiled program for :meth:`run`, or a native Qiskit circuit for
-            primitives with ``output=OutputFormat.QISKIT``. A sequence returns
+            primitives with ``output=OutputFormat.QISKIT``. An iterable returns
             a list in input order.
 
         Raises:
@@ -275,12 +275,7 @@ class QDMIBackend(BackendV2):
         if output is not None:
             msg = "Use OutputFormat.QISKIT for circuits or omit output for compiled programs."
             raise ValueError(msg)
-        circuits = (
-            self._preprocess_circuit(circuits)
-            if isinstance(circuits, QuantumCircuit)
-            else [self._preprocess_circuit(circuit) for circuit in circuits]
-        )
-        return compile_program(circuits, target=self.target_environment, options=options)
+        return compile_program(circuits, target=self, options=options)
 
     @override
     def run(
@@ -344,34 +339,7 @@ class QDMIBackend(BackendV2):
         self.last_job = None
         circuits = [run_input] if isinstance(run_input, (QuantumCircuit, CompiledProgram)) else run_input
 
-        options = {**self._options, **options}
-        unsupported = options.keys() - self._supported_options
-        reservation_id = options.pop("reservation_id", None)
-        seed = options.pop("seed_simulator", None)
-        # Qiskit's primitives pass seed_simulator=None even on hardware.
-        if seed is None:
-            unsupported.discard("seed_simulator")
-        if unsupported:
-            msg = f"Unsupported execution options: {', '.join(sorted(unsupported))}"
-            raise CircuitValidationError(msg)
-
-        shots = validate_limit("shots", options.pop("shots"), 1, CircuitValidationError)
-        memory = options.pop("memory")
-        if not isinstance(memory, bool):
-            msg = f"Invalid 'memory' value: {memory!r}"
-            raise CircuitValidationError(msg)
-
-        max_retries = validate_limit("max_retries", options.pop("max_retries"), 0, CircuitValidationError)
-        collection_threads = validate_limit(
-            "collection_threads", options.pop("collection_threads"), 1, CircuitValidationError
-        )
-        try:
-            job_parameters = (
-                options["job_parameters"] if self._job_parameters is None else self._job_parameters(**options) or None
-            )
-        except (TypeError, ValueError) as exc:
-            raise CircuitValidationError(str(exc)) from exc
-
+        make_job = self._job_factory(options)
         prepared_programs: list[CompiledProgram] = []
         # Prepare every circuit before submitting any job, so validation cannot leave a partial batch.
 
@@ -427,20 +395,95 @@ class QDMIBackend(BackendV2):
             msg = "Length of parameter_values must match the number of circuits."
             raise CircuitValidationError(msg)
 
-        job = QDMIJob(
-            self,
-            prepared_programs,
-            shots=shots,
-            memory=memory,
-            max_retries=max_retries,
-            collection_threads=collection_threads,
-            job_parameters=job_parameters,
-            reservation_id=reservation_id,
-            seed=seed,
-        )
+        job = make_job(prepared_programs)
         self.last_job = job
         job.submit()
         return job
+
+    def submit_batches(
+        self,
+        circuits: Iterable[_CompilerInput],
+        *,
+        batch_size: int,
+        compile_options: CompilationOptions | None = None,
+        **options: object,
+    ) -> Generator[QDMIJob, None, None]:
+        """Compile logical programs and submit one batch at a time.
+
+        Args:
+            circuits: Bound Qiskit circuits or other compiler inputs consumed in order.
+            batch_size: Maximum circuits per SDK job. QDMI may split each job further.
+            compile_options: Compiler controls for each circuit.
+            **options: Execution options accepted by :meth:`run`.
+
+        Returns:
+            An iterator of submitted jobs. Advancing it may prepare one batch
+            ahead. Keep each job as it arrives. Later failures leave earlier
+            jobs running, and a submission error retains its job on ``last_job``.
+        """
+        return submit_batches(
+            self,
+            circuits,
+            batch_size,
+            lambda chunk: self.compile(chunk, options=compile_options),
+            self._job_factory(options),
+        )
+
+    def _job_factory(self, options: dict[str, Any]) -> Callable[[list[CompiledProgram]], QDMIJob]:
+        """Resolve execution options once.
+
+        Returns:
+            A job factory that advances the simulator seed across batches.
+
+        Raises:
+            CircuitValidationError: If execution options are invalid.
+        """
+        options = {**self._options, **options}
+        unsupported = options.keys() - self._supported_options
+        reservation_id = options.pop("reservation_id", None)
+        seed = options.pop("seed_simulator", None)
+        # Qiskit's primitives pass seed_simulator=None even on hardware.
+        if seed is None:
+            unsupported.discard("seed_simulator")
+        if unsupported:
+            msg = f"Unsupported execution options: {', '.join(sorted(unsupported))}"
+            raise CircuitValidationError(msg)
+
+        shots = validate_limit("shots", options.pop("shots"), 1, CircuitValidationError)
+        memory = options.pop("memory")
+        if not isinstance(memory, bool):
+            msg = f"Invalid 'memory' value: {memory!r}"
+            raise CircuitValidationError(msg)
+
+        max_retries = validate_limit("max_retries", options.pop("max_retries"), 0, CircuitValidationError)
+        collection_threads = validate_limit(
+            "collection_threads", options.pop("collection_threads"), 1, CircuitValidationError
+        )
+        try:
+            job_parameters = (
+                options["job_parameters"] if self._job_parameters is None else self._job_parameters(**options) or None
+            )
+        except (TypeError, ValueError) as exc:
+            raise CircuitValidationError(str(exc)) from exc
+
+        def make_job(programs: list[CompiledProgram]) -> QDMIJob:
+            nonlocal seed
+            job = QDMIJob(
+                self,
+                programs,
+                shots=shots,
+                memory=memory,
+                max_retries=max_retries,
+                collection_threads=collection_threads,
+                job_parameters=job_parameters,
+                reservation_id=reservation_id,
+                seed=seed,
+            )
+            if seed is not None:
+                seed = (int(seed) + len(programs)) % 2**32
+            return job
+
+        return make_job
 
 
 class DDSIMBackend(QDMIBackend):

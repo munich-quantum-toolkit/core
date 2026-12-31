@@ -56,18 +56,6 @@ _CompilerOutput: TypeAlias = (
 _ProgramT = TypeVar(
     "_ProgramT", qiskit.circuit.QuantumCircuit, QCProgram, QCOProgram, JeffProgram, OpenQASMProgram, QIRProgram
 )
-_CompilerInputT = TypeVar(
-    "_CompilerInputT",
-    str,
-    bytes,
-    os.PathLike[str],
-    qiskit.circuit.QuantumCircuit,
-    QCProgram,
-    QCOProgram,
-    JeffProgram,
-    OpenQASMProgram,
-    QIRProgram,
-)
 _SourceT = TypeVar("_SourceT", str, os.PathLike[str])
 _TargetResult: TypeAlias = _CompilerOutput | CompiledProgram
 _TargetResultT_co = TypeVar("_TargetResultT_co", bound=_TargetResult, default=_TargetResult, covariant=True)
@@ -1940,7 +1928,7 @@ def compile_program(
 ) -> _CompilerOutput | bytes: ...
 @overload
 def compile_program(
-    program: Sequence[_CompilerInputT],
+    program: Iterable[_CompilerInput],
     *,
     target: _CompilerTarget | None = None,
     output: Literal[OutputFormat.QC],
@@ -1948,7 +1936,7 @@ def compile_program(
 ) -> list[QCProgram]: ...
 @overload
 def compile_program(
-    program: Sequence[_CompilerInputT],
+    program: Iterable[_CompilerInput],
     *,
     target: _CompilerTarget | None = None,
     output: Literal[OutputFormat.QCO_OPTIMIZED],
@@ -1956,7 +1944,7 @@ def compile_program(
 ) -> list[QCOProgram]: ...
 @overload
 def compile_program(
-    program: Sequence[_CompilerInputT],
+    program: Iterable[_CompilerInput],
     *,
     target: None = None,
     output: Literal[OutputFormat.QC_IMPORT],
@@ -1964,7 +1952,7 @@ def compile_program(
 ) -> list[QCProgram]: ...
 @overload
 def compile_program(
-    program: Sequence[_CompilerInputT],
+    program: Iterable[_CompilerInput],
     *,
     target: None = None,
     output: Literal[OutputFormat.QCO],
@@ -1972,7 +1960,7 @@ def compile_program(
 ) -> list[QCOProgram]: ...
 @overload
 def compile_program(
-    program: Sequence[_CompilerInputT],
+    program: Iterable[_CompilerInput],
     *,
     target: _CompilerTarget | None = None,
     output: Literal[OutputFormat.OPENQASM2, OutputFormat.OPENQASM3],
@@ -1980,7 +1968,7 @@ def compile_program(
 ) -> list[OpenQASMProgram]: ...
 @overload
 def compile_program(
-    program: Sequence[_CompilerInputT],
+    program: Iterable[_CompilerInput],
     *,
     target: _CompilerTarget,
     output: Literal[OutputFormat.IQM_JSON],
@@ -1988,7 +1976,7 @@ def compile_program(
 ) -> list[IQMJSONProgram]: ...
 @overload
 def compile_program(
-    program: Sequence[_CompilerInputT],
+    program: Iterable[_CompilerInput],
     *,
     target: _CompilerTarget | None = None,
     output: Literal[OutputFormat.JEFF],
@@ -1996,7 +1984,7 @@ def compile_program(
 ) -> list[JeffProgram]: ...
 @overload
 def compile_program(
-    program: Sequence[_CompilerInputT],
+    program: Iterable[_CompilerInput],
     *,
     target: _CompilerTarget | None = None,
     output: Literal[OutputFormat.QIR_BASE, OutputFormat.QIR_ADAPTIVE],
@@ -2004,7 +1992,7 @@ def compile_program(
 ) -> list[QIRProgram]: ...
 @overload
 def compile_program(
-    program: Sequence[_CompilerInputT],
+    program: Iterable[_CompilerInput],
     *,
     target: _CompilerTarget | None = None,
     output: Literal[OutputFormat.QPY],
@@ -2012,7 +2000,7 @@ def compile_program(
 ) -> list[bytes]: ...
 @overload
 def compile_program(
-    program: Sequence[_CompilerInputT],
+    program: Iterable[_CompilerInput],
     *,
     target: _CompilerTarget | None = None,
     output: Literal[OutputFormat.QISKIT],
@@ -2020,7 +2008,7 @@ def compile_program(
 ) -> list[qiskit.circuit.QuantumCircuit]: ...
 @overload
 def compile_program(
-    program: Sequence[_CompilerInputT],
+    program: Iterable[_CompilerInput],
     *,
     target: mqt.core.plugins.qiskit.backend.QDMIBackend,
     output: None = None,
@@ -2028,7 +2016,7 @@ def compile_program(
 ) -> list[CompiledProgram]: ...
 @overload
 def compile_program(
-    program: Sequence[_CompilerInputT],
+    program: Iterable[_CompilerInput],
     *,
     target: qiskit.transpiler.Target,
     output: None = None,
@@ -2036,7 +2024,7 @@ def compile_program(
 ) -> list[qiskit.circuit.QuantumCircuit]: ...
 @overload
 def compile_program(
-    program: Sequence[_CompilerInputT],
+    program: Iterable[_CompilerInput],
     *,
     target: qiskit.providers.BackendV2 | qiskit.transpiler.Target,
     output: None = None,
@@ -2044,7 +2032,7 @@ def compile_program(
 ) -> list[qiskit.circuit.QuantumCircuit] | list[CompiledProgram]: ...
 @overload
 def compile_program(
-    program: Sequence[_CompilerInputT],
+    program: Iterable[_CompilerInput],
     *,
     target: TargetEnvironment[_TargetResultT_co],
     output: None = None,
@@ -2052,7 +2040,7 @@ def compile_program(
 ) -> list[_TargetResultT_co]: ...
 @overload
 def compile_program(
-    program: Sequence[_CompilerInputT],
+    program: Iterable[_CompilerInput],
     *,
     target: mqt.core.qdmi.Device | str,
     output: None = None,
@@ -2060,7 +2048,7 @@ def compile_program(
 ) -> list[CompiledProgram]: ...
 @overload
 def compile_program(
-    program: Sequence[bytes],
+    program: Iterable[bytes],
     *,
     target: CompilerTarget | None = None,
     output: None = None,
@@ -2068,7 +2056,7 @@ def compile_program(
 ) -> list[QIRProgram]: ...
 @overload
 def compile_program(
-    program: Sequence[_ProgramT],
+    program: Iterable[_ProgramT],
     *,
     target: CompilerTarget | None = None,
     output: None = None,
@@ -2076,7 +2064,7 @@ def compile_program(
 ) -> list[_ProgramT]: ...
 @overload
 def compile_program(
-    program: Sequence[_SourceT],
+    program: Iterable[_SourceT],
     *,
     target: CompilerTarget | None = None,
     output: None = None,
@@ -2084,19 +2072,27 @@ def compile_program(
 ) -> list[QCProgram | QCOProgram | JeffProgram | OpenQASMProgram | QIRProgram]: ...
 @overload
 def compile_program(
-    program: Sequence[_CompilerInputT],
+    program: Iterable[_CompilerInput],
+    *,
+    target: CompilerTarget | None = None,
+    output: None = None,
+    **kwargs: Unpack[_CompileOptions],
+) -> list[qiskit.circuit.QuantumCircuit | QCProgram | QCOProgram | JeffProgram | OpenQASMProgram | QIRProgram]: ...
+@overload
+def compile_program(
+    program: Iterable[_CompilerInput],
     *,
     target: _CompilerTarget | None = None,
     output: OutputFormat,
     **kwargs: Unpack[_CompileOptions],
 ) -> list[_CompilerOutput | bytes]:
-    """Compile a program or a homogeneous sequence for a gate set or hardware target.
+    """Compile a program or an iterable for a gate set or hardware target.
 
-    Pass one program to compile it, or a list or tuple of programs of the same
-    input kind to compile a batch. A batch returns a list in input order, even when
+    Pass one program to compile it, or pass an iterable to compile a batch. Inputs
+    can mix supported formats. A batch returns a list in input order, even when
     empty or containing only one program. Subclasses of supported input types are
     accepted. Strings, paths and QIR bitcode (bytes) each represent one program.
-    Generators are unsupported.
+    Generators are consumed once, with bounded read-ahead.
 
     An explicit ``output`` selects each result's representation. Without it, a
     Qiskit target or environment using the Qiskit format selects QuantumCircuit. A QDMI
@@ -2118,13 +2114,13 @@ def compile_program(
     unusable. Set ``copy=True`` to compile copies when you need the originals again.
     Source text, paths, Qiskit circuits, and OpenQASM programs remain reusable.
 
-    For a batch, input kinds are checked before compilation starts. If compilation
-    fails, no results are returned. Inputs processed up to and including the failing
-    program may already have been consumed; later inputs remain usable.
+    MQT Core reads and checks each input once. Independent programs can compile
+    in parallel. Results and errors follow input order. A failure returns no
+    results. Even later inputs may have been consumed unless you set ``copy=True``.
 
     Args:
         program: Source text, a file path, a Qiskit circuit, a typed compiler program,
-            or a homogeneous sequence of these inputs.
+            or an iterable of these inputs.
         target: A CompilerTarget, TargetEnvironment, Qiskit BackendV2 or Target,
             QDMI Device, or device ID.
         output: The returned representation. QC_IMPORT and raw QCO are checkpoints
