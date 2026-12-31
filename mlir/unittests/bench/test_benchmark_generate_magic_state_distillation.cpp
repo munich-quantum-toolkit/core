@@ -158,7 +158,8 @@ TEST(GenerateProgramTest, ConcatenatedDistillationConsumesRetainedStates) {
     return WalkResult::interrupt();
   });
   ASSERT_TRUE(injected.wasInterrupted());
-  expectDistillationCounts(program, "10");
+  expectDistillationCounts(test::roundTripQCOThroughJeff(std::move(program)),
+                           "10");
 
   // The undetected triple at rotations 5, 11, 14 flips every lower output.
   // The resulting 15 faulty higher-level rotations also leave a root Z error.

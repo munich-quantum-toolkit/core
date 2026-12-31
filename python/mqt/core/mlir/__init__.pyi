@@ -1553,7 +1553,7 @@ def verify(before: _CompilerInput, after: _CompilerInput, **kwargs: Unpack[_Veri
     """Compare two compiler inputs without consuming them.
 
     QCO programs are borrowed. Other inputs are lowered to QCO without
-    optimization. AUTO uses exact ZX verification for unbound angle parameters
+    optimization. AUTO uses ZX verification for unbound angle parameters
     and numerical decision diagrams for concrete programs. ZX compares all real
     assignments of matching parameter IDs and reports no distance. Bind inputs
     first to check particular values. Use separate programs for concurrent calls.
@@ -1563,7 +1563,8 @@ def verify(before: _CompilerInput, after: _CompilerInput, **kwargs: Unpack[_Veri
         after: The candidate compiler input.
         method: Select a checker or let AUTO choose.
         relation: Compare coherent maps or joint terminal probabilities.
-        tolerance: Maximum normalized Frobenius distance for numerical checks.
+        tolerance: Maximum normalized Frobenius distance. Set this to zero
+            for exact ZX verification.
         zero_inputs: Program qubits initialized to zero. All others are free.
         observed_outputs: Terminal (result, bit) pairs. Empty selects all bits.
         max_simulation_samples: Product inputs to try. Zero disables sampling.

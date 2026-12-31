@@ -138,11 +138,11 @@ def ResynthesizeCNOTPhase : Pass<"resynthesize-cnot-phase", "mlir::ModuleOp"> {
     Each phase gate acts on the same input parity as before, preserving the
     complete unitary, including global phase, without angle arithmetic.
 
-    Implements GraySynth from Amy, Azimzadeh, and Mosca,
-    [On the CNOT-Complexity of CNOT-Phase Circuits](https://arxiv.org/abs/1712.01859),
-    followed by Gaussian elimination to restore the final linear map. A
-    candidate is independently replayed and installed only if it uses strictly
-    fewer CNOTs. The number of phase gates stays unchanged. This is an
+    The pass adapts GraySynth (Algorithm 1 of
+    {cite:t}`amyControlledNOTComplexityControlledNOTPhase2019`) and uses
+    Gaussian elimination to restore the final linear map. The pass replays
+    each candidate independently and accepts it only if it uses fewer CNOTs.
+    The number of phase gates stays unchanged. This is an
     all-to-all optimization. Run it before placement and routing.
 
     The default QCO pipeline sets `preserve-depth=true`. In this mode only
@@ -1010,18 +1010,18 @@ def DecomposeMultiControlled
     | ------ | -------------- | ------------- |
     | X/Z | 3 | Elementary CCX/CCZ; `rccx` when `min-qubits` is at most 3 |
     | X/Z | 4 | Elementary CCCX/CCCZ |
-    | X/Z | 5–9 | Phase-corrected MCP(π) via relative-phase RZ half-gates |
-    | X/Z | 10–23 | da Silva-Park SP22 MCP(π) core (`H · MCP(π) · H` for X) |
-    | X/Z | ≥24 | Huang-Palsberg (HP24) phase ladder with relative-phase partitioned incrementers |
+    | X/Z | 5–9 | Multi-controlled phase (MCP) of π via relative-phase RZ half-gates and a phase correction |
+    | X/Z | 10–23 | MCP(π) as in {cite:t}`dasilvaLineardepthQuantumCircuits2022`, with `H · MCP(π) · H` for X |
+    | X/Z | ≥24 | Phase ladder of {cite:t}`huangCompilingConditionalQuantum2024` (Theorem 4.4) |
     | H | ≥3 | X decomposition with RY(π/4) before and RY(−π/4) after on the target |
     | Y | ≥3 | X decomposition with `S†` before and `S` after on the target |
     | RX/RY/RZ | 3–4 | Gray-code rotations on the target |
-    | RX/RY/RZ | ≥5 | Relative-phase control halves with quarter-angle RZ rotations; basis changes give RX/RY |
+    | RX/RY/RZ | ≥5 | Split controls as in {cite:t}`zindorfEfficientImplementationMulticontrolled2025`, with quarter-angle RZ rotations and basis changes for RX/RY |
     | R/U/U2 | ≥3 | Two controlled X gates and local rotations. U and U2 also apply a phase to the controls. |
     | RXX/RYY/RZX/RZZ | ≥3 | Pauli basis changes and two CX gates around a controlled RZ on the second target |
     | Phase | 3 | Optimized `C^2(P)` |
     | Phase | 4–9 | Relative-phase RZ construction with recursive scalar-phase correction |
-    | Phase | ≥10 | da Silva-Park SP22 linear-depth |
+    | Phase | ≥10 | Controlled phase and RX gates as in {cite:t}`dasilvaLineardepthQuantumCircuits2022` (Equation (3)) |
     | S/T and adjoints | any | Phase with angle ±π/2 or ±π/4 |
     | SX and adjoint | any | Phase with angle ±π/2 in the X basis |
     | Constant phase | any (`±π`) | Routed through the Z path |
@@ -1054,15 +1054,15 @@ def DecomposeMultiControlled
     the target unchanged. The pass proves this for target operations guarded
     by that control and pairs of opposite P or RZ angles.
 
-    HP24 borrows one of the gate's qubits as a dirty ancilla for odd control
-    counts and two for even counts. The exact adjoint restores them and cancels
-    the incrementer's relative phases. The CX-equivalent cost model selects
-    MCP(π) through 22 controls and HP24 from 23 controls.
+    For X and Z gates, the estimated CX cost favors the phase ladder from
+    23 controls onward. Its partitioned incrementer borrows one of the
+    gate's qubits as a dirty ancilla for odd control counts and two for even
+    counts. The exact adjoint restores them and cancels the relative phases.
 
     Rotation synthesis uses a linear number of gates and no additional
-    qubits. Each relative-phase half borrows controls from the opposite half;
-    forward and inverse halves cancel all residual phases, preserving the
-    conditional phase of a rotation by `2π`.
+    qubits. When the pass splits the controls, each half can borrow controls
+    from the other. The inverse operations cancel the relative phases,
+    preserving the conditional phase of a rotation by `2π`.
 
     Phase synthesis needs no additional qubits and uses a quadratic number of
     gates. Runtime angles require only power-of-two scaling.

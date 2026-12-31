@@ -138,6 +138,8 @@ class QDMIJob(Batch["ExperimentResult"], JobV1):
         memory: Whether to collect individual shots.
         max_retries: Lifetime replacement limit per confirmed failed entry;
             disabled by default. Cancelled or uncertain jobs are never retried.
+        collection_threads: Number of jobs to collect at once. Use more than one only if
+            the device supports concurrent calls on distinct jobs in one session.
         job_parameters: Custom submission parameters retained for replacements.
         reservation_id: Provider reservation retained for every submission and retry.
         seed: Base seed for the ordered programs in this job.
@@ -151,6 +153,7 @@ class QDMIJob(Batch["ExperimentResult"], JobV1):
         shots: int,
         memory: bool,
         max_retries: int = 0,
+        collection_threads: int = 1,
         job_parameters: QDMIJobParameters | None = None,
         seed: int | None = None,
         reservation_id: str | None = None,
@@ -158,7 +161,7 @@ class QDMIJob(Batch["ExperimentResult"], JobV1):
         """Prepare compiled programs without submitting or querying remote jobs.
 
         Raises:
-            ValueError: If programs are empty or incompatible with the backend, or the retry limit is invalid.
+            ValueError: If programs are empty or incompatible with the backend, or a limit is invalid.
             JobError: If outputs cannot form Qiskit results or have inconsistent widths.
         """
         if not programs:
@@ -201,6 +204,7 @@ class QDMIJob(Batch["ExperimentResult"], JobV1):
             seed=seed,
             group_by=[program.program_format for program in self._programs],
             max_retries=max_retries,
+            collection_threads=collection_threads,
         )
 
     @override
@@ -249,16 +253,12 @@ class QDMIJob(Batch["ExperimentResult"], JobV1):
         return self._job_id
 
     @override
-    def result(self, *, max_workers: int = 1) -> Result:
+    def result(self) -> Result:
         """Get the result of the job.
 
         For multi-circuit jobs, this aggregates results from all submitted circuits.
         An automatic replacement can propagate :class:`~mqt.core.plugins.qiskit.exceptions.JobSubmissionError` with
         this batch handle if submission fails.
-
-        Args:
-            max_workers: Limit concurrent jobs. Use more than one only if the
-                device supports concurrent calls on distinct jobs in one session.
 
         Returns:
             The result of the job with one ExperimentResult per circuit.
@@ -266,10 +266,9 @@ class QDMIJob(Batch["ExperimentResult"], JobV1):
         Raises:
             JobExecutionError: If collection or result assembly fails.
         """
-        self._validate_max_workers(max_workers)
         if self._result is not None:
             return self._result
-        self._complete(max_workers)
+        self._complete()
         try:
             self._result = Result(
                 backend_name=self._backend.name,

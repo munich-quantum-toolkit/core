@@ -709,15 +709,16 @@ regardless of the number of blocks.
 
 ### CNOT-phase resynthesis
 
-After early decomposition, GraySynth looks for shared parities that save CNOTs.
-When it finds a shorter network, the compiler compares that network with the
-original. The compiler also tries canceling commuting controlled gates before
-routing. This can save SWAPs for interactions that would disappear after native
-synthesis. Logical Clifford rewrites can expose or hide shared parities, so each
-logical network gets this opportunity. The connected candidate goes directly to
-mapping. If a separate Clifford rewrite exists and the source exceeds the
-64-qubit parity window, only the fully rewritten circuit undergoes phase
-synthesis and the separate cancellation trial is skipped.
+After early decomposition, GraySynth
+{cite:p}`amyControlledNOTComplexityControlledNOTPhase2019` looks for shared
+parities that save CNOTs. When it finds a shorter network, the compiler compares
+that network with the original. The compiler also tries canceling commuting
+controlled gates before routing. This can save SWAPs for interactions that would
+disappear after native synthesis. Logical Clifford rewrites can expose or hide
+shared parities, so each logical network gets this opportunity. The connected
+candidate goes directly to mapping. If a separate Clifford rewrite exists and
+the source exceeds the 64-qubit parity window, only the fully rewritten circuit
+undergoes phase synthesis and the separate cancellation trial is skipped.
 
 On an explicit coupling graph, the compiler can focus the search on a single
 Clifford rewrite. It must save more than one two-qubit gate per program qubit
@@ -879,11 +880,12 @@ The mapper saves the SWAP sequences found by each trial and replays the winner
 without repeating the searches. The extra storage scales with the wire records
 and saved SWAPs.
 
-The two arms of an `if` must exit with the same layout. The mapper finds one
-SWAP sequence between their layouts and splits it at the midpoint. One arm
-applies the first half and the other applies the remaining SWAPs in reverse. The
-layouts determine the direction of the search, so exchanging the arms keeps the
-same meeting point. A loop restores its entry layout for the next iteration.
+The two arms of an `if` must exit with the same layout. The mapper uses the
+token swapping algorithm of {cite:t}`miltzowApproximationHardnessToken2016` to
+find a SWAP sequence between their layouts and splits it at the midpoint. One
+arm applies the first half and the other applies the remaining SWAPs in reverse.
+The layouts determine the direction of the search, so exchanging the arms keeps
+the same meeting point. A loop restores its entry layout for the next iteration.
 When the entry block has no two-qubit gates and its only control flow is
 `scf.for`, the mapper skips the backward traversal. It would leave the starting
 layout unchanged.
@@ -1293,6 +1295,12 @@ parameters fall within the corresponding ranges of a single group.
 For example, an RZZ gate that supports angles from 0 to π/2 radians, inclusive,
 reports `[0, π/2]`. An RX gate that supports only −π/2 and π/2 radians reports
 `[−π/2, −π/2, π/2, π/2]`, with one pair of equal bounds for each angle.
+
+For uncontrolled rotations the compiler wraps constant and runtime angles after
+synthesis and tracks the global phase. A full turn ($2\pi$) suffices if rounding
+within that turn costs at most $10^{-12}$ radians. The first angle of R and U
+only needs $[0, \pi]$ or $[-\pi, 0]$ if the other angles cover a full turn. For
+example, $R(-\theta, \phi) = R(\theta, \phi + \pi)$.
 
 An unbound angle can use a native operation when its entire known range fits the
 reported domain. For a two-qubit Pauli rotation with a native angle range of

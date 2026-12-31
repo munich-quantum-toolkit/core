@@ -142,8 +142,6 @@ public:
   struct Unary {
     UnaryParameterKind operation;
     std::shared_ptr<const Parameter> operand;
-    /// Borrowed during export for the target's symbolic angle check.
-    mlir::Value source;
   };
 
   struct Binary {
@@ -171,12 +169,10 @@ public:
   }
 
   [[nodiscard]] static Parameter unary(const UnaryParameterKind operation,
-                                       Parameter operand,
-                                       mlir::Value source = {}) {
+                                       Parameter operand) {
     return Parameter(Unary{
         .operation = operation,
         .operand = std::make_shared<const Parameter>(std::move(operand)),
-        .source = source,
     });
   }
 
@@ -213,6 +209,10 @@ public:
     return std::get_if<Binary>(&storage_);
   }
 
+  /// Borrowed during export for the target's symbolic angle check.
+  [[nodiscard]] mlir::Value getSource() const { return source_; }
+  void setSource(mlir::Value source) { source_ = source; }
+
 private:
   // Share the immutable name, UUID and vector metadata across gate operands.
   using Value =
@@ -221,6 +221,7 @@ private:
   explicit Parameter(Value value) : storage_(std::move(value)) {}
 
   Value storage_ = Number{0.0};
+  mlir::Value source_;
 };
 
 enum class GateModifierKind : uint8_t {

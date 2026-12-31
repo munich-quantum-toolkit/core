@@ -29,6 +29,7 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/Sequence.h"
 #include "llvm/ADT/SmallBitVector.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/SmallVectorExtras.h"
@@ -522,6 +523,43 @@ bool CompilerTarget::OperationCapability::acceptsParameter(
   return true;
 }
 
+bool CompilerTarget::OperationCapability::acceptsRange(
+    size_t index, const mqt::FloatParameter& parameter) const {
+  if (const auto* value = std::get_if<Value>(&parameter)) {
+    if (auto bounds = mqt::knownFloatBounds(*value);
+        bounds && acceptsParameter(index, bounds->first) &&
+        acceptsParameter(index, bounds->second)) {
+      return true;
+    }
+    return value->getType().isF64() &&
+           acceptsParameter(index, mqt::valueToConstantDouble(*value));
+  }
+  return acceptsParameter(index, std::get<double>(parameter));
+}
+
+bool CompilerTarget::OperationCapability::canWrap(size_t index) const {
+  if (parameterBounds_.empty() || !parameterBounds_[index] ||
+      (!fixedParameters_.empty() && fixedParameters_[index]) ||
+      arity_.kind() != Arity::Kind::Fixed) {
+    return false;
+  }
+  constexpr double pi = std::numbers::pi;
+  const auto [lo, hi] = *parameterBounds_[index];
+  if (hi - lo >= 2. * pi) {
+    // Bound the rounding error at the far end of the nearest turn.
+    const double end = std::max({0., lo, -hi}) + 2. * pi;
+    return (end - std::nextafter(end, 0.)) / 2. <= 1e-12 &&
+           llvm::is_contained<StringRef>(
+               {"p", "r", "rx", "rxx", "ry", "ryy", "rz", "rzx", "rzz", "u"},
+               canonicalName_);
+  }
+  return index == 0 && (canonicalName_ == "r" || canonicalName_ == "u") &&
+         lo <= 0. && hi >= 0. && (hi >= pi || lo <= -pi) &&
+         llvm::all_of(llvm::seq<size_t>(1, numParameters_), [&](size_t i) {
+           return acceptsParameter(i, std::nullopt) || canWrap(i);
+         });
+}
+
 StringRef CompilerTarget::OperationCapability::name() const noexcept {
   return name_;
 }
@@ -666,6 +704,7 @@ struct CompilerTarget::Storage {
   SmallVector<Entangler> entanglers;
   size_t globalEntanglers = 0;
   std::optional<SynthesisBasis> basis;
+  bool wrapsAngles = false;
 };
 
 CompilerTarget::Storage::Storage(
@@ -846,6 +885,9 @@ llvm::Error CompilerTarget::Storage::initialize(bool deviceConstraints) {
           supportedSites.insert(tupleSites);
         }
       }
+      for (size_t i : llvm::seq(operation.parameterBounds().size())) {
+        wrapsAngles |= operation.canWrap(i);
+      }
       capabilities[operation.canonicalName()].emplace_back(index);
       reportedCapabilities[operation.name()].emplace_back(index);
     }
@@ -962,28 +1004,19 @@ bool CompilerTarget::Storage::coversAllSites(
 
 static bool
 matchesParameters(const CompilerTarget::OperationCapability& operation,
-                  CompilerTarget::ParameterLookup parameterAt) {
+                  CompilerTarget::ParameterLookup parameterAt,
+                  bool wrapAngles = false) {
   if (operation.fixedParameters().empty() &&
       operation.parameterBounds().empty()) {
     return true;
   }
   for (size_t i = 0; i < operation.numParameters(); ++i) {
-    if (operation.acceptsParameter(i, std::nullopt)) {
+    if (operation.acceptsParameter(i, std::nullopt) ||
+        (wrapAngles && operation.canWrap(i))) {
       continue;
     }
     const auto parameter = parameterAt ? parameterAt(i) : std::nullopt;
-    if (!parameter) {
-      return false;
-    }
-    if (std::holds_alternative<Value>(*parameter)) {
-      if (auto bounds = mqt::knownFloatBounds(std::get<Value>(*parameter));
-          bounds && operation.acceptsParameter(i, bounds->first) &&
-          operation.acceptsParameter(i, bounds->second)) {
-        continue;
-      }
-    }
-    if (!operation.acceptsParameter(
-            i, mqt::parameterToConstantDouble(*parameter))) {
+    if (!parameter || !operation.acceptsRange(i, *parameter)) {
       return false;
     }
   }
@@ -1055,11 +1088,12 @@ matchesSynthesisParameters(const CompilerTarget::OperationCapability& operation,
            operation.acceptsParameter(0, 0.) &&
            operation.acceptsParameter(0, std::numbers::pi / 2.);
   }
-  return matchesParameters(operation, [gate, angles](size_t parameter) {
+  const auto parameterAt = [gate, angles](size_t parameter) {
     return angles == CompilerTarget::AngleSupport::Unrestricted
                ? std::nullopt
                : synthesisParameter(gate, parameter);
-  });
+  };
+  return matchesParameters(operation, parameterAt, /*wrapAngles=*/true);
 }
 
 bool CompilerTarget::Storage::supportsGate(
@@ -1101,7 +1135,8 @@ CompilerTarget::Storage::resolveSingleQubitBasis(
     return supportsOperation(name, 1, numParameters, locus, false, nullptr,
                              [&](const auto& operation) {
                                return coversLocus(operation) &&
-                                      matchesParameters(operation, parameterAt);
+                                      matchesParameters(operation, parameterAt,
+                                                        /*wrapAngles=*/true);
                              });
   };
   std::optional<SingleQubitBasis> singleQubit;
@@ -1805,16 +1840,19 @@ const CompilerTarget::OperationCapability* CompilerTarget::findNativeCall(
 }
 
 bool CompilerTarget::supports(::mlir::Operation* operation) const {
-  return supportsImpl(operation, std::nullopt);
+  const OperationCapability* fallback = nullptr;
+  return conforms(operation, std::nullopt, &fallback) || fallback != nullptr;
 }
 
 bool CompilerTarget::supports(::mlir::Operation* operation,
                               ArrayRef<SiteId> sites) const {
-  return supportsImpl(operation, sites);
+  const OperationCapability* fallback = nullptr;
+  return conforms(operation, sites, &fallback) || fallback != nullptr;
 }
 
-bool CompilerTarget::supportsImpl(::mlir::Operation* operation,
-                                  std::optional<ArrayRef<SiteId>> sites) const {
+bool CompilerTarget::conforms(::mlir::Operation* operation,
+                              std::optional<ArrayRef<SiteId>> sites,
+                              const OperationCapability** fallback) const {
   if (operation == nullptr) {
     return false;
   }
@@ -1825,8 +1863,16 @@ bool CompilerTarget::supportsImpl(::mlir::Operation* operation,
     return storage_->supportsOperation(
         name, arity, parameters, sites, variadicOnly, nullptr,
         [&](const auto& capability) {
-          return (sites || storage_->coversAllSites(capability)) &&
-                 matchesParameters(capability, parameterAt);
+          if (!sites && !storage_->coversAllSites(capability)) {
+            return false;
+          }
+          const bool exact = matchesParameters(capability, parameterAt);
+          if (!exact && fallback && isStandardGate(operation) &&
+              matchesParameters(capability, parameterAt, /*wrapAngles=*/true)) {
+            *fallback = &capability;
+            fallback = nullptr; // Keep the first fallback.
+          }
+          return exact;
         });
   };
 
@@ -1870,6 +1916,10 @@ bool CompilerTarget::supportsImpl(::mlir::Operation* operation,
     return supports("reset", 1, 0);
   }
   return false;
+}
+
+bool CompilerTarget::wrapsAngles() const noexcept {
+  return storage_->wrapsAngles;
 }
 
 bool CompilerTarget::supports(GateKind gate) const {

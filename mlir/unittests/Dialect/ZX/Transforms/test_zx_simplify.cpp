@@ -26,6 +26,7 @@
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/STLExtras.h"
 
+#include <array>
 #include <cstdint>
 #include <iterator>
 #include <limits>
@@ -175,21 +176,123 @@ TEST(ZXSimplify, OppositePhasesOnTheSameParityCancel) {
   }
 }
 
+TEST(ZXSimplify, ComplementaryParitiesContributeOneGlobalPhase) {
+  MLIRContext context;
+  context.loadDialect<zx::ZXDialect>();
+  auto moduleOp = parseSourceString<ModuleOp>(R"mlir(
+    zx.diagram params ["theta"] sqrt2_pow 2 {
+      %u = zx.z(pi)
+      %v = zx.z
+      %a = zx.z(theta)
+      %b = zx.z(theta)
+      %x = zx.z(pi/4)
+      %y = zx.z(pi/4)
+      zx.edge %u - H - %x
+      zx.edge %u - H - %y
+      zx.edge %u - H - %a
+      zx.edge %v - H - %x
+      zx.edge %v - H - %y
+      zx.edge %v - H - %b
+    }
+    // No pair alone fixes a and b. XOR all three rows to get a xor b = 1.
+    zx.diagram params ["theta"] sqrt2_pow 4 {
+      %u = zx.z
+      %v = zx.z(pi)
+      %w = zx.z
+      %a = zx.z(theta)
+      %b = zx.z(theta)
+      %c = zx.z(pi/4)
+      %d = zx.z(pi/4)
+      %e = zx.z(pi/4)
+      %x = zx.z(pi/4)
+      %y = zx.z(pi/4)
+      zx.edge %u - H - %x
+      zx.edge %u - H - %y
+      zx.edge %u - H - %c
+      zx.edge %u - H - %d
+      zx.edge %v - H - %x
+      zx.edge %v - H - %y
+      zx.edge %v - H - %e
+      zx.edge %v - H - %a
+      zx.edge %w - H - %c
+      zx.edge %w - H - %d
+      zx.edge %w - H - %e
+      zx.edge %w - H - %b
+    }
+    // Each pair shares just one bit. Every first XOR grows its target.
+    // Adding all four rows leaves a xor b = 1.
+    zx.diagram params ["theta"] sqrt2_pow 3 {
+      %p = zx.z
+      %q = zx.z(pi)
+      %r = zx.z
+      %s = zx.z
+      %a = zx.z(theta)
+      %b = zx.z(theta)
+      %y = zx.z(pi/4)
+      %z = zx.z(pi/4)
+      %t = zx.z(pi/4)
+      %u = zx.z(pi/4)
+      %v = zx.z(pi/4)
+      %x = zx.z(pi/4)
+      zx.edge %p - H - %x
+      zx.edge %p - H - %y
+      zx.edge %p - H - %z
+      zx.edge %p - H - %a
+      zx.edge %q - H - %x
+      zx.edge %q - H - %t
+      zx.edge %q - H - %u
+      zx.edge %q - H - %b
+      zx.edge %r - H - %y
+      zx.edge %r - H - %t
+      zx.edge %r - H - %v
+      zx.edge %s - H - %z
+      zx.edge %s - H - %u
+      zx.edge %s - H - %v
+    }
+  )mlir",
+                                              &context);
+  ASSERT_TRUE(moduleOp);
+  for (auto [i, diagram] : llvm::enumerate(moduleOp->getOps<zx::DiagramOp>())) {
+    int64_t budget = 100;
+    ASSERT_TRUE(
+        succeeded(zx::detail::simplifyWithBudget(diagram, budget, {}, true)));
+    ASSERT_TRUE(succeeded(verify(diagram)));
+    // Exactly one of a and b contributes theta.
+    auto theta = diagram.getScalarCoefficients().getAs<IntegerAttr>("theta");
+    ASSERT_TRUE(theta);
+    EXPECT_EQ(theta.getInt(), 2);
+    EXPECT_EQ(diagram.getSqrt2Power(), 0);
+    EXPECT_EQ(diagram.getScalarPiEighths(), 0);
+    constexpr std::array remaining{2, 6, 8};
+    EXPECT_EQ(llvm::range_size(diagram.getBody().getOps<zx::ZSpiderOp>()),
+              remaining[i]);
+  }
+}
+
 TEST(ZXSimplify, ResumesAfterExhaustionAndRetriesOverflow) {
   MLIRContext context;
   context.loadDialect<zx::ZXDialect>();
   auto moduleOp = parseSourceString<ModuleOp>(R"mlir(
     zx.diagram params ["theta"] {
+      %z = zx.z
       %a = zx.z(9223372036854775807*theta/2)
       %b = zx.z(theta/2)
       %c = zx.z(-9223372036854775808*theta/2)
       zx.edge %a - %b
       zx.edge %b - %c
     }
+    zx.diagram sqrt2_pow -9223372036854775808 {
+      %a = zx.z(pi/4)
+      %b = zx.z(pi/4)
+      zx.edge %a - H - %b
+      zx.edge %b - H - %a
+      %c = zx.z
+    }
   )mlir",
                                               &context);
   ASSERT_TRUE(moduleOp);
-  auto diagram = *moduleOp->getOps<zx::DiagramOp>().begin();
+  auto diagrams = moduleOp->getOps<zx::DiagramOp>();
+  auto diagram = *diagrams.begin();
   std::stop_source stop;
   stop.request_stop();
   int64_t remaining = 10;
@@ -197,8 +300,9 @@ TEST(ZXSimplify, ResumesAfterExhaustionAndRetriesOverflow) {
       zx::detail::simplifyWithBudget(diagram, remaining, stop.get_token())));
   EXPECT_EQ(remaining, 10);
   // a + b overflows. Once b + c fuses the remaining sum fits.
-  EXPECT_TRUE(failed(zx::simplifyZX(diagram, 1)));
+  EXPECT_TRUE(failed(zx::simplifyZX(diagram, 2)));
   ASSERT_TRUE(succeeded(verify(diagram)));
+  EXPECT_EQ(diagram.getSqrt2Power(), 2);
   EXPECT_TRUE(llvm::hasSingleElement(diagram.getBody().getOps<zx::EdgeOp>()));
   for (auto z : diagram.getBody().getOps<zx::ZSpiderOp>()) {
     auto theta = z.getCoefficients().getAs<IntegerAttr>("theta");
@@ -208,8 +312,14 @@ TEST(ZXSimplify, ResumesAfterExhaustionAndRetriesOverflow) {
   ASSERT_TRUE(succeeded(zx::simplifyZX(diagram, 10)));
   ASSERT_TRUE(succeeded(verify(diagram)));
   EXPECT_TRUE(diagram.getBody().getOps().empty());
-  EXPECT_EQ(diagram.getSqrt2Power(), 2);
+  EXPECT_EQ(diagram.getSqrt2Power(), 4);
   EXPECT_EQ(diagram.getScalarPiEighths(), 0);
   EXPECT_TRUE(diagram.getScalarCoefficients().empty());
+
+  // Removing the isolated spider makes room to cancel the two H edges.
+  auto parallel = *std::next(diagrams.begin());
+  ASSERT_TRUE(succeeded(zx::simplifyZX(parallel, 10)));
+  EXPECT_TRUE(parallel.getBody().getOps<zx::EdgeOp>().empty());
+  EXPECT_EQ(parallel.getSqrt2Power(), std::numeric_limits<int64_t>::min());
 }
 } // namespace

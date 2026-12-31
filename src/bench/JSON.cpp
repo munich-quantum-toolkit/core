@@ -37,8 +37,10 @@
 #include "bench/SyndromeMeasurementAndCorrection.hpp"
 #include "bench/Teleportation.hpp"
 #include "bench/ToffoliHeavy.hpp"
+#include "bench/VQE.hpp"
 #include "bench/VQEAnsatz.hpp"
 #include "bench/WState.hpp"
+#include "bench/XAS.hpp"
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/SmallString.h"
@@ -499,6 +501,15 @@ template <class Benchmark>
   return reference;
 }
 
+[[nodiscard]] Json verificationReferenceJSON(const Output& output,
+                                             llvm::StringRef model) {
+  return llvm::json::Object{
+      {"kind", "verification"},        {"model", model.str()},
+      {"outcome_order", "big_endian"}, {"output", output.name},
+      {"version", uint64_t{1}},
+  };
+}
+
 [[nodiscard]] Json referenceJSON(const QAE& benchmark) {
   return analyticReferenceJSON(benchmark.output(),
                                benchmark.groverIterations()
@@ -507,11 +518,7 @@ template <class Benchmark>
 }
 
 [[nodiscard]] Json referenceJSON(const QAOA& benchmark) {
-  return llvm::json::Object{
-      {"kind", "verification"},        {"model", "qaoa_max_cut_cycle"},
-      {"outcome_order", "big_endian"}, {"output", benchmark.output().name},
-      {"version", uint64_t{1}},
-  };
+  return verificationReferenceJSON(benchmark.output(), "qaoa_max_cut_cycle");
 }
 
 [[nodiscard]] Json referenceJSON(const RippleCarryAdder& benchmark) {
@@ -520,11 +527,7 @@ template <class Benchmark>
 }
 
 [[nodiscard]] Json referenceJSON(const Shor& benchmark) {
-  return llvm::json::Object{
-      {"kind", "verification"},        {"model", "shor_factors"},
-      {"outcome_order", "big_endian"}, {"output", benchmark.output().name},
-      {"version", uint64_t{1}},
-  };
+  return verificationReferenceJSON(benchmark.output(), "shor_factors");
 }
 
 [[nodiscard]] Json referenceJSON(const BlockEncoding& benchmark) {
@@ -617,12 +620,20 @@ referenceJSON(const SyndromeMeasurementAndCorrection& benchmark) {
   return analyticReferenceJSON(benchmark.output(), "toffoli_heavy");
 }
 
+[[nodiscard]] Json referenceJSON(const VQE& benchmark) {
+  return verificationReferenceJSON(benchmark.output(), "vqe_ising_chain");
+}
+
 [[nodiscard]] Json referenceJSON(const VQEAnsatz& /*unused*/) {
   return llvm::json::Object{{"kind", "none"}};
 }
 
 [[nodiscard]] Json referenceJSON(const WState& benchmark) {
   return analyticReferenceJSON(benchmark.output(), "w_state");
+}
+
+[[nodiscard]] Json referenceJSON(const XAS& benchmark) {
+  return analyticReferenceJSON(benchmark.output(), "xas");
 }
 
 [[nodiscard]] Json semanticJSON(const llvm::StringRef id,
@@ -938,6 +949,15 @@ void extendSchema<SyndromeMeasurementAndCorrection>(
 }
 
 template <>
+void extendSchema<VQE>(llvm::json::Object& /*properties*/,
+                       llvm::json::Object& parameters) {
+  parameters["description"] =
+      "The angle count qubits * (depth + 1) and the maximum training total "
+      "(2 * qubits - 1) * training_shots must each fit a signed 64-bit "
+      "integer.";
+}
+
+template <>
 void extendSchema<VQEAnsatz>(llvm::json::Object& /*properties*/,
                              llvm::json::Object& parameters) {
   parameters["description"] =
@@ -1029,11 +1049,11 @@ template <> Json parametersSchema<QPE>() {
 }
 
 /// Add the keys shared by all evaluation documents to @p document.
-[[nodiscard]] std::string evaluationDocument(std::string_view caseIdValue,
+[[nodiscard]] std::string evaluationDocument(llvm::StringRef caseIdValue,
                                              size_t shots,
                                              llvm::json::Object metrics,
                                              llvm::json::Object document = {}) {
-  document["case_id"] = std::string(caseIdValue);
+  document["case_id"] = caseIdValue;
   document["metrics"] = std::move(metrics);
   document["schema_version"] = SCHEMA_VERSION;
   document["shots"] = shots;
@@ -1049,13 +1069,13 @@ referenceMetrics(const Evaluation& evaluation) {
   };
 }
 
-[[nodiscard]] std::string evaluationToJSON(std::string_view caseIdValue,
+[[nodiscard]] std::string evaluationToJSON(llvm::StringRef caseIdValue,
                                            const Evaluation& evaluation) {
   return evaluationDocument(caseIdValue, evaluation.shots,
                             referenceMetrics(evaluation));
 }
 
-[[nodiscard]] std::string evaluationToJSON(std::string_view caseIdValue,
+[[nodiscard]] std::string evaluationToJSON(llvm::StringRef caseIdValue,
                                            const QAEEvaluation& evaluation) {
   auto metrics = referenceMetrics(evaluation);
   if (evaluation.estimate) {
@@ -1064,7 +1084,7 @@ referenceMetrics(const Evaluation& evaluation) {
   return evaluationDocument(caseIdValue, evaluation.shots, std::move(metrics));
 }
 
-[[nodiscard]] std::string evaluationToJSON(std::string_view caseIdValue,
+[[nodiscard]] std::string evaluationToJSON(llvm::StringRef caseIdValue,
                                            const QAOAEvaluation& evaluation) {
   return evaluationDocument(
       caseIdValue, evaluation.shots,
@@ -1074,7 +1094,7 @@ referenceMetrics(const Evaluation& evaluation) {
       });
 }
 
-[[nodiscard]] std::string evaluationToJSON(std::string_view caseIdValue,
+[[nodiscard]] std::string evaluationToJSON(llvm::StringRef caseIdValue,
                                            const ShorEvaluation& evaluation) {
   Json factors = nullptr;
   if (evaluation.factors) {
@@ -1087,6 +1107,13 @@ referenceMetrics(const Evaluation& evaluation) {
           {"success_probability", evaluation.successProbability},
       },
       llvm::json::Object{{"factors", std::move(factors)}});
+}
+
+[[nodiscard]] std::string evaluationToJSON(llvm::StringRef caseIdValue,
+                                           const VQEEvaluation& evaluation) {
+  return evaluationDocument(
+      caseIdValue, evaluation.shots,
+      llvm::json::Object{{"mean_energy", evaluation.meanEnergy}});
 }
 
 } // namespace

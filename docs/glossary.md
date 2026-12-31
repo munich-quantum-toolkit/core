@@ -25,7 +25,8 @@ DDs
 decision diagram
 decision diagrams
   A graph representation that shares repeated substructures to store and
-  manipulate quantum states and operations compactly.
+  manipulate quantum states and operations compactly
+  {cite:p}`willeDecisionDiagramsQuantum2023`.
 
 program qubit
   A qubit in the input program before assignment to a physical qubit or device
@@ -400,8 +401,11 @@ VQE
 variational quantum eigensolver
   A hybrid algorithm that estimates the ground-state energy of a Hamiltonian.
   A classical optimizer adjusts the parameters of a quantum circuit to
-  minimize the energy of the state it prepares. See the
-  [VQE ansatz benchmark](benchmarks.md#vqe-ansatz).
+  minimize the energy of the state it prepares
+  {cite:p}`peruzzoVariationalEigenvalueSolver2014`. The
+  [VQE benchmark](benchmarks.md#vqe) runs the optimization. The
+  [VQE ansatz benchmark](benchmarks.md#vqe-ansatz) prepares a trial state for
+  angles you supply.
 
 W state
   The equal, positive-amplitude superposition of all computational-basis

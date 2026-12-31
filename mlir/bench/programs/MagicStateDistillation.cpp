@@ -48,10 +48,12 @@ constexpr std::array<std::string_view, 15> ROTATIONS{
 
 static Value distillMagicStates(qc::QCProgramBuilder& builder,
                                 ValueRange registerQubits,
-                                func::FuncOp precedingLevel) {
+                                func::FuncOp precedingLevel, bool reused) {
   auto qubits = registerQubits.take_front(5);
   for (auto qubit : qubits) {
-    builder.reset(qubit);
+    if (reused) {
+      builder.reset(qubit);
+    }
     builder.h(qubit);
   }
   auto rejected = builder.boolConstant(false);
@@ -114,7 +116,10 @@ magicStateDistillation(qc::QCProgramBuilder& builder,
         "distill_15_to_1_level_" + std::to_string(level),
         SmallVector<Type>(5 * level, qc::QubitType::get(builder.getContext())),
         [&](ValueRange registerQubits) -> SmallVector<Value> {
-          return {distillMagicStates(builder, registerQubits, block)};
+          return {
+              distillMagicStates(builder, registerQubits, block,
+                                 /*reused=*/level < levels),
+          };
         });
   }
   auto rejected = builder.call(block, data.qubits).front();
@@ -122,10 +127,7 @@ magicStateDistillation(qc::QCProgramBuilder& builder,
   builder.t(root);
   builder.h(root);
   builder.measure(root, result, 0);
-  // Reuse the measured root to expose rejection without another qubit.
-  builder.reset(root);
-  builder.scfIf(rejected, [&] { builder.x(root); });
-  builder.measure(root, result, 1);
+  builder.storeClassicalBit(rejected, result, 1);
   return {result};
 }
 

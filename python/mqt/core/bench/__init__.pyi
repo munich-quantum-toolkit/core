@@ -37,8 +37,10 @@ from mqt.core.bench import simon as simon
 from mqt.core.bench import syndrome_measurement_and_correction as syndrome_measurement_and_correction
 from mqt.core.bench import teleportation as teleportation
 from mqt.core.bench import toffoli_heavy as toffoli_heavy
+from mqt.core.bench import vqe as vqe
 from mqt.core.bench import vqe_ansatz as vqe_ansatz
 from mqt.core.bench import w_state as w_state
+from mqt.core.bench import xas as xas
 
 class Output:
     """One logical classical output register."""
@@ -97,8 +99,10 @@ def from_instance_specification_json(
     | syndrome_measurement_and_correction.SyndromeMeasurementAndCorrection
     | teleportation.Teleportation
     | toffoli_heavy.ToffoliHeavy
+    | vqe.VQE
     | vqe_ansatz.VQEAnsatz
     | w_state.WState
+    | xas.XAS
 ):
     """Parse a strict benchmark instance specification."""
 
@@ -129,8 +133,10 @@ def from_manifest_json(
     | syndrome_measurement_and_correction.SyndromeMeasurementAndCorrection
     | teleportation.Teleportation
     | toffoli_heavy.ToffoliHeavy
+    | vqe.VQE
     | vqe_ansatz.VQEAnsatz
     | w_state.WState
+    | xas.XAS
 ):
     """Parse a strict benchmark manifest."""
 

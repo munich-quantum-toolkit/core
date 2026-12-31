@@ -15,9 +15,12 @@
 #include "bench/Shor.hpp"
 #include "mqt/Compiler/ProgramFormat.h"
 #include "mqt/Compiler/Programs.h"
+#include "mqt/Compiler/Target.h"
+#include "mqt/Compiler/TargetEnvironment.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/Dialect/QIR/Execution/JIT/Session.h"
+#include "mqt/Dialect/QIR/Utils/QIRProfile.h"
 #include "mqt/bench/Generate.h"
 
 #include "TestUtils.h"
@@ -147,6 +150,36 @@ void expectPortableExecution(const Benchmark& benchmark, size_t shots) {
   MQT_ASSERT_SUCCESS(compiled);
   expectQIRSampling(benchmark, std::get<mlir::QIRProgram>(std::move(*compiled)),
                     shots);
+}
+
+template <class Benchmark>
+void expectStaticTargetExecution(const Benchmark& benchmark) {
+  auto qc = generate(benchmark);
+  ASSERT_TRUE(mlir::succeeded(qc));
+  auto target = mlir::CompilerTarget::create(
+      16, mlir::CompilerTarget::Connectivity::allToAll(),
+      mlir::CompilerTarget::NativeOperations::unrestricted());
+  MQT_ASSERT_SUCCESS(target);
+  auto basePayload = mlir::PayloadSpecification::create(
+      {.id = "qir", .version = "2.1", .profile = "base"});
+  MQT_ASSERT_SUCCESS(basePayload);
+  const mlir::TargetEnvironment baseTarget(*target, std::move(*basePayload));
+  auto compiled =
+      mlir::runDefaultPipeline(mlir::CompilerInput{qc->copy()}, baseTarget);
+  MQT_ASSERT_SUCCESS(compiled);
+  auto& qirProgram = std::get<mlir::QIRProgram>(*compiled);
+  EXPECT_EQ(qirProgram.profile(), mlir::QIRProfile::Base);
+  expectQIRSampling(benchmark, std::move(qirProgram), 2048);
+
+  auto qasmPayload =
+      mlir::PayloadSpecification::create({.id = "openqasm", .version = "3.1"});
+  MQT_ASSERT_SUCCESS(qasmPayload);
+  const mlir::TargetEnvironment qasmTarget(*target, std::move(*qasmPayload));
+  compiled =
+      mlir::runDefaultPipeline(mlir::CompilerInput{std::move(*qc)}, qasmTarget);
+  MQT_ASSERT_SUCCESS(compiled);
+  expectOpenQASMSampling(
+      benchmark, std::get<mlir::OpenQASMProgram>(*compiled).source, 2048);
 }
 
 } // namespace mqt::bench::test

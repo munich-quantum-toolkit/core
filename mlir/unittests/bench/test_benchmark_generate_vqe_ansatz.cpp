@@ -23,11 +23,14 @@
 
 #include "gtest/gtest.h"
 
+#include "mlir/IR/Diagnostics.h"
+
 #include "llvm/Support/LogicalResult.h"
 
 #include <complex>
 #include <cstddef>
 #include <numbers>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -157,10 +160,17 @@ TEST(GenerateProgramTest, SerializesWideVQEAnsatzWithCompactLoops) {
   const auto wide = value(VQEAnsatz::create(options));
   test::expectJeffRoundTrip(value(generate(wide)));
 
-  // Even at depth one, the last angle index can overflow in jeff.
+  // Even at depth one, the angle input can exceed the jeff array limit.
   auto oversized = value(
-      test::generateQCO(value(VQEAnsatz::create({.qubits = 1'073'741'825}))));
+      test::generateQCO(value(VQEAnsatz::create({.qubits = 1'073'741'824}))));
+  const auto context = oversized.context();
+  std::string diagnostic;
+  mlir::ScopedDiagnosticHandler handler(
+      context.get(),
+      [&](mlir::Diagnostic& error) { diagnostic += error.str(); });
   EXPECT_TRUE(mlir::failed(std::move(oversized).intoJeff()));
+  EXPECT_NE(diagnostic.find("exceeds the jeff i32 limit"), std::string::npos)
+      << diagnostic;
 }
 
 } // namespace mqt::bench

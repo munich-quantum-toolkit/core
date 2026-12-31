@@ -24,7 +24,10 @@
 #include "llvm/Support/MathExtras.h"
 
 #include <bit>
+#include <cmath>
 #include <cstdint>
+#include <limits>
+#include <numbers>
 #include <utility>
 
 namespace mlir::zx {
@@ -32,12 +35,8 @@ static constexpr unsigned OFFSET_BITS = 2176;
 // One extra word holds a signed i64 product plus another i2176 offset.
 static constexpr unsigned SUM_BITS = OFFSET_BITS + 64;
 
-static llvm::APInt expand(Attribute offset) {
-  if (auto wide = dyn_cast<IntegerAttr>(offset)) {
-    return wide.getValue().sext(SUM_BITS);
-  }
-  const auto bits =
-      cast<FloatAttr>(offset).getValue().bitcastToAPInt().getZExtValue();
+static llvm::APInt expand(double literal) {
+  const auto bits = std::bit_cast<uint64_t>(literal);
   const auto exponent = static_cast<unsigned>((bits >> 52U) & 0x7ffU);
   constexpr uint64_t hidden = uint64_t{1} << 52U;
   // The smallest normal and all subnormals have the same unit, 2^-1074.
@@ -52,6 +51,17 @@ static llvm::APInt expand(Attribute offset) {
   return value;
 }
 
+// Offsets count units of 2^-1074. Keep the leading binary64 significand.
+static double truncateOffset(const llvm::APInt& offset) {
+  const auto magnitude = offset.abs();
+  const unsigned length = magnitude.getActiveBits();
+  const unsigned shift = length > 53 ? length - 53 : 0;
+  const double value = std::ldexp(
+      static_cast<double>(magnitude.extractBitsAsZExtValue(53, shift)),
+      static_cast<int>(shift) - 1074);
+  return offset.isNegative() ? -value : value;
+}
+
 static Attribute compact(Builder& builder, const llvm::APInt& offset) {
   if (offset.isZero()) {
     return {};
@@ -63,15 +73,13 @@ static Attribute compact(Builder& builder, const llvm::APInt& offset) {
     return builder.getIntegerAttr(builder.getIntegerType(OFFSET_BITS),
                                   offset.trunc(OFFSET_BITS));
   }
-  // The leading bit of a normal significand supplies one exponent unit.
-  const unsigned shift = length > 53 ? length - 53 : 0;
-  auto bits = magnitude.extractBitsAsZExtValue(53, shift) +
-              (static_cast<uint64_t>(shift) << 52U);
-  bits |= static_cast<uint64_t>(offset.isNegative()) << 63U;
-  return builder.getF64FloatAttr(std::bit_cast<double>(bits));
+  return builder.getF64FloatAttr(truncateOffset(offset));
 }
 
 LogicalResult AngleSum::add(Angle angle, int64_t factor) {
+  if (!angle.radians && angle.terms.empty()) {
+    return success();
+  }
   SmallVector<std::pair<StringRef, int64_t>, 2> updates;
   for (auto term : angle.terms) {
     auto id = term.getName().getValue();
@@ -94,7 +102,10 @@ LogicalResult AngleSum::add(Angle angle, int64_t factor) {
     updates.emplace_back(id, value);
   }
   if (angle.radians) {
-    auto value = expand(angle.radians);
+    const auto literal = dyn_cast<FloatAttr>(angle.radians);
+    auto value =
+        literal ? expand(literal.getValueAsDouble())
+                : cast<IntegerAttr>(angle.radians).getValue().sext(SUM_BITS);
     if (factor != 1 && factor != -1) {
       value *= llvm::AbsoluteValue(factor);
     }
@@ -117,6 +128,27 @@ LogicalResult AngleSum::add(Angle angle, int64_t factor) {
     }
   }
   return success();
+}
+
+double AngleSum::magnitudeBound(int64_t eighths) const {
+  constexpr double infinity = std::numeric_limits<double>::infinity();
+  if (!terms_.empty() || !radians_.isSignedIntN(1074 + 52)) {
+    return infinity;
+  }
+  if (radians_.isZero()) {
+    return eighths == 0 ? 0. : infinity;
+  }
+  // Estimate the nearest period, then subtract the selected multiple
+  // exactly. Account for both the binary64 π constant and its product.
+  constexpr double unit = std::numbers::pi / 4;
+  const auto phase = static_cast<double>(eighths);
+  const double angle = truncateOffset(radians_);
+  const double periods = std::nearbyint((angle / unit + phase) / PHASE_PERIOD);
+  const double k = periods * PHASE_PERIOD - phase;
+  const auto residual = radians_ - expand(k * unit);
+  const double bound =
+      std::nextafter(std::abs(truncateOffset(residual)), infinity);
+  return std::nextafter(bound + std::abs(k) * 0x1p-52, infinity);
 }
 
 Angle AngleSum::get(Builder& builder) const {

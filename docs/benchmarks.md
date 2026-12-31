@@ -272,9 +272,10 @@ The output format changes the file name, but not the semantic case ID.
 A source installation provides the `MQT::CoreBench` target with typed
 parameters, references, evaluation, instances, instance specifications, and
 manifests. Use `create` to construct validated instances. Fallible operations
-return `llvm::Expected<T>`. Native `probability` and `cutSize` queries require
-binary outcomes of `output().width` bits. Python queries and count evaluation
-validate their inputs. Evaluation results include the total `shots` used.
+return `llvm::Expected<T>`. Native `probability`, `cutSize`, and `energy`
+queries require binary outcomes of `output().width` bits. Python queries and
+count evaluation validate their inputs. Evaluation results include the total
+`shots` used.
 
 ```cpp
 #include "bench/Grover.hpp"
@@ -495,9 +496,11 @@ pairs two defects or connects one to the bottom rough boundary.
 **Ideal preparation** uses $d(d-1)$ ancillas and accepts distances of at least
 two. Each $X$ check visits the neighbors in the order used by
 [Stim's unrotated surface code](https://github.com/quantumlib/Stim/blob/v1.16.0/src/stim/gen/gen_surface_code.cc)
-up to a rotation. In each column, the circuit computes the running parity from
-the topmost defect, skipping clean columns. A faulty readout can cause a long
-chain of incorrect corrections.
+up to a rotation. Measuring sites from bottom to top in each column keeps
+syndrome extraction at four CNOT layers for every distance. The correction pass
+runs from top to bottom and applies $Z$ to the edge below each site when the
+running parity is odd. A faulty readout can cause a long chain of incorrect
+corrections.
 
 **Fault-tolerant preparation with postselection** reuses two ancillas. Set
 `verification_rounds` to an integer from $t=\lfloor(d-1)/2\rfloor$ through
@@ -560,11 +563,12 @@ $T|+\rangle$.
 
 Set `levels` to a positive integer (default 1). The first level uses ideal
 rotations; higher levels consume lower-level output states through Clifford
-gates and measurement feedback. Each level resets and reuses five qubits. The
-circuit uses `5 * levels` qubits. Each shot executes `15**levels` leaf
-rotations. The qubit count must fit signed 64-bit circuit dimensions.
-Generation, compilation and execution remain subject to available resources and
-backend limits. Inlining function calls can expand the circuit exponentially.
+gates and measurement feedback. The root starts with five fresh qubits. Each
+lower level resets and reuses five more. The circuit uses `5 * levels` qubits.
+Each shot executes `15**levels` leaf rotations. The qubit count must fit signed
+64-bit circuit dimensions. Generation, compilation and execution remain subject
+to available resources and backend limits. Inlining function calls can expand
+the circuit exponentially.
 
 The two-bit `result` reports any rejected block in bit 1 and a failed root-state
 check in bit 0. The root check applies $T$ then $H$ before measurement. Ideal
@@ -1086,10 +1090,12 @@ print(counts)
 
 The `toffoli-heavy` family computes the three-party generalized inner product
 {cite:p}`podolskiiInnerProductSet2020`. Set `triples` to a positive number $n$
-of disjoint triples of data qubits. The default is two. Hadamard gates prepare
-the data in a uniform superposition. Starting with a target in $|0\rangle$, the
-circuit flips it for each triple in $|111\rangle$. The one-bit `result` is the
-parity of the number of such triples.
+of disjoint triples of data qubits. The default is two.
+
+The benchmark uses Hadamard gates to prepare the data in a uniform
+superposition. Starting with a target in $|0\rangle$, the circuit flips it for
+each triple in $|111\rangle$. The one-bit `result` is the parity of the number
+of such triples.
 
 Each triple flips the target independently with probability $1/8$, so each
 multiplies $P(0)-P(1)$ by $1-2/8=3/4$. Thus $P(1)=(1-(3/4)^n)/2$.
@@ -1112,12 +1118,67 @@ oracle = toffoli_heavy.ToffoliHeavy(toffoli_heavy.Options(triples=3))
 print(oracle.probability("1"))
 ```
 
+### VQE
+
+The `vqe` family runs a {term}`variational quantum eigensolver <VQE>` to
+estimate the ground-state energy of an open transverse-field Ising chain with
+Hamiltonian
+
+```{math}
+H=-\sum_{i=0}^{n-2} Z_i Z_{i+1}-\sum_{i=0}^{n-1} X_i.
+```
+
+Set `qubits` to the chain length $n$. The program uses the default
+[VQE ansatz](#vqe-ansatz) with $R_y$ rotations and $d$ linear CNOT layers. Set
+`depth` to $d$, `sweeps` to the number of passes $s$ over the $p=n(d+1)$ angles,
+and `training_shots` to the number of samples $b$ per basis and shift. All four
+parameters must be positive. The last three default to one.
+
+{cite:t}`peruzzoVariationalEigenvalueSolver2014` used Nelder–Mead in their
+experiment. This benchmark uses cyclic coordinate descent. The generated program
+starts with all angles at zero and visits them in layer and qubit order. It
+shifts each angle by $+\pi/2$ and $-\pi/2$ from its current value. For each
+shift, it estimates all $ZZ$ terms from Z measurements and all $X$ terms from
+separate preparations measured after Hadamard gates. Half the difference between
+the two energies estimates the parameter-shift gradient
+{cite:p}`schuldEvaluatingAnalyticGradients2019,swekeStochasticGradientDescent2020`.
+In sweep $k$, where $0\le k<s$, the angle moves by $\pi/(4(k+1))$ toward the
+lower estimate. Ties leave it unchanged. Each update takes effect before the
+next angle.
+
+Each shot of {py:func}`~mqt.core.mlir.sample` repeats the entire optimization. A
+run uses $4psb+2$ preparations on the same $n$ qubits. Only the two fresh
+samples at the final angles appear in `result`. The left half contains the Z
+measurements and the right half the X measurements, each with qubit zero
+rightmost. If $c$ counts adjacent changes in the Z bits and $w$ counts ones in
+the X bits, the energy score is $2(c+w)-(2n-1)$. The verification reference
+reports the mean score across independent runs as `mean_energy`.
+
+```{code-cell} ipython3
+from mqt.core.bench import vqe
+from mqt.core.mlir import sample
+
+solver = vqe.VQE(vqe.Options(qubits=2, training_shots=3))
+counts = sample(solver.generate(), shots=1024, seed=17)
+evaluation = solver.evaluate(counts)
+print(f"Mean final energy over {evaluation.shots} independent runs: {evaluation.mean_energy:.3f}")
+```
+
+With Pauli eigenvalues $\pm1$, exchanging the X and Z axes and doubling the
+spin-chain energy of {cite:t}`izmailianBoundaryConditionsAmplitude2009` gives
+$E_0=1-\csc(\pi/(4n+2))$. Sampling noise can put the mean below $E_0$. More
+sweeps need not improve the estimate.
+
+The angle count, sweep count, and maximum training total $(2n-1)b$ must fit
+signed 64-bit integers. For `jeff` export, array lengths and loop bounds must
+fit signed 32-bit integers.
+
 ### VQE ansatz
 
 The `vqe-ansatz` family prepares trial states for the
 {term}`variational quantum eigensolver <VQE>` introduced by
 {cite:t}`peruzzoVariationalEigenvalueSolver2014`. You choose the Hamiltonian and
-optimizer.
+optimizer. To run the optimization inside the program, use [VQE](#vqe).
 
 Set `qubits` to the number of qubits $n$ and `depth` to the number of CNOT
 layers $d$. Both must be positive. The default depth is one. Starting from
@@ -1207,3 +1268,55 @@ assert all(len(outcome) == 256 and outcome.count("1") == 1 for outcome in large_
 ```
 
 DD sampling needs no dense statevector, but intermediate DDs determine cost.
+
+### X-ray absorption spectroscopy
+
+The `xas` family measures the normalized dipole correlation $C(t)$ at one time
+using the two Hadamard tests in Figure 4 of
+{cite:t}`fomichevSimulatingXrayAbsorption2024`. To reconstruct a spectrum,
+choose the sampling times, run an instance at each time, and apply broadening
+and a Fourier transform. The benchmark uses a model ring and requires no
+electronic-structure calculation.
+
+Set `sites` to the number $n \geq 3$ of sites on the ring (default 4). A local
+dipole transition moves one electron from a core orbital to site zero of an
+empty band. The core hole stays fixed. With $\hbar$ and the hopping magnitude
+set to one, the excitation Hamiltonian relative to the initial energy is
+$K=3I-A$, where $A$ is the ring's adjacency matrix.
+
+In momentum order, the normalized excitation at site zero is the
+[W state](#w-state-preparation). Each test prepares this state directly and
+applies a controlled phase $-E_k t$ between its probe and each mode $k$. Exactly
+one mode is occupied, so the energy offset contributes once on the probe's
+$|1\rangle$ branch. The resulting correlation is
+
+```{math}
+C(t) = \frac{1}{n}\sum_{k=0}^{n-1} e^{-i E_k t},
+\qquad E_k = 3 - 2\cos(2\pi k/n).
+```
+
+Set `time_index` to an unsigned 32-bit integer $j$ (default 1) for $t=j\pi/6$.
+Each phase step is at most $5\pi/6$. Large indices amplify rounding errors in
+the phase angles. For negative times, use $C(-t)=C(t)^*$.
+
+The two independent tests share the angle calculations and use separate
+registers. At time zero, both skip the controlled phases. The total width
+$2(n+1)$ must fit a signed 64-bit integer. For `jeff` export, $n$ must fit a
+signed 32-bit integer.
+
+The left bit of `result` samples the real part after a Hadamard gate. The right
+bit samples the imaginary part after $S^\dagger$ followed by a Hadamard gate. To
+estimate each part, average the outcomes with zero worth $+1$ and one worth
+$-1$. For the defaults, $C(\pi/6)=-3i/4$.
+
+```{code-cell} ipython3
+from mqt.core.bench import xas
+from mqt.core.mlir import sample
+
+benchmark = xas.XAS(xas.Options(sites=4, time_index=1))
+counts = sample(benchmark.generate(), shots=4096, seed=17)
+shots = sum(counts.values())
+real = sum((1 - 2 * int(bits[0])) * count for bits, count in counts.items()) / shots
+imag = sum((1 - 2 * int(bits[1])) * count for bits, count in counts.items()) / shots
+print(complex(real, imag))
+```
