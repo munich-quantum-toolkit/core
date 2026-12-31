@@ -38,11 +38,14 @@ struct Readout {
 /// for readout on unrestricted inputs. With fixed inputs, compare joint
 /// effects on the free inputs. For a rejection, require a normalized
 /// overlap deficit above minGap, or a distance above minGap for fixed
-/// readout. Zero selects exact comparison.
+/// readout. For matching graphs from QCO lowering, phaseSlack bounds
+/// the sum of absolute differences in stored half-angle units. Leave
+/// phaseSlack at zero for arbitrary diagrams. Zero selects exact comparison.
 /// Consumes the right graph and charges the shared rewrite budget.
 [[nodiscard]] qco::VerificationVerdict
 verifyOverlap(DiagramOp left, DiagramOp right, size_t width, bool hasAncillas,
               int64_t& remaining, const Readout* readout = nullptr,
-              const std::stop_token& stop = {}, double minGap = 0.);
+              const std::stop_token& stop = {}, double minGap = 0.,
+              double phaseSlack = 0.);
 
 } // namespace mlir::zx::detail

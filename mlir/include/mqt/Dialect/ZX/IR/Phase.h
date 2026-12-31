@@ -38,6 +38,8 @@ class AngleSum {
   // IDs can come from independent MLIR contexts.
   llvm::SmallDenseMap<llvm::StringRef, int64_t> terms_;
   llvm::APInt radians_;
+  // Defer widening a lone, exactly scaled binary64 offset.
+  double literal_ = 0.;
 
 public:
   /// Add a scaled angle. Leave the sum unchanged on overflow.
@@ -46,8 +48,11 @@ public:
   /// Materialize the sum using a binary64 offset when it fits exactly.
   [[nodiscard]] Angle get(Builder& builder) const;
 
+  /// Bound the remaining angle modulo a turn in stored half-angle units.
+  [[nodiscard]] double magnitudeBound(int64_t eighths) const;
+
   [[nodiscard]] bool empty() const {
-    return terms_.empty() && radians_.isZero();
+    return terms_.empty() && literal_ == 0. && radians_.isZero();
   }
 };
 

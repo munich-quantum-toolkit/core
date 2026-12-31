@@ -446,45 +446,45 @@ struct Circuit {
     return result;
   }
 
+  void reducePhase(Primitive& gate, bool split) {
+    auto literal = dyn_cast_if_present<FloatAttr>(gate.angle.radians);
+    if (!literal) {
+      return;
+    }
+    // A controlled phase needs two representable half-angles. A half
+    // coefficient also needs a whole quarter turn before scaling.
+    constexpr double eighth = std::numbers::pi / 8;
+    const double step = split || std::abs(gate.factor) == 1 ? 2. : 1.;
+    const double value = literal.getValueAsDouble();
+    const double nearest = step * std::nearbyint(value / (step * eighth));
+    if (std::abs(nearest) > 0x1p52) {
+      return;
+    }
+    const double residual = std::fma(-nearest, eighth, value);
+    if (std::abs(residual) > (split ? 0x1p-42 : 0x1p-43)) {
+      return;
+    }
+    // Include the error of the π constant and fused remainder.
+    const auto scale = static_cast<double>(gate.factor) / 2;
+    const double delta =
+        (std::abs(nearest) * 0x1p-54 + std::abs(residual)) * std::abs(scale);
+    const double next = std::nextafter(budget.error + delta,
+                                       std::numeric_limits<double>::infinity());
+    if (next <= budget.maxError) {
+      budget.error = next;
+      gate.pi += static_cast<int64_t>(nearest * scale);
+      gate.angle.radians = {};
+    }
+  }
+
   LogicalResult emitPrimitive(Primitive gate, Wire* control, bool inverse,
                               Operation& owner) {
     using enum PrimitiveKind;
     if (inverse) {
       gate.invert();
     }
-    if (budget.error) {
-      if (auto literal = dyn_cast_if_present<FloatAttr>(gate.angle.radians)) {
-        constexpr double quarter = std::numbers::pi / 4;
-        const double value = literal.getValueAsDouble();
-        // A controlled phase produces half-angles. Round them on the
-        // same grid as an explicit decomposition. Only whole phases can
-        // represent an odd multiple of π/8 without another division.
-        const bool split = control != nullptr || gate.kind == CRX;
-        const double grid = split ? 0x1p-41 : 0x1p-42;
-        const double turns = value / quarter;
-        double k = std::nearbyint(turns);
-        if (!split && std::abs(gate.factor) == 2 &&
-            std::abs(turns - k) >= 0.5 - grid / 2) {
-          k += std::copysign(0.5, turns - k);
-        }
-        if (std::abs(k) <= 0x1p52) {
-          const double residual = std::fma(-k, quarter, value);
-          const double rounded = std::round(residual / grid) * grid;
-          const auto factor = static_cast<double>(gate.factor);
-          gate.pi += static_cast<int64_t>(k * factor);
-          gate.angle.radians =
-              rounded == 0 ? FloatAttr{} : builder.getF64FloatAttr(rounded);
-          // Cover both π/4 and the fused remainder before scaling the
-          // primitive by ±1 or ±½.
-          const double delta =
-              (std::abs(k) * 0x1p-53 + std::abs(rounded - residual)) *
-              std::abs(factor / 2);
-          if (k != 0. || residual != rounded) {
-            *budget.error = std::nextafter(
-                *budget.error + delta, std::numeric_limits<double>::infinity());
-          }
-        }
-      }
+    if (budget.maxError > 0.) {
+      reducePhase(gate, control != nullptr || gate.kind == CRX);
     }
     switch (gate.kind) {
     case H: {

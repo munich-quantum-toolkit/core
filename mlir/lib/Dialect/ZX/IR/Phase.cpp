@@ -24,7 +24,10 @@
 #include "llvm/Support/MathExtras.h"
 
 #include <bit>
+#include <cmath>
 #include <cstdint>
+#include <limits>
+#include <numbers>
 #include <utility>
 
 namespace mlir::zx {
@@ -32,12 +35,8 @@ static constexpr unsigned OFFSET_BITS = 2176;
 // One extra word holds a signed i64 product plus another i2176 offset.
 static constexpr unsigned SUM_BITS = OFFSET_BITS + 64;
 
-static llvm::APInt expand(Attribute offset) {
-  if (auto wide = dyn_cast<IntegerAttr>(offset)) {
-    return wide.getValue().sext(SUM_BITS);
-  }
-  const auto bits =
-      cast<FloatAttr>(offset).getValue().bitcastToAPInt().getZExtValue();
+static llvm::APInt expand(double literal) {
+  const auto bits = std::bit_cast<uint64_t>(literal);
   const auto exponent = static_cast<unsigned>((bits >> 52U) & 0x7ffU);
   constexpr uint64_t hidden = uint64_t{1} << 52U;
   // The smallest normal and all subnormals have the same unit, 2^-1074.
@@ -72,6 +71,18 @@ static Attribute compact(Builder& builder, const llvm::APInt& offset) {
 }
 
 LogicalResult AngleSum::add(Angle angle, int64_t factor) {
+  if (!angle.radians && angle.terms.empty()) {
+    return success();
+  }
+  // Scaling a lone literal by ±1 or ±2 is exact unless doubling overflows.
+  const auto literal = dyn_cast_if_present<FloatAttr>(angle.radians);
+  const double offset = literal ? literal.getValueAsDouble() : 0.;
+  if (literal && literal_ == 0. && radians_.isZero() && angle.terms.empty() &&
+      factor >= -2 && factor <= 2 &&
+      std::abs(offset) <= std::numeric_limits<double>::max() / 2) {
+    literal_ = offset * static_cast<double>(factor);
+    return success();
+  }
   SmallVector<std::pair<StringRef, int64_t>, 2> updates;
   for (auto term : angle.terms) {
     auto id = term.getName().getValue();
@@ -94,19 +105,24 @@ LogicalResult AngleSum::add(Angle angle, int64_t factor) {
     updates.emplace_back(id, value);
   }
   if (angle.radians) {
-    auto value = expand(angle.radians);
+    auto value =
+        literal ? expand(offset)
+                : cast<IntegerAttr>(angle.radians).getValue().sext(SUM_BITS);
     if (factor != 1 && factor != -1) {
       value *= llvm::AbsoluteValue(factor);
     }
     if (factor < 0) {
       value.negate();
     }
-    if (!radians_.isZero()) {
+    if (literal_ != 0.) {
+      value += expand(literal_);
+    } else if (!radians_.isZero()) {
       value += radians_;
     }
     if (!value.isSignedIntN(OFFSET_BITS)) {
       return failure();
     }
+    literal_ = 0.;
     radians_ = std::move(value);
   }
   for (auto [id, value] : updates) {
@@ -119,13 +135,49 @@ LogicalResult AngleSum::add(Angle angle, int64_t factor) {
   return success();
 }
 
+double AngleSum::magnitudeBound(int64_t eighths) const {
+  // An i2176 offset counts units of the least binary64 subnormal.
+  constexpr int scale = 1074;
+  if (!terms_.empty()) {
+    return std::numeric_limits<double>::infinity();
+  }
+  auto residual = radians_.isZero() ? expand(literal_) : radians_;
+  double error = 0.;
+  if (eighths != 0 || !residual.isSignedIntN(scale + 3)) {
+    // A coarse estimate suffices to select a period. Subtract the chosen
+    // multiple exactly and account for π and the binary64 multiplication.
+    if (!residual.isSignedIntN(scale + 52)) {
+      return std::numeric_limits<double>::infinity();
+    }
+    const auto integral =
+        llvm::SignExtend64<52>(residual.extractBitsAsZExtValue(52, scale));
+    constexpr double unit = std::numbers::pi / 4;
+    const auto phase = static_cast<double>(eighths % PHASE_PERIOD);
+    const auto periods = std::nearbyint(
+        (static_cast<double>(integral) / unit + phase) / PHASE_PERIOD);
+    const double k = periods * PHASE_PERIOD - phase;
+    residual -= expand(k * unit);
+    error = std::abs(k) * 0x1p-52;
+  }
+  if (residual.isZero()) {
+    return error;
+  }
+  const int bits = static_cast<int>(residual.abs().getActiveBits());
+  return std::nextafter(error + std::ldexp(1., bits - scale),
+                        std::numeric_limits<double>::infinity());
+}
+
 Angle AngleSum::get(Builder& builder) const {
   NamedAttrList coefficients;
   for (auto [id, value] : terms_) {
     coefficients.append(id, builder.getI64IntegerAttr(value));
   }
   auto termsAttr = coefficients.getDictionary(builder.getContext());
-  return {termsAttr, compact(builder, radians_)};
+  return {
+      termsAttr,
+      literal_ != 0. ? builder.getF64FloatAttr(literal_)
+                     : compact(builder, radians_),
+  };
 }
 
 } // namespace mlir::zx

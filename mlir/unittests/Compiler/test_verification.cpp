@@ -156,12 +156,47 @@ TEST(CompilerVerification, BoundsPhaseRoundingForAllBindings) {
   EXPECT_EQ(value(verify(*direct, *nearby)).verdict, Verdict::NotEquivalent);
 }
 
+TEST(CompilerVerification, MatchesNearbyPhasesAcrossRoundingBoundaries) {
+  // A two-ulp change across the former grid midpoint.
+  auto a = fromQASM("qubit q; p(0.12500000000011366) q;");
+  auto b = fromQASM("qubit q; p(0.12500000000011371) q;");
+  ASSERT_TRUE(succeeded(a) && succeeded(b));
+  EXPECT_EQ(value(verify(*a, *b, {.method = Method::ZX})).verdict,
+            Verdict::Equivalent);
+  EXPECT_EQ(
+      value(verify(*a, *b, {.tolerance = 0., .method = Method::ZX})).verdict,
+      Verdict::NotEquivalent);
+}
+
+TEST(CompilerVerification, MatchesFusedPhasesModuloAFullTurn) {
+  auto separate = fromQASM("qubit q; p(0.1) q; p(0.2) q; t q;");
+  auto fused = fromQASM("qubit q; p(0.3 + pi/4 - 2*pi) q;");
+  ASSERT_TRUE(succeeded(separate) && succeeded(fused));
+  EXPECT_EQ(value(verify(*separate, *fused, {.method = Method::ZX})).verdict,
+            Verdict::Equivalent);
+}
+
+TEST(CompilerVerification, AccumulatesDifferencesBetweenAlignedPhases) {
+  const auto repeated = [](const std::string& phase) {
+    return fromQASM("qubit[2] q; for int i in [0:7] { p(" + phase +
+                    ") q[0]; cz q[0], q[1]; }");
+  };
+  auto a = repeated("0.125");
+  auto b = repeated("0.12500000004");
+  ASSERT_TRUE(succeeded(a) && succeeded(b));
+  // The CZs commute and cancel. The accumulated phase is 3.2e-10 radians.
+  EXPECT_NE(value(verify(*a, *b, {.method = Method::ZX})).verdict,
+            Verdict::Equivalent);
+}
+
 TEST(CompilerVerification, MatchesControlledPhasesWithTheirHalfAngles) {
   const std::string decl = "qubit[2] q; ";
-  auto source = fromQASM(decl + "cp(pi/4) q[0], q[1]; cp(pi/8) q[1], q[0];");
+  auto source = fromQASM(
+      decl + "cp(pi/4) q[0], q[1]; cp(pi/8) q[1], q[0]; cp(1.112) q[0], q[1];");
   auto expanded = fromQASM(decl + R"(
     p(pi/8) q[0]; cx q[0], q[1]; p(-pi/8) q[1]; cx q[0], q[1]; p(pi/8) q[1];
     p(pi/16) q[1]; cx q[1], q[0]; p(-pi/16) q[0]; cx q[1], q[0]; p(pi/16) q[0];
+    p(0.556) q[0]; cx q[0], q[1]; p(-0.556) q[1]; cx q[0], q[1]; p(0.556) q[1];
   )");
   ASSERT_TRUE(succeeded(source) && succeeded(expanded));
   EXPECT_EQ(value(verify(*source, *expanded, {.method = Method::ZX})).verdict,
@@ -748,6 +783,28 @@ TEST(CompilerVerification, LocalizedPhaseAfterRepeatedBasisChanges) {
   ASSERT_EQ(result.verdict, Verdict::NotEquivalent);
   ASSERT_TRUE(result.distance);
   EXPECT_NEAR(*result.distance, std::sqrt(8. / std::exp2(49.)), 1e-12);
+}
+
+TEST(CompilerVerification, KeepsExactPhasesWhenRoundingWouldExceedTolerance) {
+  const std::string readout = "h q; bit b; b = measure q;";
+  const auto circuit = "qubit q; p(1e-13) q; p(1e-13) q; " + readout;
+  auto source = fromQASM(circuit);
+  auto copy = fromQASM(circuit);
+  auto changed = fromQASM("qubit q; " + readout);
+  ASSERT_TRUE(succeeded(source) && succeeded(copy) && succeeded(changed));
+  // Both phases would round to zero, hiding a detectable change in readout.
+  qco::VerificationOptions options{
+      .tolerance = 5e-14,
+      .method = Method::ZX,
+      .relation = READOUT,
+  };
+  EXPECT_EQ(value(verify(*source, *copy, options)).verdict,
+            Verdict::Equivalent);
+  EXPECT_EQ(value(verify(*source, *changed, options)).verdict,
+            Verdict::NotEquivalent);
+  options.tolerance = 4.1e-13;
+  EXPECT_EQ(value(verify(*source, *changed, options)).verdict,
+            Verdict::Equivalent);
 }
 
 TEST(CompilerVerification, ChecksReadoutAfterRepeatedHadamards) {
