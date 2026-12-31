@@ -78,6 +78,12 @@ logicalStatePreparation(qc::QCProgramBuilder& builder,
       // The ancilla measures the site. Decoding uses the upper edge instead,
       // propagating the vertical prefix and clearing the horizontal edges.
       builder.scfFor(zero, rows, one, [&](Value row) {
+        // Sweep upwards so each shared edge is the lower site's first
+        // contact and the upper site's last. This keeps four CNOT layers.
+        if (!decode && !rounds) {
+          auto last = builder.indexConstant(distance - 2);
+          row = arith::SubIOp::create(builder, last, row);
+        }
         auto top = add(base, row);
         auto upper = builder.loadQubit(data, top);
         auto control = upper;

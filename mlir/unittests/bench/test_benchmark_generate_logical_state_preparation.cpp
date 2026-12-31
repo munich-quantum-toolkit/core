@@ -48,7 +48,14 @@ using ::mqt::test::value;
 TEST(GenerateProgramTest, CorrectsEveryDistanceThreeSiteSyndrome) {
   const auto benchmark = value(LogicalStatePreparation::create());
   auto program = value(test::generateQCO(benchmark));
-  EXPECT_EQ(program.inspect().numQubits, 19U);
+  // Four CNOT layers for the sites keep the entire distance-three circuit,
+  // including correction, decoding and readout, within 14 layers.
+  ASSERT_TRUE(succeeded(
+      program.runPassPipeline("func.func(quantum-loop-unroll),canonicalize")));
+  const auto info = program.inspect();
+  EXPECT_EQ(info.numQubits, 19U);
+  ASSERT_TRUE(info.depth);
+  EXPECT_LE(*info.depth, 14U);
   // The six site outcomes precede the thirteen decoded data bits.
   const auto counts = value(test::sampleAllWires(std::move(program), 2048));
   EXPECT_EQ(counts.size(), 64U);
