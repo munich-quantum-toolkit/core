@@ -53,7 +53,7 @@ from mqt.core.plugins.pennylane.exceptions import PennyLaneConfigurationError as
 from mqt.core.plugins.pennylane.exceptions import PennyLaneTranslationError as TranslationError
 from mqt.core.plugins.pennylane.exceptions import PennyLaneValidationError as ValidationError
 from mqt.core.plugins.pennylane.job import PennyLaneJob
-from mqt.core.plugins.qdmi_batch import validate_max_retries
+from mqt.core.plugins.qdmi_batch import validate_limit
 from mqt.core.qdmi import Device as QDMIDeviceHandle
 from mqt.core.qdmi.builtin_driver import open_device
 
@@ -155,6 +155,9 @@ class QDMIDevice(Device):
         seed: Optional unsigned 32-bit base seed. Each program, including each shot-vector copy,
             advances the device stream across eager and compiled calls.
         max_retries: Maximum automatic replacements per failed entry; disabled by default.
+        collect_workers: Number of jobs to collect at once. Use more than one only if the
+            device supports concurrent calls on distinct jobs in one session and custom
+            measurements can process samples concurrently.
         program_format: Explicit QDMI execution format, or the device default.
         compile_options: Compiler controls for every program, or the defaults.
     """
@@ -195,6 +198,7 @@ class QDMIDevice(Device):
         reservation_id: str | None = None,
         seed: int | None = None,
         max_retries: int = 0,
+        collect_workers: int = 1,
         program_format: ProgramFormat | None = None,
         compile_options: CompilationOptions | None = None,
     ) -> None:
@@ -203,7 +207,8 @@ class QDMIDevice(Device):
         Raises:
             PennyLaneConfigurationError: If configuration or requested wires are invalid.
         """
-        self._max_retries = validate_max_retries(max_retries, ConfigurationError)
+        self._max_retries = validate_limit("max_retries", max_retries, 0, ConfigurationError)
+        self._collect_workers = validate_limit("collect_workers", collect_workers, 1, ConfigurationError)
         self.last_job: PennyLaneJob | None = None
         if isinstance(device, str):
             try:
@@ -346,7 +351,14 @@ class QDMIDevice(Device):
         for tape in tapes:
             _require_finite_shots(tape.shots)
         prepared = [(self.prepare_program(tape), tape.shots) for tape in tapes]
-        job = PennyLaneJob(self, prepared, tapes, single=single, max_retries=self._max_retries)
+        job = PennyLaneJob(
+            self,
+            prepared,
+            tapes,
+            single=single,
+            max_retries=self._max_retries,
+            collect_workers=self._collect_workers,
+        )
 
         if tapes and self.tracker.active:
             self.tracker.update(batches=1, batch_len=len(tapes))

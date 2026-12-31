@@ -38,7 +38,7 @@ from mqt.core import ddsim
 from mqt.core.mlir import CompiledProgram, CompilerTarget, OutputFormat, compile_program, serialize_program
 from mqt.core.mlir._qdmi import Context
 from mqt.core.mlir._qiskit import backend_target
-from mqt.core.plugins.qdmi_batch import validate_max_retries
+from mqt.core.plugins.qdmi_batch import validate_limit
 from mqt.core.plugins.qiskit.estimator import QDMIEstimator
 from mqt.core.plugins.qiskit.exceptions import (
     CircuitValidationError,
@@ -186,7 +186,7 @@ class QDMIBackend(BackendV2):
     @override
     def _default_options(cls) -> Options:
         """Return shared execution defaults and this backend's job options."""
-        return Options(shots=1024, memory=False, max_retries=0, **cls._job_options)
+        return Options(shots=1024, memory=False, max_retries=0, collect_workers=1, **cls._job_options)
 
     def _build_target(self) -> Target:
         """Project the shared device snapshot into Qiskit's physical positions.
@@ -303,7 +303,8 @@ class QDMIBackend(BackendV2):
             parameter_values: Optional parameter values to bind to the circuits. If provided, must be a sequence
                 with one entry per circuit or compiled program. For a circuit, supply a mapping from parameters to
                 values or a sequence of values in circuit parameter order. Use ``None`` for a compiled program.
-            **options: Execution options: nonnegative integer ``shots`` and ``max_retries``, and boolean ``memory``.
+            **options: Execution options: nonnegative integer ``shots`` and ``max_retries``,
+                positive integer ``collect_workers``, and boolean ``memory``.
                 Memory requires genuine QDMI SHOTS results. Supporting devices accept
                 ``seed_simulator`` for reproducible sampling.
                 Devices with reservation support accept ``reservation_id`` for the whole run.
@@ -379,7 +380,8 @@ class QDMIBackend(BackendV2):
             msg = f"Invalid 'memory' value: {memory!r}"
             raise CircuitValidationError(msg)
 
-        max_retries = validate_max_retries(options.pop("max_retries"), CircuitValidationError)
+        max_retries = validate_limit("max_retries", options.pop("max_retries"), 0, CircuitValidationError)
+        collect_workers = validate_limit("collect_workers", options.pop("collect_workers"), 1, CircuitValidationError)
         try:
             job_parameters = (
                 options["job_parameters"] if self._job_parameters is None else self._job_parameters(**options) or None
@@ -437,6 +439,7 @@ class QDMIBackend(BackendV2):
             shots=shots,
             memory=memory,
             max_retries=max_retries,
+            collect_workers=collect_workers,
             job_parameters=job_parameters,
             reservation_id=reservation_id,
             seed=seed,

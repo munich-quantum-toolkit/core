@@ -32,10 +32,10 @@ _Result = TypeVar("_Result")
 _TERMINAL = {Job.Status.DONE, Job.Status.FAILED, Job.Status.CANCELED}
 
 
-def validate_max_retries(value: object, error: type[Exception] = ValueError) -> int:
-    """Return a nonnegative retry limit or raise the adapter's validation error."""
-    if isinstance(value, bool) or not isinstance(value, Integral) or value < 0:
-        msg = f"max_retries must be a nonnegative integer, got {value!r}."
+def validate_limit(name: str, value: object, minimum: int, error: type[Exception] = ValueError) -> int:
+    """Return an integer limit or raise the adapter's validation error."""
+    if isinstance(value, bool) or not isinstance(value, Integral) or value < minimum:
+        msg = f"{name} must be an integer of at least {minimum}, got {value!r}."
         raise error(msg)
     return int(value)
 
@@ -124,16 +124,18 @@ class Batch(ABC, Generic[_Result]):
         entries: Sequence[BatchEntry[_Result]],
         *,
         max_retries: int,
+        collect_workers: int = 1,
         group_by: Sequence[Hashable] | None = None,
         seed: int | None = None,
     ) -> None:
-        """Capture prepared entries and a lifetime retry limit.
+        """Capture prepared entries, a lifetime retry limit, and the number of jobs to collect at once.
 
         Raises:
-            ValueError: If the retry limit is invalid or the base seed is outside the unsigned 32-bit integer domain.
+            ValueError: If a limit is invalid or the base seed is outside the unsigned 32-bit integer domain.
         """
         self._entries = list(entries)
-        self._max_retries = validate_max_retries(max_retries)
+        self._max_retries = validate_limit("max_retries", max_retries, 0)
+        self._collect_workers = validate_limit("collect_workers", collect_workers, 1)
         self._cancelled = False
         self._submitting = False
         self._pool: ThreadPoolExecutor | None = None
@@ -409,34 +411,23 @@ class Batch(ABC, Generic[_Result]):
                     raise attempt.failures[-1].cause
         return tuple(entry.attempts[-1].status if entry.attempts else None for entry in self._entries)
 
-    @staticmethod
-    def _validate_max_workers(max_workers: int) -> None:
-        if isinstance(max_workers, bool) or not isinstance(max_workers, Integral) or max_workers < 1:
-            msg = "max_workers must be a positive integer."
-            raise ValueError(msg)
-
-    def collect(self, *, max_workers: int = 1) -> tuple[BatchEntry[_Result], ...]:
+    def collect(self) -> tuple[BatchEntry[_Result], ...]:
         """Collect existing attempts without replacements or aggregate failure.
-
-        Args:
-            max_workers: Limit concurrent jobs. Use more than one only if the
-                device supports concurrent calls on distinct jobs in one session.
 
         Returns:
             Ordered entry snapshots, including every recorded failure.
         """
-        self._validate_max_workers(max_workers)
-        self._collect(range(len(self._entries)), max_workers)
+        self._collect(range(len(self._entries)))
         return self.entries
 
-    def _collect(self, indices: Sequence[int], max_workers: int) -> None:
+    def _collect(self, indices: Sequence[int]) -> None:
         groups = self._job_groups(indices)
-        if max_workers == 1 or len(groups) < 2:
+        if self._collect_workers == 1 or len(groups) < 2:
             for group in groups:
                 self._collect_group(group)
             return
         # Keep all calls on a shared handle on the same worker.
-        with ThreadPoolExecutor(max_workers=max_workers) as self._pool:
+        with ThreadPoolExecutor(max_workers=self._collect_workers) as self._pool:
             for _ in self._pool.map(self._collect_group, groups):
                 pass
 
@@ -467,9 +458,9 @@ class Batch(ABC, Generic[_Result]):
             and attempt.failures[-1].stage is FailureStage.EXECUTION
         )
 
-    def _complete(self, max_workers: int) -> None:
+    def _complete(self) -> None:
         """Collect and replace confirmed failures within each entry's lifetime budget."""
-        self._collect(range(len(self._entries)), max_workers)
+        self._collect(range(len(self._entries)))
         while not self._cancelled:
             retry = [
                 index
@@ -482,7 +473,7 @@ class Batch(ABC, Generic[_Result]):
             if not retry:
                 break
             self._submit_entries(retry, automatic=True)
-            self._collect(retry, max_workers)
+            self._collect(retry)
         missing = [index for index, entry in enumerate(self._entries) if entry.result is None]
         if missing:
             shown = missing[:10]
