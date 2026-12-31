@@ -797,8 +797,8 @@ router. The placed pairs must cover at least 80% of the interaction weight.
 
 A positive static loop count weights each interaction by that count. Each branch
 and each other loop body contributes once. These weights guide placement without
-predicting execution frequencies. If the search runs out of budget, the mapper
-can complete a partial placement greedily.
+predicting execution frequencies. If the search fails, greedy placement can
+start from the deepest partial assignment the search found.
 
 For each program qubit, greedy placement minimizes the weighted distance to its
 partners that already have a site. To break ties, it sums distances from each
@@ -844,9 +844,17 @@ This accounts for gates that become executable earlier in that direction.
 The first starting layout is the primary one. It can be an embedding, a greedy
 placement or the identity. For a separate identity trial, the mapper uses
 register order if it puts more two-qubit gates on adjacent sites than the order
-of first use. Ties favor the primary trial. For other ties the mapper compares
-the refined site assignments in program qubit order. Reordering the other starts
-leaves the ranking unchanged.
+of first use. With at least three trials, the mapper can try another embedding.
+If none is available, it orders both the interaction graph and the device graph
+with the Cuthill–McKee algorithm. Matching interacting qubits to sites in these
+orders aims to keep partners close even when site numbers are far apart.
+
+With multiple trials and at least one refinement round, the initial trials use a
+short preview beyond the ready pairs. At the default lookahead of 20, they
+consider up to five more interactions. Refinement can use the full lookahead.
+Ties favor the primary trial. For other ties the mapper compares the refined
+site assignments in program qubit order. Reordering the other starts leaves the
+ranking unchanged.
 
 The mapper saves the SWAP sequences found by each trial and replays the winner
 without repeating the searches. The extra storage scales with the wire records

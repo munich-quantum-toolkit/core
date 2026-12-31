@@ -320,7 +320,7 @@ findTopologyLayout(ArrayRef<SmallVector<Interaction>> graph,
   budget += first;
   if (!found && (!search.truncated || budget < graph.size() ||
                  !search.search(layout, budget, true))) {
-    if (partial != nullptr && search.truncated) {
+    if (partial != nullptr) {
       *partial = std::move(search.bestLayout);
     }
     return std::nullopt;

@@ -70,6 +70,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -77,7 +78,6 @@
 #include <iterator>
 #include <limits>
 #include <memory>
-#include <numeric>
 #include <optional>
 #include <random>
 #include <ranges>
@@ -1549,10 +1549,10 @@ private:
   }
 
   /// Share the placement budget across exact and partial embeddings.
-  [[nodiscard]] static std::optional<Trial>
+  [[nodiscard]] std::optional<Trial>
   embedInteractions(const Environment& env, const InteractionGraph& graph,
-                    const Recorder& recorder, size_t cutoff, size_t maxOmitted,
-                    SmallVectorImpl<size_t>& partial, ParityFan* fan) {
+                    const Recorder& recorder, size_t cutoff,
+                    SmallVectorImpl<size_t>& partial, ParityFan* fan) const {
     const auto& target = env.target;
     constexpr size_t budget = 100'000;
     const size_t reserved = cutoff == 0 ? 0 : budget / 2;
@@ -1566,13 +1566,13 @@ private:
                             return env.neighbors[site];
                           });
     std::optional<SmallVector<size_t>> vertices;
-    if (oddCycle && maxOmitted != 0 && !env.plan.hasControlFlow()) {
+    bool adjacent = false;
+    if (!oddCycle) {
+      vertices = findTopologyLayout(graph, target, remaining, 0, &partial);
+      adjacent = vertices.has_value();
+    } else if (ntrials >= 3 && !env.plan.hasControlFlow()) {
       vertices = embedPositions(env, recorder, remaining);
     }
-    if (!vertices) {
-      vertices = findTopologyLayout(graph, target, remaining, 0, &partial);
-    }
-    bool adjacent = vertices.has_value() && !oddCycle;
     if (!vertices && cutoff != 0) {
       remaining += reserved;
       vertices = findTopologyLayout(graph, target, remaining, cutoff);
@@ -1704,14 +1704,14 @@ private:
       }
     }
 
-    const size_t maxOmitted = ntrials >= 3 ? totalWeight / 5 : 0;
+    const size_t cutoff =
+        ntrials >= 3 && lightWeight <= totalWeight / 5 ? minimum : 0;
     SmallVector<size_t> partial;
     const bool native = estimate_ != nullptr && env.canScoreNative() &&
                         !env.plan.hasControlFlow();
     ParityFan fan;
-    auto alternative = embedInteractions(
-        env, neighbours, recorder, lightWeight <= maxOmitted ? minimum : 0,
-        maxOmitted, partial, native ? &fan : nullptr);
+    auto alternative = embedInteractions(env, neighbours, recorder, cutoff,
+                                         partial, native ? &fan : nullptr);
     if (alternative && !fan.tree.empty()) {
       fan.rewrite();
       return {std::move(*alternative), std::nullopt, false};
@@ -1754,7 +1754,7 @@ private:
         attached[partner] += weight;
       }
     };
-    // Finish the largest embedding reached within the search budget.
+    // Finish the deepest partial embedding, even if a full fit was impossible.
     // Preserve a separate greedy start when a full alternative is available.
     size_t placed = 0;
     if (!alternative) {
@@ -1806,47 +1806,18 @@ private:
     }
     auto greedy = Layout<QubitIndex>::fromMapping(mapping);
     if (ntrials >= 3 && !alternative) {
-      // A sweep visits every pair containing a program qubit and scans each
-      // endpoint's neighbors once per possible partner, including unused sites.
-      const auto pairs = nprogram * (2ULL * nhardware - nprogram - 1) / 2;
-      const auto sweepWork = pairs + 2ULL * weights.size() * (nhardware - 1);
-      const auto gain = [&](size_t moving, size_t replacing) {
-        if (moving >= nprogram) {
-          return 0.0;
-        }
-        double result = 0.0;
-        for (const auto& [neighbor, weight] : neighbours[moving]) {
-          if (neighbor != replacing) {
-            const auto before = distances(mapping[moving], mapping[neighbor]);
-            const auto after = distances(mapping[replacing], mapping[neighbor]);
-            result +=
-                static_cast<double>(weight) *
-                (static_cast<double>(before) - static_cast<double>(after));
-          }
-        }
-        return result;
-      };
-      size_t exchanges = 0;
-      for (; exchanges < 4 && (exchanges + 1) * sweepWork <= 1'000'000;
-           ++exchanges) {
-        std::pair<size_t, size_t> best;
-        double bestGain = 0.0;
-        for (size_t wire = 0; wire < nprogram; ++wire) {
-          for (size_t other = wire + 1; other < nhardware; ++other) {
-            const auto improvement = gain(wire, other) + gain(other, wire);
-            if (improvement > bestGain) {
-              best = {wire, other};
-              bestGain = improvement;
-            }
-          }
-        }
-        if (bestGain == 0.0) {
-          break;
-        }
-        std::swap(mapping[best.first], mapping[best.second]);
-      }
-      if (exchanges != 0) {
-        alternative = Trial{Layout<QubitIndex>::fromMapping(mapping)};
+      // Match the bandwidth-reducing orders within the usual trial budget.
+      // Swapping into a complete layout keeps idle wires and spare sites valid.
+      auto wires = cuthillMcKeeOrder(nprogram, [&](size_t wire) {
+        return neighbours[wire] | std::views::transform(&Interaction::neighbor);
+      });
+      llvm::erase_if(wires,
+                     [&](size_t wire) { return neighbours[wire].empty(); });
+      const auto sites = cuthillMcKeeOrder(
+          nhardware, [&](size_t site) { return env.neighbors[site]; });
+      auto& layout = alternative.emplace(greedy).layout;
+      for (auto [wire, site] : llvm::zip_first(wires, sites)) {
+        layout.swap(layout.getHardwareIndex(wire), site);
       }
     }
     return {
@@ -1904,7 +1875,7 @@ private:
     return gain > 0 ? std::move(ordered) : std::move(identity);
   }
 
-  /// Refine greedy, identity, and random starts with forward/backward routing.
+  /// Refine the starting layouts with forward and backward routing.
   ///
   /// Score each candidate with a forward traversal, preserving its start
   /// layout.
@@ -1980,14 +1951,13 @@ private:
         // The backward pass can find a cheaper route to the same endpoint.
         // Forward traversal can release gates earlier. Rescore what we replay.
         if (!path.swaps.empty() && state.score(arena.swaps) < *t.score) {
-          std::ranges::reverse(path.swaps);
           Trial reverse{
               state.layout,
               false,
               std::nullopt,
               std::exchange(path, {}),
           };
-          scorePlan(reverse, env);
+          scoreReverse(reverse, env);
           if (reverse.score < t.score) {
             t = std::move(reverse);
           }
@@ -2022,8 +1992,7 @@ private:
     }
     auto best = std::move(*winner);
 
-    const bool wide = env.numProgramQubits > nlookahead;
-    const size_t count = wide ? 3 : 2;
+    const size_t count = env.numProgramQubits > nlookahead ? 3 : 2;
     runners.assign(env.plan.hasControlFlow() ? 2 * count : count,
                    Trial{best.layout, false, best.score});
     auto windows = MutableArrayRef(runners).drop_front(count);
@@ -2065,15 +2034,12 @@ private:
     return best;
   }
 
-  void scorePlan(Trial& candidate, const Environment& env) {
-    // Score the planned transitions with the same traversal as replay.
-    // If early adjacency releases the final gates, omit unused transitions.
+  // Backward routing records no batch boundaries. Replay one SWAP at a
+  // time so the forward traversal can release ready gates immediately.
+  void scoreReverse(Trial& candidate, const Environment& env) {
     auto& path = candidate.route;
-    // A plan without search boundaries can release gates after every SWAP.
-    if (path.ends.empty()) {
-      path.ends.resize_for_overwrite(path.swaps.size());
-      std::iota(path.ends.begin(), path.ends.end(), size_t{1});
-    }
+    std::ranges::reverse(path.swaps);
+    llvm::append_range(path.ends, llvm::seq<size_t>(1, path.swaps.size() + 1));
     Arena arena(path);
     RoutingState state({}, candidate.layout, env);
     route<WireDirection::Forward>(env.plan, state, arena, env);
@@ -2609,7 +2575,13 @@ private:
       } else {
         const auto extra = live.deferred.size() - 1;
         size_t limit = nlookahead;
-        if (state.focus == Focus::Layer) {
+        if (state.focus == Focus::Pair && !state.extended && ntrials > 1 &&
+            niterations != 0) {
+          // Weights halve per layer. Keep the preview beyond the ready
+          // pairs short until refinement.
+          limit = std::min(limit,
+                           extra + static_cast<size_t>(std::bit_width(limit)));
+        } else if (state.focus == Focus::Layer) {
           limit = extra + std::min<size_t>(limit, env.numProgramQubits - extra);
         } else if (state.focus == Focus::Window && state.extended) {
           limit = env.numProgramQubits;

@@ -46,8 +46,8 @@ struct TreeVertex {
 /// Include only edges whose weight exceeds @p cutoff. Complete the
 /// permutation with the unused sites.
 /// Deduct attempted program-wire assignments from @p budget.
-/// If the search runs out of budget, store its deepest partial assignment in
-/// @p partial when requested. An unassigned wire has index target.numSites().
+/// On failure, store the deepest partial assignment in @p partial if
+/// requested. An unassigned wire has index target.numSites().
 [[nodiscard]] std::optional<SmallVector<size_t>>
 findTopologyLayout(ArrayRef<SmallVector<Interaction>> interactions,
                    const CompilerTarget& target, size_t& budget,

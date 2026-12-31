@@ -1604,6 +1604,21 @@ rzz(0.348) q[0],q[4]; rzz(0.348) q[1],q[2];
         20, 14);
 }
 
+TEST_F(CompilerPipelineTest, PlaceRepeatedCycleWithSpareSite) {
+  const std::string cycle = R"(
+    cx q[0],q[5]; ry(0.23) q[5]; cx q[5],q[3]; ry(0.23) q[3];
+    cx q[3],q[2]; ry(0.23) q[2]; cx q[2],q[1]; ry(0.23) q[1];
+    cx q[1],q[4]; ry(0.23) q[4]; cx q[4],q[0]; ry(0.23) q[0];
+  )";
+  // Two laps cost twelve CXs. Allow seven SWAPs without refinement.
+  checkNativeCircuit(
+      R"(OPENQASM 3.0; include "stdgates.inc"; qubit[6] q;
+         ry(0.13) q; swap q[0],q[1];)" +
+          cycle + cycle,
+      cliffordEnvironment(7, {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 5}, {5, 6}}),
+      {.seed = 42, .mapping = {.trials = 3, .iterations = 0}}, 33, 33);
+}
+
 TEST_F(CompilerPipelineTest, RefineRunnerUpPlacement) {
   // Refining the start that ranks second saves one CX.
   checkNativeCircuit(

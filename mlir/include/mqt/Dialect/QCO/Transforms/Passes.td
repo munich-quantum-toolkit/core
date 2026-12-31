@@ -508,6 +508,9 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     distances across the window. An interaction in layer `i` has weight
     `0.5^i`, starting at layer zero. Each interaction advances both
     wires to the next layer. Independent pairs can share a layer.
+    With multiple trials and nonzero rounds, initial routing limits the
+    preview beyond the ready pairs to the bit width of `nlookahead`.
+    At the default of 20, this allows up to five more interactions.
 
     To price one step, move the leading qubit one site inward and the
     displaced qubit one site outward. Measure the distance changes to
@@ -548,10 +551,11 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     100,000 wire assignments. Each assignment restricts neighboring wires
     to adjacent free sites. The search prioritizes forced assignments and
     wires with many constraints per remaining site. A separate budget bounds
-    propagation beyond immediate neighbors. If the search runs out of
-    assignments, the greedy layout can complete a partial embedding.
-    A bipartite target cannot contain an odd cycle. For a straight-line
-    circuit the mapper can try to embed positions instead of wires.
+    propagation beyond immediate neighbors. If the search fails, greedy
+    placement can complete the deepest partial embedding it found.
+    The mapper skips the full embedding search when an odd cycle cannot
+    fit a bipartite target. For a straight-line circuit the mapper can
+    try to embed positions instead of wires.
     When an interaction would close a triangle, the mapper exchanges
     two occupants to reuse an edge. It favors the exchange that keeps
     more future partners adjacent. For zero net gain, it prefers the
@@ -582,11 +586,9 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     tensor indices in place of extraction order when this puts more
     interactions on adjacent sites.
 
-    With at least three trials, the mapper can also try another embedding
-    or up to four exchanges in the greedy layout. Each exchange reduces
-    the sum of interaction frequencies times site distances and may move
-    a qubit to an unused site. A budget of one million pair and neighbor
-    visits limits the number of complete exchange sweeps. Seeded random
+    With at least three trials, the mapper can try another embedding.
+    If none is available, it matches interacting program qubits to sites
+    in Cuthill–McKee order on their respective graphs. Seeded random
     layouts fill the remaining slots.
 
     Each distinct start gets up to `niterations` rounds of forward and
