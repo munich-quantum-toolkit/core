@@ -61,6 +61,12 @@ namespace mlir::qco {
 /// The resulting interactions can connect any pair of participating wires.
 void sharePauliRotations(ModuleOp moduleOp);
 
+/// Simplify controlled gates whose control or target has a known state.
+///
+/// Follows states through branches and counted loops. A reset prepares zero;
+/// with @p freshInputs, so does each allocation in @p block.
+void simplifyKnownControls(Block& block, bool freshInputs);
+
 /// Count two-qubit interactions in the unplaced entry block.
 [[nodiscard]] size_t countInteractions(ModuleOp moduleOp);
 
