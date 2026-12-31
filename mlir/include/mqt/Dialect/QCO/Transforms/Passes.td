@@ -91,13 +91,7 @@ def CombineControlledGates
     within their block; the pass does not combine across loop iterations.
 
     If each body contains just one fixed single-qubit gate and the gates
-    are inverses, the controls cancel. When removing an identity creates
-    a choice of groupings, target compilation can compare the original
-    runs with one regrouped circuit after routing and native synthesis.
-    If either cancellation leaves the same fixed gate, the existing
-    run takes precedence. Both groupings use the same rotation plans
-    when available. The compiler ranks both groupings by two-qubit count,
-    two-qubit depth, total depth and total gate count, in that order.
+    are inverses, the controls cancel.
     Target pipelines preserve native control groups and their bodies, including
     fixed-parameter operations. They retain native controlled U fusion,
     then unroll surviving composites before routing and native synthesis.
@@ -115,8 +109,11 @@ def ResynthesizeClifford : TargetAwareQCOOptimization<"resynthesize-clifford"> {
     Reduce Clifford blocks and sparse constant Pauli rotations inside each
     SSA block. Preserve wire order and phase, including in modifier bodies.
     After QCO cleanup, save entanglers without increasing two-qubit depth.
+    A single control can guard a sequence of Pauli gates on one target.
     With `use-target`, honor the prepared phase policy and allow placement
-    of dense whole circuits on uniform CX or CZ graphs before routing.
+    of dense whole circuits on explicit CX or CZ graphs before routing.
+    When comparing routes, the compiler can also use calibrated graphs
+    and guide partial blocks without assigning physical sites to them.
     In a prepared straight-line circuit with uniform operation support, a
     terminal Clifford block can include an output permutation. If the inverse
     X and Z images of each output anticommute on a unique input, factor out
@@ -514,6 +511,9 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     distances across the window. An interaction in layer `i` has weight
     `0.5^i`, starting at layer zero. Each interaction advances both
     wires to the next layer. Independent pairs can share a layer.
+    With multiple trials and nonzero rounds, initial routing limits the
+    preview beyond the ready pairs to the bit width of `nlookahead`.
+    At the default of 20, this allows up to five more interactions.
 
     To price one step, move the leading qubit one site inward and the
     displaced qubit one site outward. Measure the distance changes to
@@ -548,25 +548,21 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     body, including nested loops.
     On explicit targets the mapper uses the pairs that support two-qubit
     operations, falling back to physical links without placement data.
-    After trying the full interaction graph, the mapper can omit edges
-    incident to wires with more partners than any site has neighbors. On
-    bipartite targets it can also omit edges in triangles. Another attempt
-    drops only the least frequent edges. Each subgraph must retain at least
-    80% of the interaction weight. All attempts share a budget of 100,000
-    wire assignments. Each assignment restricts neighboring wires to adjacent
-    free sites. The search prioritizes forced assignments and wires with
-    many constraints per remaining site. A separate budget bounds
-    propagation beyond immediate neighbors. If the search runs out of
-    assignments, the greedy layout can complete a partial embedding.
-    A bipartite target cannot contain an odd cycle. For a straight-line
-    circuit the mapper can try to embed positions instead of wires.
+    If the full interaction graph does not fit, the mapper can drop the
+    least frequent edges and try again. The remaining edges must carry at
+    least 80% of the interaction weight. Both attempts share a budget of
+    100,000 wire assignments. Each assignment restricts neighboring wires
+    to adjacent free sites. The search prioritizes forced assignments and
+    wires with many constraints per remaining site. A separate budget bounds
+    propagation beyond immediate neighbors. If the search fails, greedy
+    placement can complete the deepest partial embedding it found.
+    The mapper skips the full embedding search when an odd cycle cannot
+    fit a bipartite target. For a straight-line circuit the mapper can
+    try to embed positions instead of wires.
     When an interaction would close a triangle, the mapper exchanges
     two occupants to reuse an edge. It favors the exchange that keeps
     more future partners adjacent. For zero net gain, it prefers the
     edge used less recently. Only the starting layout is retained.
-    If all program qubits form one odd cycle, the mapper can try
-    a cycle with one fewer vertex and place the last wire next to it.
-    This leaves one interaction at distance two.
     A complete embedding skips trials when scoring SWAPs or when only one
     distinct layout remains. When comparing layouts by native cost, the mapper
     scores a complete embedding in one forward traversal. On a target with
@@ -593,11 +589,9 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     tensor indices in place of extraction order when this puts more
     interactions on adjacent sites.
 
-    With at least three trials, the mapper can also try another embedding
-    or up to four exchanges in the greedy layout. Each exchange reduces
-    the sum of interaction frequencies times site distances and may move
-    a qubit to an unused site. A budget of one million pair and neighbor
-    visits limits the number of complete exchange sweeps. Seeded random
+    With at least three trials, the mapper can try another embedding.
+    If none is available, it matches interacting program qubits to sites
+    in Cuthill–McKee order on their respective graphs. Seeded random
     layouts fill the remaining slots.
 
     Each distinct start gets up to `niterations` rounds of forward and
@@ -642,25 +636,6 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     can try the longer window directly. This window includes up to one
     additional interaction per program qubit and uses the same layer
     weights as the second placement.
-
-    For straight-line target compilation the mapper can also try one
-    forward route from a compact placement. It orders the interaction
-    and device graphs with Cuthill–McKee, breaking degree ties by index,
-    and matches active wires to the first sites in the device order.
-
-    On a line with uniform routing costs, the mapper can plan at least
-    three layers of disjoint pairs together, including on devices with
-    spare sites. The circuit must have no control flow and pair at least
-    half the program qubits on average. The mapper tries up to four initial
-    orders within the trial limit. It averages pair positions across
-    neighboring layers, assigns adjacent sites and exchanges neighboring
-    groups to reduce crossings. Odd-even transposition sort moves wires
-    between layouts. The mapper skips this plan if the estimated storage
-    exceeds 32 MiB. The plan must improve the estimated two-qubit count
-    or depth without increasing the other.
-    When the plan wins, target compilation keeps the previous routes for
-    native comparison unless the plan saves more than two SWAPs and more
-    than their estimated two-qubit cost against the previous winner.
 
     Refinements rank routes by estimated native two-qubit count, then by
     estimated two-qubit depth. A route can use more SWAPs if fusion

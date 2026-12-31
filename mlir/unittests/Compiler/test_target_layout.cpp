@@ -691,7 +691,7 @@ TEST_F(CompilerPipelineTest, RouteRepeatedToffoliFans) {
                               "ccx q[1],q[0],q[2]; z q[2]; ccx q[0],q[3],q[4];",
                      environment, options, 32, 28);
 
-  // The 25-CZ flip tree is two layers deeper than the best ordinary route.
+  // Factoring the flips would save CZs but add layers after routing.
   checkNativeCircuit(
       prefix + "cx q[0],q[4]; cx q[3],q[4]; cx q[2],q[1];"
                "ccx q[1],q[4],q[3]; ccx q[1],q[2],q[3]; ccx q[1],q[0],q[3];"
@@ -1452,6 +1452,12 @@ TEST_F(CompilerPipelineTest, SelectNativeCircuitAfterRouting) {
                "ccx q[0], q[2], q[3]; x q[1]; ccx q[0], q[1], q[2];",
                16U,
            },
+           // The combined controlled Y then X acts as CZ and S on the control.
+           Example{
+               "cz q[2], q[0]; cy q[0], q[1]; cx q[0], q[1]; "
+               "cx q[1], q[2]; cx q[0], q[2];",
+               2U,
+           },
            // Clifford followed by phase synthesis exposes a two-edge path.
            Example{
                R"qasm(
@@ -1604,97 +1610,29 @@ rzz(0.348) q[0],q[4]; rzz(0.348) q[1],q[2];
         20, 14);
 }
 
-TEST_F(CompilerPipelineTest, RoutePairLayersOnLine) {
-  // The program uses only eight of the nine sites.
-  const auto environment = cliffordEnvironment(
-      9, {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 5}, {5, 6}, {6, 7}, {7, 8}});
-  const CompilationOptions options{.seed = 42, .mapping = {.trials = 8}};
-  std::string source;
-  llvm::raw_string_ostream stream(source);
-  stream << "OPENQASM 3.0; include \"stdgates.inc\"; qubit[8] q;";
-  const auto layer = [&](ArrayRef<std::pair<size_t, size_t>> pairs) {
-    stream << "ry(0.13) q;";
-    for (const auto& [a, b] : pairs) {
-      stream << "cx q[" << a << "],q[" << b << "]; ry(0.23) q[" << a
-             << "]; rz(0.27) q[" << b << "]; cx q[" << a << "],q[" << b << "];";
-    }
-  };
-  layer({{0, 6}, {1, 3}, {2, 7}, {4, 5}});
-  layer({{0, 4}, {1, 7}, {2, 6}, {3, 5}});
-  layer({{0, 5}, {1, 2}, {3, 4}, {6, 7}});
-  layer({{0, 2}, {1, 4}, {3, 7}, {5, 6}});
-
-  // Four layers of eight CX gates. Fourteen SWAPs add at most eighteen
-  // levels when disjoint edges run in parallel.
-  checkNativeCircuit(source, environment, options, 32 + 3 * 14, 8 + 3 * 6);
-
-  // The layer plan leads by more than two SWAPs before synthesis. Fusion
-  // along the previous route saves one more CX than the plan.
-  const auto line =
-      cliffordEnvironment(6, {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 5}});
-  checkNativeCircuit(R"(OPENQASM 3.0; include "stdgates.inc"; qubit[6] q;
-    rzz(0.3) q[1],q[3]; rzz(0.3) q[0],q[5]; cz q[2],q[4];
-    cz q[5],q[1]; cx q[0],q[4]; rz(0.3) q[2]; cx q[3],q[2];
-    cx q[1],q[4]; cx q[5],q[0]; rz(0.3) q[0]; cx q[5],q[0];
-    cz q[0],q[2]; rz(0.3) q[1]; cx q[3],q[1]; cx q[4],q[5];
-    cz q[2],q[5]; cx q[0],q[1]; cz q[4],q[3];
-    rz(0.3) q[1]; cx q[2],q[1]; cz q[4],q[3]; cx q[2],q[4];
-    rzz(0.3) q[1],q[3]; cx q[0],q[1]; rz(0.3) q[1]; cx q[0],q[1];
-    cx q[3],q[2];)",
-                     line, options, 42, 25);
-
-  // The runner-up starts after the winner. Refining it saves one CX.
-  checkNativeCircuit(R"(OPENQASM 3.0; include "stdgates.inc"; qubit[6] q;
-    cp(0.3) q[2],q[1]; cz q[2],q[4]; cz q[0],q[4]; cp(0.3) q[3],q[5];
-    cz q[4],q[3]; cz q[0],q[1]; cx q[1],q[5];)",
-                     line, options, 15, 15);
+TEST_F(CompilerPipelineTest, PlaceRepeatedCycleWithSpareSite) {
+  const std::string cycle = R"(
+    cx q[0],q[5]; ry(0.23) q[5]; cx q[5],q[3]; ry(0.23) q[3];
+    cx q[3],q[2]; ry(0.23) q[2]; cx q[2],q[1]; ry(0.23) q[1];
+    cx q[1],q[4]; ry(0.23) q[4]; cx q[4],q[0]; ry(0.23) q[0];
+  )";
+  // Two laps cost twelve CXs. Allow seven SWAPs without refinement.
+  checkNativeCircuit(
+      R"(OPENQASM 3.0; include "stdgates.inc"; qubit[6] q;
+         ry(0.13) q; swap q[0],q[1];)" +
+          cycle + cycle,
+      cliffordEnvironment(7, {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 5}, {5, 6}}),
+      {.seed = 42, .mapping = {.trials = 3, .iterations = 0}}, 33, 33);
 }
 
-TEST_F(CompilerPipelineTest, CompactRepeatedInteractionsOnLine) {
-  const auto check = [&](ArrayRef<size_t> cycle, size_t maxGates,
-                         size_t maxDepth) {
-    const auto width = cycle.size();
-    SCOPED_TRACE(width);
-    std::vector<CompilerTarget::Coupling> couplings;
-    for (size_t site = 1; site < width; ++site) {
-      couplings.emplace_back(site - 1, site);
-    }
-    using Capability = CompilerTarget::OperationCapability;
-    const TargetEnvironment environment(
-        llvm::cantFail(CompilerTarget::create(
-            width, CompilerTarget::Connectivity::fromCouplings(couplings),
-            CompilerTarget::NativeOperations::fromOperations({
-                llvm::cantFail(Capability::create("rz", 1, 1)),
-                llvm::cantFail(Capability::create("sx", 1, 0)),
-                llvm::cantFail(Capability::create("cz", 2, 0)),
-                llvm::cantFail(Capability::create("gphase", 0, 1)),
-            }))),
-        makePayloadSpecification());
-
-    std::string source;
-    llvm::raw_string_ostream stream(source);
-    stream << "OPENQASM 3.1; include \"stdgates.inc\"; qubit[" << width
-           << "] q;";
-    stream << "ry(0.13) q;";
-    stream << "swap q[0], q[1];";
-    for (size_t round = 0; round < 2; ++round) {
-      for (auto [index, a] : llvm::enumerate(cycle)) {
-        const auto b = cycle[(index + 1) % width];
-        stream << "cx q[" << a << "], q[" << b << "]; ry(0.23) q[" << b << "];";
-      }
-    }
-
-    const CompilationOptions options{
-        .seed = 42,
-        .mapping = {.trials = 2, .iterations = 1},
-    };
-    checkNativeCircuit(source, environment, options, maxGates, maxDepth,
-                       /*twoQubitOnly=*/true);
-  };
-  // Compact placement shortens the route around the eight-qubit cycle.
-  check({1, 0, 2, 4, 5, 6, 3, 7}, 49, 46);
-  // On the shorter cycle, saving two CZ gates serializes more of them.
-  check({4, 0, 1, 3, 5, 2, 6}, 42, 42);
+TEST_F(CompilerPipelineTest, RefineRunnerUpPlacement) {
+  // Refining the start that ranks second saves one CX.
+  checkNativeCircuit(
+      R"(OPENQASM 3.0; include "stdgates.inc"; qubit[6] q;
+    cp(0.3) q[2],q[1]; cz q[2],q[4]; cz q[0],q[4]; cp(0.3) q[3],q[5];
+    cz q[4],q[3]; cz q[0],q[1]; cx q[1],q[5];)",
+      cliffordEnvironment(6, {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 5}}),
+      {.seed = 42, .mapping = {.trials = 8}}, 15, 15);
 }
 
 TEST_F(CompilerPipelineTest, PreferCalibratedNativeLayout) {
@@ -1854,8 +1792,6 @@ TEST_F(CompilerPipelineTest, MapDenseCliffordOnCalibratedGraph) {
   check(4, {{0, 1}, {1, 2}, {2, 3}}, 11, 33);
   // Neither block alone covers the full circuit.
   check(4, {{0, 1}, {1, 2}, {2, 3}}, 22, 65, /*split=*/true);
-  // On a grid the rewrite saves a CZ at equal two-qubit depth, but its
-  // extra single-qubit gates increase the full depth from 61 to 64.
   check(6, {{0, 1}, {1, 2}, {3, 4}, {4, 5}, {0, 3}, {1, 4}, {2, 5}}, 29, 64);
 }
 

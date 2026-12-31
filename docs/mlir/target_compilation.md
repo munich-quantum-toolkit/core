@@ -231,10 +231,9 @@ return sequence if only the shared control depends on earlier gates in that
 sequence. Unrelated operations may intervene. The shared control can be either
 operand of each gate.
 
-The compiler keeps the original routing search. If no other control grouping
-competes, it selects the cheapest logical network for the reversed order before
-routing. It tries up to three additional starting layouts for that network,
-subject to the requested trial limit.
+The compiler keeps the original routing search. It selects the cheapest logical
+network for the reversed order before routing. It tries up to three additional
+starting layouts for that network, subject to the requested trial limit.
 
 After native synthesis and readout cleanup, the compiler compares each surviving
 reversal with the same winner of the original search. It accepts a reversal only
@@ -658,6 +657,11 @@ devices and targets with resonator MOVE operations. To run the pass separately
 with the attached target environment, set `use-target=true`. By default, the
 standalone pass preserves global phase and leaves placement to the mapper.
 
+Combining adjacent controls need not split a Clifford block. For example, a
+controlled Y followed by a controlled X on the same pair acts as CZ and an S
+gate on the control. The compiler keeps this relative phase when processing a
+sequence of controlled Pauli gates.
+
 The compiler can also separate a wire permutation from the interactions in a
 final Clifford block. For each output, it finds the inputs where the inverse
 images of X and Z anticommute. If each output has exactly one such input, these
@@ -673,21 +677,21 @@ a phase on the parity of all the qubits. A balanced tree computes and uncomputes
 that parity in logarithmic depth.
 
 On an explicit graph with CX or CZ as the sole synthesis entangler, the compiler
-can also synthesize a dense block directly on connected sites. The block must
-cover all two-qubit interactions in a straight-line program. Terminal
-measurements keep their wire assignments. When the device specifies coherence
-times, site-dependent fidelities or MOVE operations, the mapper chooses the
-sites after logical synthesis. The low-level pipeline skips resynthesis if the
-caller supplies a device with sites unavailable for placement. The default
-compiler first narrows the target to placeable sites.
+can synthesize a dense block directly on connected sites. The block must cover
+all two-qubit interactions in a straight-line program. Terminal measurements
+keep their wire assignments. When virtual CZs require MOVE operations, the
+mapper chooses the sites.
 
-Even when direct placement is unavailable, the compiler can use the coupling
-graph to synthesize dense Clifford blocks on program wires. This applies to
-graphs with calibration data and to circuits with several blocks separated by
-barriers. The same limits on constant rotations apply. The compiler builds at
-most one such alternative for the entire circuit and lets the mapper assign
-sites. The comparison uses native gate counts and depths. It does not estimate
-fidelity from calibration data.
+The default compiler also considers the graph for blocks that cover only part of
+the circuit and for devices with coherence times or site-dependent fidelities.
+In these cases the block must use at least three times as many distinct pairs as
+could be adjacent in one layout, estimated from the number of wires and the
+maximum site degree. For a partial block the graph guides the choice of
+interactions while the mapper still chooses the sites.
+
+The low-level pipeline skips resynthesis if the caller supplies a device with
+sites unavailable for placement. The default compiler first narrows the target
+to placeable sites.
 
 Direct synthesis estimates routing cost from the number of distinct interacting
 pairs and available edges. It limits two-qubit depth to twice the input depth
@@ -715,27 +719,14 @@ parities that save CNOTs. When it finds a shorter network, the compiler compares
 that network with the original. The compiler also tries canceling commuting
 controlled gates before routing. This can save SWAPs for interactions that would
 disappear after native synthesis. Logical Clifford rewrites can expose or hide
-shared parities, so each logical network gets this opportunity. The connected
-candidate goes directly to mapping. If a separate Clifford rewrite exists and
-the source exceeds the 64-qubit parity window, only the fully rewritten circuit
-undergoes phase synthesis and the separate cancellation trial is skipped.
-
-On an explicit coupling graph, the compiler can focus the search on a single
-Clifford rewrite. It must save more than one two-qubit gate per program qubit
-and reduce two-qubit depth compared with the original and each of its phase and
-cancellation alternatives. If any comparison is unavailable or too close, each
-network keeps the requested mapping budget.
-
-In the shorter search, the compiler routes the original from up to two starting
-layouts without refinement. Only the rewritten network and its alternatives get
-the full budget. This requires uniform operation support, at least two requested
-starts and at least one refinement round. It does not apply when a Pauli
-rotation or directly connected candidate also competes.
+shared parities, so each logical network gets this opportunity. If a separate
+Clifford rewrite exists and the source exceeds the 64-qubit parity window, only
+the fully rewritten circuit undergoes phase synthesis and the separate
+cancellation trial is skipped.
 
 Before native synthesis, the compiler can discard a route if another route saves
 more than the estimated cost of two SWAPs and has lower two-qubit depth. The
-original route stays in the search unless the prioritized Clifford rewrite beats
-it by the same rule. Routes without estimates also stay in the search. The
+original route and routes without estimates always stay in the search. The
 margin allows one SWAP to fuse differently in each circuit. Later cleanup can
 still change the ranking.
 
@@ -743,13 +734,11 @@ After native synthesis and cleanup, the compiler compares all surviving circuits
 by two-qubit count, then two-qubit depth, total wire depth and total gate count.
 It keeps the earlier circuit on an exact tie. The winning circuit keeps its
 layout. Saving two-qubit gates can increase either depth, including when a
-diagonal rotation, connected Clifford circuit, compact placement or different
-grouping of controls wins.
+diagonal rotation wins.
 
 Exploring a rewrite requires mapping the entire circuit. The compiler tries a
-separate diagonal or connected Clifford route only when the eligible blocks
-together cover at least half the two-qubit interactions. It counts all eligible
-Clifford blocks before planning, since synthesis may find a saving in just one.
+separate diagonal route only when the eligible blocks together cover at least
+half the two-qubit interactions.
 
 Depth counts layers along qubit wires. Each gate adds one layer after the latest
 layer on its inputs. For two-qubit depth only two-qubit gates add a layer.
@@ -760,8 +749,7 @@ how often a branch or loop executes.
 
 Alternative circuits can run concurrently in the MLIR thread pool. This costs
 extra work and peak memory. Comparing circuits requires a synthesis basis with
-an entangler. The compiler can compare control groupings inside structured
-programs. Individual rewrites such as diagonal sweeps require straight-line
+an entangler. Individual rewrites such as diagonal sweeps require straight-line
 code. Site-dependent multi-qubit decomposition and targets with MOVE operations
 keep the ordinary path.
 
@@ -819,14 +807,13 @@ edge. This gives the mapper a starting layout. The router chooses the SWAPs.
 
 A few conflicting pairs can prevent placement of an entire circuit. For example,
 adding a diagonal to a square creates triangles that cannot fit a square grid.
-The mapper can leave conflicting pairs to the router and place the rest. It can
-also place just the most frequent pairs. Either placement must cover at least
-80% of the interaction weight.
+The mapper can then place just the most frequent pairs and leave the rest to the
+router. The placed pairs must cover at least 80% of the interaction weight.
 
 A positive static loop count weights each interaction by that count. Each branch
 and each other loop body contributes once. These weights guide placement without
-predicting execution frequencies. If the search runs out of budget, the mapper
-can complete a partial placement greedily.
+predicting execution frequencies. If the search fails, greedy placement can
+start from the deepest partial assignment the search found.
 
 For each program qubit, greedy placement minimizes the weighted distance to its
 partners that already have a site. To break ties, it sums distances from each
@@ -872,9 +859,17 @@ This accounts for gates that become executable earlier in that direction.
 The first starting layout is the primary one. It can be an embedding, a greedy
 placement or the identity. For a separate identity trial, the mapper uses
 register order if it puts more two-qubit gates on adjacent sites than the order
-of first use. Ties favor the primary trial. For other ties the mapper compares
-the refined site assignments in program qubit order. Reordering the other starts
-leaves the ranking unchanged.
+of first use. With at least three trials, the mapper can try another embedding.
+If none is available, it orders both the interaction graph and the device graph
+with the Cuthill–McKee algorithm. Matching interacting qubits to sites in these
+orders aims to keep partners close even when site numbers are far apart.
+
+With multiple trials and at least one refinement round, the initial trials use a
+short preview beyond the ready pairs. At the default lookahead of 20, they
+consider up to five more interactions. Refinement can use the full lookahead.
+Ties favor the primary trial. For other ties the mapper compares the refined
+site assignments in program qubit order. Reordering the other starts leaves the
+ranking unchanged.
 
 The mapper saves the SWAP sequences found by each trial and replays the winner
 without repeating the searches. The extra storage scales with the wire records
@@ -908,30 +903,6 @@ An extra SWAP can reduce the gate count if it fuses with a neighboring gate. For
 straight-line circuits the compiler carries distinct routes within the same
 two-SWAP margin through native synthesis, since cleanup can reverse their
 estimated order.
-
-For straight-line circuits the mapper also tries a forward route from a compact
-placement. It orders active wires and hardware sites with Cuthill–McKee and maps
-the wires to the first sites in that order. This can move a wire to a spare
-site. The same native cost and depth estimates rank this route with the others.
-
-On a line with uniform routing costs, the mapper can plan several layers of
-disjoint pairs together, even with spare sites. It groups successive
-interactions on the same pair. A straight-line circuit needs at least three
-layers with at least half the program qubits paired on average. The mapper tries
-up to four initial orders within the trial limit. It skips this search if the
-estimated storage exceeds 32 MiB.
-
-The mapper averages positions across neighboring layers for 32 sweeps, then
-assigns adjacent sites to pairs. Four more sweeps update these discrete
-positions. Five final sweeps exchange neighboring groups to reduce crossings.
-Each crossing costs one SWAP. Alternating even and odd edges lets independent
-SWAPs run in parallel. The mapper scores the plan with the ordinary routing
-traversal, which enforces barriers and other dependencies. The plan must improve
-the estimated two-qubit count or depth without increasing the other. Changing
-the interaction order can change which gates fuse throughout the circuit. Target
-compilation skips native synthesis of the previous routes only if the plan saves
-more than two SWAPs and more than their estimated two-qubit cost compared with
-the previous winner.
 
 By default, the trial limit is the number of logical CPUs available to LLVM,
 with a minimum of eight. Duplicate starting layouts are discarded. Set

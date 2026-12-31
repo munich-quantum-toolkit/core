@@ -31,34 +31,6 @@
 namespace mlir::qco {
 using EmbeddingGraph = SmallVector<SmallVector<size_t, 4>, 0>;
 
-// Turn one cycle into a cycle one edge shorter with a leaf at the junction.
-// Return the other end of the edge removed from wire zero.
-static std::optional<size_t> shortenCycle(EmbeddingGraph& graph) {
-  if (graph.size() < 4 || llvm::any_of(graph, [](const auto& edges) {
-        return edges.size() != 2;
-      })) {
-    return std::nullopt;
-  }
-  size_t previous = 0;
-  size_t current = graph[0].front();
-  size_t length = 1;
-  while (current != 0) {
-    ++length;
-    const auto& edges = graph[current];
-    const auto next = edges.front() == previous ? edges.back() : edges.front();
-    previous = current;
-    current = next;
-  }
-  if (length != graph.size()) {
-    return std::nullopt;
-  }
-  const auto junction = graph[0].front();
-  graph[junction].push_back(previous);
-  graph[0].pop_back();
-  std::ranges::replace(graph[previous], size_t{0}, junction);
-  return previous;
-}
-
 namespace {
 struct Embedding {
   const EmbeddingGraph& graph;
@@ -240,8 +212,7 @@ struct Embedding {
     return false;
   }
 
-  bool search(SmallVectorImpl<size_t>& layout, size_t& budget,
-              std::optional<size_t> omitted, bool reverse) {
+  bool search(SmallVectorImpl<size_t>& layout, size_t& budget, bool reverse) {
     struct Frame {
       size_t wire;
       size_t mark;
@@ -296,8 +267,6 @@ struct Embedding {
         step.choices.reset(site);
         used.set(site);
         if (assign(step.wire, site, probes) &&
-            (!omitted || unbound.any() ||
-             !llvm::is_contained(adjacent[layout[0]], layout[*omitted])) &&
             (tree.size() < 2 || unbound.any() || grow(layout))) {
           break;
         }
@@ -312,7 +281,7 @@ struct Embedding {
 std::optional<SmallVector<size_t>>
 findTopologyLayout(ArrayRef<SmallVector<Interaction>> graph,
                    const CompilerTarget& target, size_t& budget, size_t cutoff,
-                   bool attachLeaf, SmallVectorImpl<size_t>* partial,
+                   SmallVectorImpl<size_t>* partial,
                    MutableArrayRef<TreeVertex> tree) {
   if (partial != nullptr) {
     partial->clear();
@@ -322,9 +291,6 @@ findTopologyLayout(ArrayRef<SmallVector<Interaction>> graph,
   }
   if (target.connectivityKind() ==
       CompilerTarget::Connectivity::Kind::AllToAll) {
-    if (attachLeaf) {
-      return std::nullopt;
-    }
     for (auto& vertex : tree) {
       vertex.parent = tree.size() - 1;
     }
@@ -342,10 +308,6 @@ findTopologyLayout(ArrayRef<SmallVector<Interaction>> graph,
       }
     }
   }
-  const auto omitted = attachLeaf ? shortenCycle(edges) : std::nullopt;
-  if (attachLeaf && (!omitted || target.maxDegree() < 3)) {
-    return std::nullopt;
-  }
   Embedding search(edges, target);
   search.tree = tree;
   if (!search.initialize()) {
@@ -354,11 +316,11 @@ findTopologyLayout(ArrayRef<SmallVector<Interaction>> graph,
   SmallVector<size_t> layout(target.numSites(), target.numSites());
   size_t first = std::max(graph.size(), budget / 2);
   budget -= first;
-  const bool found = search.search(layout, first, omitted, false);
+  const bool found = search.search(layout, first, false);
   budget += first;
   if (!found && (!search.truncated || budget < graph.size() ||
-                 !search.search(layout, budget, omitted, true))) {
-    if (partial != nullptr && search.truncated) {
+                 !search.search(layout, budget, true))) {
+    if (partial != nullptr) {
       *partial = std::move(search.bestLayout);
     }
     return std::nullopt;

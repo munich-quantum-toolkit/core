@@ -157,22 +157,7 @@ static std::optional<CircuitCost> circuitCost(ModuleOp moduleOp) {
   return dependencies.cost;
 }
 
-bool preferShorterNetwork(ModuleOp original, ModuleOp rewritten,
-                          ArrayRef<OwningOpRef<ModuleOp>> variants,
-                          size_t width) {
-  const auto best = circuitCost(rewritten);
-  const auto beats = [&](ModuleOp other) {
-    const auto cost = circuitCost(other);
-    return cost && cost->twoQubitGates > best->twoQubitGates + width &&
-           cost->twoQubitDepth > best->twoQubitDepth;
-  };
-  return best && beats(original) &&
-         llvm::all_of(variants, [&](const auto& variant) {
-           return beats(variant.get());
-         });
-}
-
-void exchangeCircuits(ModuleOp first, ModuleOp second) {
+static void exchangeCircuits(ModuleOp first, ModuleOp second) {
   Region prior;
   prior.takeBody(first.getBodyRegion());
   auto attributes = first->getAttrDictionary();

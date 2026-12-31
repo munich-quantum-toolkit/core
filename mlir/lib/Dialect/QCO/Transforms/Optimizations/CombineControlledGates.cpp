@@ -22,7 +22,6 @@
 #include "mlir/IR/Block.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Operation.h"
-#include "mlir/IR/OwningOpRef.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Region.h"
 #include "mlir/IR/RegionKindInterface.h"
@@ -35,7 +34,6 @@
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
-#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Casting.h"
 
@@ -46,7 +44,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
-#include <memory>
 #include <numbers>
 #include <optional>
 #include <utility>
@@ -566,8 +563,7 @@ static void reduceToffoliControls(Block& block, IRRewriter& rewriter,
 
 // Remove exact identities. Only fold inverse pairs between controls to
 // preserve surrounding rotations for fusion.
-static void simplifyInput(Operation& op, IRRewriter& rewriter,
-                          llvm::SmallPtrSetImpl<Operation*>* exposed) {
+static void simplifyInput(Operation& op, IRRewriter& rewriter) {
   const auto angle = getLiteralRotationAngle(&op);
   if (!angle && (op.getNumOperands() != 1 || op.getNumResults() != 1)) {
     return;
@@ -588,10 +584,6 @@ static void simplifyInput(Operation& op, IRRewriter& rewriter,
         llvm::none_of(op.getUsers(), llvm::IsaPred<CtrlOp>)) {
       return;
     }
-  }
-  if (exposed != nullptr) {
-    exposed->insert_range(
-        llvm::make_filter_range(op.getUsers(), llvm::IsaPred<CtrlOp>));
   }
   rewriter.replaceOp(&op, first->getOperands().take_front(op.getNumResults()));
   if (angle != 0.) {
@@ -634,8 +626,6 @@ protected:
       void notifyOperationErased(Operation*) override { changed = true; }
     } changes;
     IRRewriter rewriter(&getContext(), &changes);
-    const auto preserveRuns = [&] { return alternative && *alternative; };
-    llvm::SmallPtrSet<Operation*, 8> exposed;
     std::pair<TypeID, size_t> lastInverse;
     const auto combine = [&](CtrlOp op) {
       const auto controls = op.getNumControls();
@@ -659,20 +649,6 @@ protected:
       if (target != nullptr && (!inverse || lastInverse != key) &&
           (target->supports(first) || target->supports(op))) {
         return;
-      }
-      if (alternative && exposed.contains(op)) {
-        auto next = dyn_cast<CtrlOp>(*op.getOutputControl(0).user_begin());
-        if (!inverse || (next && next.getNumControls() == controls &&
-                         llvm::equal(op.getResults(), next.getOperands()))) {
-          // A, A^-1, A leaves A either way. Keep the existing run so the
-          // surviving gate stays at its original position.
-          auto* rhs = getSingleTargetGate(next);
-          if (!preserveRuns() &&
-              !(inverse && rhs && lhs->getName() == rhs->getName())) {
-            *alternative = getOperation().clone();
-          }
-          return;
-        }
       }
       if (inverse) {
         lastInverse = key;
@@ -722,14 +698,11 @@ protected:
       } else if (!inGate && uniform) {
         cancelTargetFlips(*block, rewriter);
       }
-      // Share the prefix up to the first competing grouping. Only the
-      // alternative continues folding across gaps after that point.
-      exposed.clear();
       for (auto& op : llvm::make_early_inc_range(*block)) {
         if (auto ctrl = dyn_cast<CtrlOp>(op)) {
           combine(ctrl);
-        } else if (!inGate && !preserveRuns()) {
-          simplifyInput(op, rewriter, alternative ? &exposed : nullptr);
+        } else if (!inGate) {
+          simplifyInput(op, rewriter);
         }
       }
     });
@@ -737,19 +710,8 @@ protected:
       markAllAnalysesPreserved();
     }
   }
-
-public:
-  OwningOpRef<ModuleOp>* alternative = nullptr;
 };
 
 } // namespace
-
-std::unique_ptr<Pass>
-createCombineControlledGatesForRouting(OwningOpRef<ModuleOp>& alternative) {
-  auto pass = std::make_unique<CombineControlledGates>(
-      CombineControlledGatesOptions{.useTarget = true});
-  pass->alternative = &alternative;
-  return pass;
-}
 
 } // namespace mlir::qco

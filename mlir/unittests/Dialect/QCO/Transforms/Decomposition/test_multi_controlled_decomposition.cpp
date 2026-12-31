@@ -1777,22 +1777,9 @@ TEST_F(MultiControlledDecompositionTest, FactorControlledFlipRuns) {
       ASSERT_TRUE(moduleOp);
       auto original = OwningOpRef<ModuleOp>(moduleOp->clone());
       attachTestEnvironment(*moduleOp, target);
-      OwningOpRef<ModuleOp> alternative, flips;
-      PassManager pm(moduleOp->getContext());
-      pm.addPass(createDecomposeMultiControlledForRouting(
-          fanout ? &alternative : nullptr, &flips));
-      ASSERT_TRUE(succeeded(pm.run(*moduleOp)));
-      EXPECT_FALSE(alternative);
+      ASSERT_TRUE(succeeded(
+          runDecomposeMultiControlled(*moduleOp, {.useTarget = true})));
       expectFullyLowered(*moduleOp);
-      if (k == 2) {
-        ASSERT_TRUE(flips);
-        (*moduleOp)->removeAttr(mlir::mqt::TargetEnvAttr::name);
-        ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp, 7);
-        moduleOp = std::move(flips);
-        ASSERT_TRUE(succeeded(
-            runDecomposeMultiControlled(*moduleOp, {.useTarget = true})));
-        expectFullyLowered(*moduleOp);
-      }
       // The four-control flip can borrow the other two varying wires.
       const size_t central = k == 2 ? 6 : k == 3 ? 14 : 26;
       EXPECT_LE(countEffectiveCxOps(*moduleOp), central + 2 * (6 - k));

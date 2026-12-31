@@ -76,7 +76,7 @@ void sharePauliRotations(ModuleOp moduleOp);
 /// Logical alternatives and rotation plans awaiting target lowering.
 struct RoutingCandidates {
   SmallVector<OwningOpRef<ModuleOp>> logical, diagonal;
-  OwningOpRef<ModuleOp> pauli, connected, controls, flips;
+  OwningOpRef<ModuleOp> pauli;
   bool direct = false;
 };
 
@@ -110,15 +110,6 @@ elidePermutations(ModuleOp moduleOp, bool terminalOnly,
 [[nodiscard]] SmallVector<OwningOpRef<ModuleOp>>
 createCNOTPhaseCandidates(ModuleOp moduleOp, bool earlyCancellation = true);
 
-/// Does the rewrite save more than one two-qubit gate per qubit
-/// and reduce two-qubit depth against every competing network?
-[[nodiscard]] bool
-preferShorterNetwork(ModuleOp original, ModuleOp rewritten,
-                     ArrayRef<OwningOpRef<ModuleOp>> variants, size_t width);
-
-/// Exchange the bodies of two circuits together with their layout attributes.
-void exchangeCircuits(ModuleOp first, ModuleOp second);
-
 /// Select the best native alternative that increases neither gate count
 /// (one- or two-qubit) nor depth (total or two-qubit) over the input.
 void selectNativeImprovement(ModuleOp moduleOp,
@@ -140,23 +131,11 @@ bool selectCircuit(ModuleOp moduleOp,
 bool cancelCommutingPairs(
     ModuleOp moduleOp, const CompilerTarget::SynthesisBasis* basis = nullptr);
 
-/// Combine controls using the attached target. An empty output captures a
-/// competing grouping. A saved grouping keeps the original runs intact.
-/// The output must outlive the module pass.
-[[nodiscard]] std::unique_ptr<Pass>
-createCombineControlledGatesForRouting(OwningOpRef<ModuleOp>& alternative);
-
-/// Decompose controls and retain competing pairings and flip trees for routing.
+/// Decompose controls using the attached target before routing.
 ///
-/// Pass a null pairing to use product grouping and null flips to factor in
-/// place. Supplied outputs must outlive the pass.
-[[nodiscard]] std::unique_ptr<Pass>
-createDecomposeMultiControlledForRouting(OwningOpRef<ModuleOp>* pairing,
-                                         OwningOpRef<ModuleOp>* flips);
-
-/// Capture only the competing pairing for routing.
-[[nodiscard]] std::unique_ptr<Pass>
-createDecomposeMultiControlledForRouting(OwningOpRef<ModuleOp>& alternative);
+/// Leave Toffolis with common controls unfactored if a CX tree would change
+/// the interactions.
+[[nodiscard]] std::unique_ptr<Pass> createDecomposeMultiControlledForRouting();
 
 /// Normalize placed QCO, synthesize native gates, and verify target support.
 ///
