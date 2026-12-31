@@ -25,10 +25,13 @@ if(LINUX)
   endforeach()
 endif()
 
+# Both stages share a CMake cache. Only pay for ThinLTO across LLVM and MLIR in the final wheel.
 if(LLVM_BUILD_INSTRUMENTED)
+  set(LLVM_ENABLE_LTO OFF CACHE STRING "" FORCE)
   unset(LLVM_PROFDATA_FILE CACHE)
   add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:-ftemporal-profile;-fprofile-update=atomic>")
 else()
+  set(LLVM_ENABLE_LTO Thin CACHE STRING "" FORCE)
   set(profile "${CMAKE_BINARY_DIR}/wheel.profdata")
   if(NOT EXISTS "${profile}")
     message(FATAL_ERROR "Run scripts/pgo/prepare.py before building a release wheel")
