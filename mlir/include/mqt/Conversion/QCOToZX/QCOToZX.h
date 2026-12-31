@@ -74,6 +74,9 @@ struct Lowering {
   qco::VerificationLimits limits{};
   llvm::SmallBitVector zeroInputs{};
   bool interrupted = false;
+  /// Bound phase rounding independently in each circuit.
+  double maxError = 0.;
+  double error = 0.;
 
   /// Lower an already verified function with resolved logical boundaries.
   /// Transpose for readout only when all program inputs are free.

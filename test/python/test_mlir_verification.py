@@ -83,18 +83,14 @@ def test_verify_symbolic_programs() -> None:
     source = 'OPENQASM 3; include "stdgates.inc"; input float[64] theta; qubit q;'
     before = QCProgram.from_openqasm_str(source + "h q; rz(theta) q; h q;")
     after = compile_program(
-        source + "rx(theta) q;", output=OutputFormat.QCO_OPTIMIZED, options=CompilationOptions(verify=True)
+        source + "rx(theta) q;",
+        output=OutputFormat.QCO_OPTIMIZED,
+        options=CompilationOptions(verify=True, verification_tolerance=1e-8),
     )
     result = before.verify(after)
     assert result.verdict == VerificationVerdict.EQUIVALENT
     assert result.distance is None
     assert result.counterexample is None
-    with pytest.raises(RuntimeError, match="default or zero tolerance"):
-        compile_program(
-            source + "rx(theta) q;",
-            output=OutputFormat.QCO_OPTIMIZED,
-            options=CompilationOptions(verify=True, verification_tolerance=1e-8),
-        )
 
     other = source + "rz(theta) q;"
     for limited, reason in [
@@ -128,7 +124,9 @@ def test_verify_literal_precision() -> None:
     """A stored nonzero angle can be numerically negligible."""
     rotated = QUBIT + "p(1e-14) q;"
     assert verify(QUBIT, rotated).verdict == VerificationVerdict.EQUIVALENT
-    assert verify(QUBIT, rotated, method=VerificationMethod.ZX).verdict == VerificationVerdict.NOT_EQUIVALENT
+    assert verify(QUBIT, rotated, method=VerificationMethod.ZX).verdict == VerificationVerdict.EQUIVALENT
+    exact = verify(QUBIT, rotated, method=VerificationMethod.ZX, tolerance=0)
+    assert exact.verdict == VerificationVerdict.NOT_EQUIVALENT
 
 
 def test_verify_selected_readout() -> None:

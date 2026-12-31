@@ -137,6 +137,135 @@ TEST_P(CoherentVerification, ResolvesTinyDistancesAndSeparatesGlobalPhase) {
   }
 }
 
+TEST(CompilerVerification, BoundsPhaseRoundingForAllBindings) {
+  const std::string decl = "input float[64] a; qubit q; ";
+  auto direct = fromQASM(decl + "p(a) q; z q;");
+  auto shifted = fromQASM(decl + "p(a + 7*pi) q;");
+  ASSERT_TRUE(succeeded(direct) && succeeded(shifted));
+  EXPECT_EQ(value(verify(*direct, *shifted)).verdict, Verdict::Equivalent);
+  EXPECT_EQ(value(verify(*direct, *shifted, {.tolerance = 0.})).verdict,
+            Verdict::NotEquivalent);
+  auto changed = fromQASM(decl + "p(a + 0.00021) q; z q;");
+  ASSERT_TRUE(succeeded(changed));
+  EXPECT_EQ(value(verify(*direct, *changed, {.tolerance = 1e-4})).verdict,
+            Verdict::NotEquivalent);
+  auto nearby = fromQASM(decl + "p(a + 1e-5) q; z q;");
+  ASSERT_TRUE(succeeded(nearby));
+  EXPECT_NE(value(verify(*direct, *nearby, {.tolerance = 1e-4})).verdict,
+            Verdict::NotEquivalent);
+  EXPECT_EQ(value(verify(*direct, *nearby)).verdict, Verdict::NotEquivalent);
+}
+
+TEST(CompilerVerification, MatchesNearbyPhasesWithinTolerance) {
+  // The difference is 2^-34. Rounding up to a power of two would double it.
+  auto a = fromQASM("qubit q; p(0.125) q;");
+  auto b = fromQASM("qubit q; p(0.12500000005820766) q;");
+  ASSERT_TRUE(succeeded(a) && succeeded(b));
+  EXPECT_EQ(value(verify(*a, *b, {.method = Method::ZX})).verdict,
+            Verdict::Equivalent);
+  EXPECT_EQ(
+      value(verify(*a, *b, {.tolerance = 0., .method = Method::ZX})).verdict,
+      Verdict::NotEquivalent);
+}
+
+TEST(CompilerVerification, CancelsNearbyPhasesAfterBasisChanges) {
+  // The phases only meet after the two Hadamards cancel.
+  auto source =
+      fromQASM("qubit q; p(0.1) q; h q; h q; p(-0.10000000000000002) q;");
+  auto identity = fromQASM("qubit q;");
+  ASSERT_TRUE(succeeded(source) && succeeded(identity));
+  EXPECT_EQ(value(verify(*source, *identity, {.method = Method::ZX})).verdict,
+            Verdict::Equivalent);
+}
+
+TEST(CompilerVerification, MatchesFusedPhasesModuloAFullTurn) {
+  auto separate = fromQASM("qubit q; p(0.3) q; p(0.3) q; t q;");
+  auto fused = fromQASM("qubit q; p(0.6 + pi/4 - 2*pi) q;");
+  ASSERT_TRUE(succeeded(separate) && succeeded(fused));
+  EXPECT_EQ(value(verify(*separate, *fused, {.method = Method::ZX})).verdict,
+            Verdict::Equivalent);
+}
+
+TEST(CompilerVerification, AccumulatesDifferencesBetweenAlignedPhases) {
+  const auto repeated = [](const std::string& phase) {
+    return fromQASM("qubit[2] q; for int i in [0:7] { p(" + phase +
+                    ") q[0]; cz q[0], q[1]; }");
+  };
+  auto a = repeated("0.125");
+  auto b = repeated("0.12500000004");
+  ASSERT_TRUE(succeeded(a) && succeeded(b));
+  // The CZs commute and cancel. The accumulated phase is 3.2e-10 radians.
+  EXPECT_NE(value(verify(*a, *b, {.method = Method::ZX})).verdict,
+            Verdict::Equivalent);
+}
+
+TEST(CompilerVerification, MatchesControlledPhasesWithTheirHalfAngles) {
+  const std::string decl = "qubit[2] q; ";
+  auto source = fromQASM(
+      decl + "cp(pi/4) q[0], q[1]; cp(pi/8) q[1], q[0]; cp(1.112) q[0], q[1];");
+  auto expanded = fromQASM(decl + R"(
+    p(pi/8) q[0]; cx q[0], q[1]; p(-pi/8) q[1]; cx q[0], q[1]; p(pi/8) q[1];
+    p(pi/16) q[1]; cx q[1], q[0]; p(-pi/16) q[0]; cx q[1], q[0]; p(pi/16) q[0];
+    p(0.556) q[0]; cx q[0], q[1]; p(-0.556) q[1]; cx q[0], q[1]; p(0.556) q[1];
+  )");
+  ASSERT_TRUE(succeeded(source) && succeeded(expanded));
+  EXPECT_EQ(value(verify(*source, *expanded, {.method = Method::ZX})).verdict,
+            Verdict::Equivalent);
+}
+
+TEST(CompilerVerification, VerifiesAnExcitationPreservingLayer) {
+  const auto layer = [](const std::string& gates) {
+    return fromQASM("input float[64] param; gate f(theta) a,b { " + gates +
+                    R"( } qubit[5] q;
+      f(param) q[0], q[1]; f(param) q[0], q[2]; f(param) q[0], q[3]; f(param) q[0], q[4];
+      f(param) q[1], q[2]; f(param) q[1], q[3]; f(param) q[1], q[4];
+      f(param) q[2], q[3]; f(param) q[2], q[4]; f(param) q[3], q[4];
+    )");
+  };
+  auto exchange = layer(R"(
+    sdg b; sx b; s b; s a; cx b,a; ry(-theta) b; ry(-theta) a;
+    cx b,a; sdg a; sdg b; sxdg b; s b;
+  )");
+  auto rotations = layer(R"(
+    h a; h b; cx a,b; rz(theta) b; cx a,b; h a; h b;
+    sx a; sx b; cx a,b; rz(theta) b; cx a,b; sxdg a; sxdg b;
+  )");
+  ASSERT_TRUE(succeeded(exchange) && succeeded(rotations));
+  EXPECT_EQ(value(verify(*exchange, *rotations)).verdict, Verdict::Equivalent);
+}
+
+TEST(CompilerVerification, PreservesTheRelativeSignOfAFullTurn) {
+  auto program = QCOProgram::fromMLIRString(R"(
+    module {
+      func.func @main() attributes {mqt.entry_point} { return }
+      func.func private @id(%a: !qco.qubit, %b: !qco.qubit) -> (!qco.qubit, !qco.qubit) {
+        return %a, %b : !qco.qubit, !qco.qubit
+      }
+      func.func private @zz(%a: !qco.qubit, %b: !qco.qubit) -> (!qco.qubit, !qco.qubit) {
+        %x = qco.z %a : !qco.qubit
+        %y = qco.z %b : !qco.qubit
+        return %x, %y : !qco.qubit, !qco.qubit
+      }
+      func.func private @rotate(%a: !qco.qubit, %b: !qco.qubit) -> (!qco.qubit, !qco.qubit) {
+        %theta = arith.constant 6.283185307179586 : f64
+        %zero = arith.constant 0.0 : f64
+        %x, %y = qco.xx_plus_yy(%theta, %zero) %a, %b : !qco.qubit, !qco.qubit
+        return %x, %y : !qco.qubit, !qco.qubit
+      }
+    })");
+  MQT_ASSERT_SUCCESS(program);
+  auto id = program->module().lookupSymbol<func::FuncOp>("id");
+  auto rotate = program->module().lookupSymbol<func::FuncOp>("rotate");
+  auto zz = program->module().lookupSymbol<func::FuncOp>("zz");
+  const qco::VerificationOptions options{.method = Method::ZX};
+  auto match = qco::verify(zz, rotate, options);
+  ASSERT_TRUE(succeeded(match));
+  EXPECT_EQ(match->verdict, Verdict::Equivalent);
+  auto result = qco::verify(id, rotate, options);
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, Verdict::NotEquivalent);
+}
+
 TEST(CompilerVerification, SeparatesExactAnglesFromBoundNumericalInputs) {
   auto program = QCOProgram::fromMLIRString(R"(
     module {
@@ -152,7 +281,7 @@ TEST(CompilerVerification, SeparatesExactAnglesFromBoundNumericalInputs) {
   MQT_ASSERT_SUCCESS(program);
   auto id = program->module().lookupSymbol<func::FuncOp>("id");
   auto rotate = program->module().lookupSymbol<func::FuncOp>("rotate");
-  auto exact = qco::verify(id, rotate);
+  auto exact = qco::verify(id, rotate, {.tolerance = 0.});
   ASSERT_TRUE(succeeded(exact));
   EXPECT_EQ(exact->verdict, Verdict::NotEquivalent);
   EXPECT_FALSE(exact->distance);
@@ -192,7 +321,7 @@ TEST(CompilerVerification, ChecksSymbolicRotationsInProgramOrder) {
   EXPECT_EQ(
       errorCode([&] { return verify(*source, *placed, {.zeroInputs = {3}}); }),
       std::errc::invalid_argument);
-  EXPECT_EQ(check({.tolerance = 0.1}), Verdict::Unsupported);
+  EXPECT_EQ(check({.tolerance = 1e-8}), Verdict::Equivalent);
   EXPECT_EQ(check({.limits = {.maxQubits = 2}}), Verdict::Inconclusive);
   EXPECT_EQ(check({.limits = {.maxSteps = 2}}), Verdict::Inconclusive);
   moduleOp->removeAttr(mlir::mqt::kLayoutAttr);
@@ -248,12 +377,15 @@ TEST(CompilerVerification, ChecksCleanAncillasInLogicalOrder) {
   auto dirty = routed("cx q[1], q[0];");
   auto half = routed("h q[0];");
   auto leak = routed("ry(1e-10) q[0];");
+  auto shifted = routed("rz(a) q[1]; p(2*pi) q[1];");
+  auto rounded = routed("rz(a) q[1]; rx(2*pi) q[0];");
   const mlir::mqt::QubitLayout layout{
       .initial = {1, 0},
       .routing = {{1, 0}},
       .inputCount = 1,
   };
-  for (auto* circuit : {&clean, &phase, &wrong, &dirty, &half, &leak}) {
+  for (auto* circuit :
+       {&clean, &phase, &wrong, &dirty, &half, &leak, &shifted, &rounded}) {
     ASSERT_TRUE(succeeded(*circuit));
     auto moduleOp = (*circuit)->module();
     moduleOp->setAttr(mlir::mqt::kLayoutAttr,
@@ -275,6 +407,9 @@ TEST(CompilerVerification, ChecksCleanAncillasInLogicalOrder) {
   EXPECT_EQ(check(*clean, *half), Verdict::Unsupported);
   // A residual above the numerical guard violates ancilla restoration.
   EXPECT_EQ(check(*leak, *leak), Verdict::Unsupported);
+  // Rounding a full turn can hide ancilla leakage.
+  EXPECT_EQ(check(*direct, *shifted), Verdict::Equivalent);
+  EXPECT_EQ(check(*direct, *rounded), Verdict::Unsupported);
   clean->module()->removeAttr(mlir::mqt::kLayoutAttr);
   EXPECT_EQ(check(*direct, *clean), Verdict::Unsupported);
 }
@@ -632,6 +767,56 @@ TEST(CompilerVerification, AccountsForUnitarityOfResolvedPowers) {
 
 constexpr auto READOUT = qco::VerificationRelation::TerminalProbabilities;
 
+TEST(CompilerVerification, LocalizedPhaseAfterRepeatedBasisChanges) {
+  // Each pair of T gates implements S, and S H S H S = exp(i pi/4) H.
+  const std::string pairs = "for int i in [0:11] { h q; h q; } ";
+  const auto prefix =
+      "qubit[49] q; for int j in [0:48] { t q[j]; t q[j]; h q[j]; "
+      "t q[j]; t q[j]; h q[j]; t q[j]; t q[j]; } " +
+      pairs;
+  std::string phase = "ctrl(48) @ z q[0]";
+  for (size_t i = 1; i < 49; ++i) {
+    phase += ", q[" + std::to_string(i) + "]";
+  }
+  phase += ';';
+  auto a = fromQASM("qubit[49] q; h q; " + pairs + phase);
+  auto b = fromQASM(prefix + phase);
+  ASSERT_TRUE(succeeded(a));
+  ASSERT_TRUE(succeeded(b));
+  const qco::VerificationOptions options{.method = Method::Alternating};
+  EXPECT_EQ(value(verify(*a, *b, options)).verdict,
+            Verdict::EquivalentUpToGlobalPhase);
+  // Moving the phase flips the sign of two diagonal entries.
+  auto changed = fromQASM(prefix + "x q[0]; " + phase + " x q[0];");
+  ASSERT_TRUE(succeeded(changed));
+  const auto result = value(verify(*a, *changed, options));
+  ASSERT_EQ(result.verdict, Verdict::NotEquivalent);
+  ASSERT_TRUE(result.distance);
+  EXPECT_NEAR(*result.distance, std::sqrt(8. / std::exp2(49.)), 1e-12);
+}
+
+TEST(CompilerVerification, KeepsExactPhasesWhenRoundingWouldExceedTolerance) {
+  const std::string readout = "h q; bit b; b = measure q;";
+  const auto circuit = "qubit q; p(1e-13) q; p(1e-13) q; " + readout;
+  auto source = fromQASM(circuit);
+  auto copy = fromQASM(circuit);
+  auto changed = fromQASM("qubit q; " + readout);
+  ASSERT_TRUE(succeeded(source) && succeeded(copy) && succeeded(changed));
+  // Both phases would round to zero, hiding a detectable change in readout.
+  qco::VerificationOptions options{
+      .tolerance = 5e-14,
+      .method = Method::ZX,
+      .relation = READOUT,
+  };
+  EXPECT_EQ(value(verify(*source, *copy, options)).verdict,
+            Verdict::Equivalent);
+  EXPECT_EQ(value(verify(*source, *changed, options)).verdict,
+            Verdict::NotEquivalent);
+  options.tolerance = 4.1e-13;
+  EXPECT_EQ(value(verify(*source, *changed, options)).verdict,
+            Verdict::Equivalent);
+}
+
 TEST(CompilerVerification, ChecksReadoutAfterRepeatedHadamards) {
   // Each pair acts as identity. Rounding affects only the diagonal of H†H.
   auto source = fromQASM("qubit q; bit c; c = measure q;");
@@ -726,6 +911,14 @@ TEST(CompilerVerification, ChecksSymbolicReadoutOnFixedInputs) {
   const std::string copied = "c[0] = measure q; c[1] = c[0];";
   auto source = fromQASM(gates + copied);
   ASSERT_TRUE(succeeded(source));
+  auto rounded = fromQASM(gates + "rx(2*pi) q; " + copied);
+  ASSERT_TRUE(succeeded(rounded));
+  const qco::VerificationOptions options{
+      .zeroInputs = {0},
+      .relation = READOUT,
+  };
+  EXPECT_EQ(value(verify(*source, *rounded, options)).verdict,
+            Verdict::Equivalent);
   // A final phase preserves Pr(0) = cos²(a/2). X changes it to sin²(a/2).
   for (const auto& [tail, expected] : {
            std::pair{"p(a) q; " + copied, Verdict::Equivalent},
@@ -925,6 +1118,31 @@ TEST(CompilerVerification, MatchesFixedControlToConstantBit) {
              {.zeroInputs = {0}, .method = Method::ZX, .relation = READOUT});
   ASSERT_TRUE(succeeded(result));
   EXPECT_EQ(result->verdict, Verdict::Equivalent);
+}
+
+TEST(CompilerVerification, ScalesFixedReadoutByTheEffectNorm) {
+  const std::string decl = "qubit[32] q; bit[32] c; ";
+  qco::VerificationOptions options{
+      .tolerance = 1e-4,
+      .method = Method::ZX,
+      .relation = READOUT,
+  };
+  for (size_t i = 0; i < 32; ++i) {
+    options.zeroInputs.push_back(i);
+  }
+  for (const std::string gates : {"", "for int i in [1:31] { h q[i]; }"}) {
+    auto left = fromQASM(decl + gates + "c = measure q;");
+    auto right = fromQASM(decl + gates + "x q[0]; c = measure q;");
+    ASSERT_TRUE(succeeded(left) && succeeded(right));
+    // The distributions have disjoint support. Their normalized distance
+    // is one for deterministic outcomes but only 2^(-31/2) after the H gates.
+    const auto verdict = value(verify(*left, *right, options)).verdict;
+    if (gates.empty()) {
+      EXPECT_EQ(verdict, Verdict::NotEquivalent);
+    } else {
+      EXPECT_NE(verdict, Verdict::NotEquivalent);
+    }
+  }
 }
 
 TEST(CompilerVerification, ComparesWideReadoutOnEveryFreeInput) {

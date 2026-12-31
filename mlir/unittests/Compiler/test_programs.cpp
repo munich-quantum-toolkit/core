@@ -998,6 +998,13 @@ h q;
   auto adaptiveCopy = adaptive->copy();
   EXPECT_EQ(baseCopy.profile(), QIRProfile::Base);
   EXPECT_EQ(adaptiveCopy.profile(), QIRProfile::Adaptive);
+  for (const auto* input : {&*base, &*adaptive}) {
+    auto imported = runDefaultPipeline(input->copy(), ProgramFormat::QCImport);
+    MQT_ASSERT_SUCCESS(imported);
+    auto& qc = std::get<QCProgram>(*imported);
+    EXPECT_EQ(qc.context(), input->context());
+    EXPECT_NE(qc.str().find("qc.h"), std::string::npos);
+  }
   auto llvmIR = std::move(*base).intoLLVMIR();
   ASSERT_TRUE(mlir::succeeded(llvmIR));
   EXPECT_FALSE(base->isValid());

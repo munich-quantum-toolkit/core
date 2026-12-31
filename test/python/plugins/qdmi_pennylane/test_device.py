@@ -13,7 +13,7 @@ from __future__ import annotations
 import warnings
 from functools import partial
 from importlib.util import find_spec
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 import pytest
@@ -90,13 +90,13 @@ def test_validates_configuration_and_width() -> None:
         QDMIDevice(device=provider, job_parameters={"seed": 42})  # ty: ignore[invalid-argument-type] Exercise a non-slot key.
 
 
-@pytest.mark.parametrize("value", [-1, True])
-def test_invalid_retry_configuration(value: object) -> None:
-    """Retry limits are nonnegative integers."""
+@pytest.mark.parametrize("options", [{"max_retries": -1}, {"max_retries": True}, {"collection_threads": 0}])
+def test_invalid_limits(options: dict[str, Any]) -> None:
+    """Reject invalid retry and thread limits."""
     from mqt.core.plugins.pennylane import PennyLaneConfigurationError, QDMIDevice
 
-    with pytest.raises(PennyLaneConfigurationError, match="max_retries"):
-        QDMIDevice("mqt.ddsim.default", max_retries=cast("int", value))
+    with pytest.raises(PennyLaneConfigurationError, match=next(iter(options))):
+        QDMIDevice("mqt.ddsim.default", **options)
 
 
 @pytest.mark.parametrize("all_wires", [False, True])
@@ -168,7 +168,7 @@ def test_tracker_cannot_submit_pending_shot_copy(ddsim_device: partial[QDMIDevic
 
     from .sdk import QuantumScript, ops, qp
 
-    device = ddsim_device(wires=1)
+    device = ddsim_device(wires=1, collection_threads=8)
     tape = QuantumScript([ops.X(0)], [qp.counts(wires=[0])], shots=[2, 3])
 
     def submit_next(**_kwargs: object) -> None:
@@ -181,7 +181,7 @@ def test_tracker_cannot_submit_pending_shot_copy(ddsim_device: partial[QDMIDevic
     job = device.last_job
     assert job is not None
     job.submit()
-    assert job.result(max_workers=8) == ({"1": 2}, {"1": 3})
+    assert job.result() == ({"1": 2}, {"1": 3})
     assert device.submitted_jobs == 2
 
 

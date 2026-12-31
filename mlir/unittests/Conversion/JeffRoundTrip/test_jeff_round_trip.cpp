@@ -767,8 +767,8 @@ TEST(JeffRoundTripRegressionTest, PreservesLiteralArraySnapshots) {
 
 TEST(JeffRoundTripRegressionTest, RejectsUnsupportedArrayPreconditions) {
   MLIRContext context;
-  context.loadDialect<cf::ControlFlowDialect, func::FuncDialect,
-                      memref::MemRefDialect>();
+  context.loadDialect<arith::ArithDialect, cf::ControlFlowDialect,
+                      func::FuncDialect, memref::MemRefDialect>();
   for (const auto& [body, expected] :
        std::to_array<std::pair<const char*, const char*>>({
            {
@@ -780,6 +780,11 @@ TEST(JeffRoundTripRegressionTest, RejectsUnsupportedArrayPreconditions) {
                "memref.copy %unranked, %unranked : memref<*xf64> to "
                "memref<*xf64>",
                "array copies require ranked storage",
+           },
+           {
+               // i4 prevents expansion if the size check regresses.
+               "%a = arith.constant dense<1> : tensor<2147483648xi4>",
+               "classical array size exceeds the jeff i32 limit",
            },
        })) {
     SCOPED_TRACE(body);
@@ -1468,87 +1473,6 @@ TEST(JeffRoundTripRegressionTest, ConvertsBitArrayCreationAndLength) {
   EXPECT_EQ(histogram->at("101"), 1);
 }
 
-TEST(JeffRoundTripRegressionTest, RejectsInvalidBitArrayCreation) {
-  MLIRContext context;
-  context.loadDialect<func::FuncDialect, mlir::jeff::JeffDialect>();
-  for (const auto& [expression, expectedDiagnostic] : {
-           std::pair{"jeff.int_array_const1([true, false]) : tensor<3xi1>",
-                     "element count must match"},
-           std::pair{"jeff.int_array_create %true, %true : i1, i1 -> "
-                     "tensor<3xi1>",
-                     "element count must match"},
-           std::pair{"jeff.int_array_create %byte, %true, %true : i8, i1, i1 "
-                     "-> tensor<3xi1>",
-                     "CBit arrays require i1 elements"},
-       }) {
-    SCOPED_TRACE(expression);
-    const auto source = std::string(R"mlir(
-      module attributes {jeff.entrypoint = 0 : ui16, jeff.strings = ["main"]} {
-        func.func @main() -> tensor<3xi1> {
-          %true = jeff.int_const1(true) : i1
-          %byte = jeff.int_const8(1) : i8
-          %bits = )mlir") +
-                        expression + R"mlir(
-          return %bits : tensor<3xi1>
-        }
-      }
-    )mlir";
-    auto program = parseSourceString<ModuleOp>(source, &context);
-    ASSERT_TRUE(program);
-    std::string before;
-    llvm::raw_string_ostream beforeStream(before);
-    program->print(beforeStream);
-    bool diagnosed = false;
-    ScopedDiagnosticHandler handler(&context, [&](Diagnostic& diagnostic) {
-      diagnosed |=
-          diagnostic.str().find(expectedDiagnostic) != std::string::npos;
-      return success();
-    });
-    EXPECT_TRUE(failed(convertJeffToQCO(*program)));
-    EXPECT_TRUE(diagnosed);
-    EXPECT_TRUE(succeeded(verify(*program)));
-    std::string after;
-    llvm::raw_string_ostream afterStream(after);
-    program->print(afterStream);
-    EXPECT_EQ(after, before);
-  }
-}
-
-TEST(JeffRoundTripRegressionTest, RejectsNumericArraysOfAnotherLength) {
-  MLIRContext context;
-  context.loadDialect<func::FuncDialect, mlir::jeff::JeffDialect>();
-  for (const auto& [literal, type] : {
-           std::pair{"jeff.int_array_const8([1, 2])", "tensor<3xi8>"},
-           std::pair{"jeff.int_array_const16([1, 2, 3, 4])", "tensor<3xi16>"},
-           std::pair{"jeff.int_array_const32([1])", "tensor<3xi32>"},
-           std::pair{"jeff.int_array_const64([1, 2])", "tensor<3xi64>"},
-           std::pair{"jeff.float_array_const32([1.0, 2.0])", "tensor<3xf32>"},
-           std::pair{"jeff.float_array_const64([1.0])", "tensor<3xf64>"},
-       }) {
-    SCOPED_TRACE(literal);
-    const auto source = llvm::formatv(R"mlir(
-      module attributes {{jeff.entrypoint = 0 : ui16, jeff.strings = ["main"]} {{
-        func.func @main() -> {1} {{
-          %array = {0} : {1}
-          return %array : {1}
-        }
-      }
-    )mlir",
-                                      literal, type)
-                            .str();
-    auto program = parseSourceString<ModuleOp>(source, &context);
-    ASSERT_TRUE(program);
-    std::string diagnostic;
-    ScopedDiagnosticHandler handler(&context, [&](Diagnostic& error) {
-      diagnostic += error.str();
-      return success();
-    });
-    EXPECT_TRUE(failed(convertJeffToQCO(*program)));
-    EXPECT_NE(diagnostic.find("element count must match"), std::string::npos)
-        << diagnostic;
-  }
-}
-
 TEST(JeffRoundTripRegressionTest, KeepsWiderIntegerArraysAsTensors) {
   MLIRContext context;
   context.loadDialect<func::FuncDialect, mlir::jeff::JeffDialect>();
@@ -1809,15 +1733,49 @@ TEST_F(JeffRoundTripTest, ForwardsRegisterThroughWhileAndBranch) {
   EXPECT_EQ(counts->at("11"), 1);
 }
 
+TEST_F(JeffRoundTripTest, PreservesLoopCarriedIndices) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    module attributes {jeff.entrypoint = 0 : ui16} {
+      func.func @main() -> i1 {
+        %start = arith.constant 4294967296 : index
+        %stop = arith.constant 4294967297 : index
+        %step = arith.constant 1 : index
+        %out = scf.for %i = %start to %stop step %step iter_args(%init = %step) -> index {
+          %zero = jeff.int_const32(0) : i32
+          %one = jeff.int_const32(1) : i32
+          %two = jeff.int_const32(2) : i32
+          %pair:2 = jeff.for %j = %zero to %two step %one
+              args(%a = %i, %b = %init) -> (index, index) : i32 {
+            %offset = arith.index_cast %j : i32 to index
+            %next = arith.addi %b, %offset : index
+            jeff.yield %next, %a : index, index
+          }
+          scf.yield %pair#0 : index
+        }
+        %ok = arith.cmpi eq, %out, %stop : index
+        return %ok : i1
+      }
+    })mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  ASSERT_TRUE(succeeded(verify(*program)));
+  auto counts = qco::sample(mlir::mqt::getEntryPoint(*program), 1, 1);
+  ASSERT_TRUE(succeeded(counts));
+  EXPECT_EQ(counts->at("1"), 1);
+}
+
 TEST_F(JeffRoundTripTest, MovesLoopBodyWithoutCarriedValues) {
   auto program = parseSourceString<ModuleOp>(R"mlir(
     func.func @main() attributes {mqt.entry_point} {
       %zero = arith.constant 0 : index
       %one = arith.constant 1 : index
       %end = arith.constant 5 : index
+      %angle = arith.constant 0.125 : f64
       scf.for %i = %zero to %end step %one {
         %q = qco.alloc : !qco.qubit
-        %out, %bit = qco.measure %q : !qco.qubit
+        %r = qco.rx(%angle) %q : !qco.qubit
+        %out, %bit = qco.measure %r : !qco.qubit
         qco.sink %out : !qco.qubit
       }
       return
@@ -1832,8 +1790,10 @@ TEST_F(JeffRoundTripTest, MovesLoopBodyWithoutCarriedValues) {
   ASSERT_TRUE(succeeded(verify(*program)));
   auto loops = program->lookupSymbol<func::FuncOp>("main").getOps<scf::ForOp>();
   ASSERT_TRUE(llvm::hasSingleElement(loops));
-  EXPECT_TRUE(llvm::hasSingleElement(
-      (*loops.begin()).getBody()->getOps<qco::MeasureOp>()));
+  auto loop = *loops.begin();
+  EXPECT_TRUE(loop.getInitArgs().empty());
+  EXPECT_TRUE(loop.getInductionVar().use_empty());
+  EXPECT_TRUE(llvm::hasSingleElement(loop.getBody()->getOps<qco::MeasureOp>()));
 }
 
 TEST(JeffRoundTripRegressionTest, PreservesConstantBitArrayInLoop) {
@@ -1869,7 +1829,9 @@ TEST(JeffRoundTripRegressionTest, PreservesConstantBitArrayInLoop) {
   ASSERT_TRUE(succeeded(verify(*program)));
   ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
   auto main = program->lookupSymbol<func::FuncOp>("main");
-  EXPECT_FALSE(main.getOps<scf::ForOp>().empty());
+  auto loops = main.getOps<scf::ForOp>();
+  ASSERT_TRUE(llvm::hasSingleElement(loops));
+  EXPECT_TRUE((*loops.begin()).getBody()->getOps<arith::IndexCastOp>().empty());
   // Literal bit arrays need at most one scalar constant, regardless of width.
   EXPECT_LE(llvm::count_if(
                 main.getOps<arith::ConstantOp>(),

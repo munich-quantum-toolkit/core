@@ -39,6 +39,7 @@ from mqt.core.bench import (
     teleportation,
     toffoli_heavy,
     w_state,
+    xas,
 )
 from mqt.core.mlir import JeffProgram, sample
 
@@ -66,6 +67,7 @@ ReferenceBenchmark = (
     | teleportation.Teleportation
     | toffoli_heavy.ToffoliHeavy
     | w_state.WState
+    | xas.XAS
 )
 
 
@@ -124,6 +126,7 @@ ReferenceBenchmark = (
         pytest.param(teleportation.Teleportation(), id="teleportation"),
         pytest.param(toffoli_heavy.ToffoliHeavy(), id="toffoli-heavy"),
         pytest.param(w_state.WState(w_state.Options(qubits=3)), id="w-state"),
+        pytest.param(xas.XAS(), id="xas"),
     ],
 )
 def test_benchmark_workflow(benchmark: ReferenceBenchmark) -> None:

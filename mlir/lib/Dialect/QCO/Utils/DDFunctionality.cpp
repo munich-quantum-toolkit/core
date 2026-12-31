@@ -1809,11 +1809,17 @@ static LogicalResult checkDeferredMeasurementUse(UnitaryOpInterface unitary,
 
 template <typename StateDD>
 static LogicalResult applyOp(Operation& op, WalkState& walk, StateDD& state) {
+  if (auto constant = dyn_cast<arith::ConstantOp>(op)) {
+    return validateConstant(constant);
+  }
+  if (isa_and_present<arith::ArithDialect, math::MathDialect>(
+          op.getDialect()) ||
+      isa<LLVM::FshlOp, LLVM::FshrOp>(op)) {
+    return applyClassicalOp(op, walk);
+  }
   return TypeSwitch<Operation*, LogicalResult>(&op)
       .template Case<StaticOp, SinkOp, qtensor::DeallocOp>(
           [](auto) { return success(); })
-      .Case(
-          [](arith::ConstantOp constant) { return validateConstant(constant); })
       .template Case<cbit::StoreOp, cbit::LoadOp, cbit::ReadOp, cbit::WriteOp>(
           [&](auto reg) {
             return accessRegister(reg, *walk.classical, walk.collectsReadout());
@@ -2176,12 +2182,6 @@ static LogicalResult applyOp(Operation& op, WalkState& walk, StateDD& state) {
       .Default([&](Operation* unsupported) -> LogicalResult {
         if (isa<ub::PoisonOp>(unsupported) && unsupported->use_empty()) {
           return success();
-        }
-        const StringRef dialect = unsupported->getName().getDialectNamespace();
-        if (dialect == arith::ArithDialect::getDialectNamespace() ||
-            dialect == math::MathDialect::getDialectNamespace() ||
-            isa<LLVM::FshlOp, LLVM::FshrOp>(unsupported)) {
-          return applyClassicalOp(*unsupported, walk);
         }
         return unsupported->emitError()
                << "unsupported op for QCO DD construction: "
@@ -3120,7 +3120,7 @@ static LogicalResult sampleBranches(func::FuncOp func, dd::Package& dd,
         continue;
       }
       Operation& op = *current;
-      if (plan.branchingOps->contains(&op)) {
+      if (group.count > 1 && plan.branchingOps->contains(&op)) {
         RegionFrame frame{&op};
         auto block = frame.next(walk);
         if (failed(block)) {

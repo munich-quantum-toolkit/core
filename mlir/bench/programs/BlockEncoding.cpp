@@ -12,6 +12,7 @@
 
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
 
+#include "CircuitUtils.h"
 #include "Programs.h"
 
 #include "mlir/IR/Value.h"
@@ -35,12 +36,12 @@ SmallVector<Value> blockEncoding(qc::QCProgramBuilder& builder,
 
   constexpr auto angle = std::numbers::pi / 3.;
   builder.ry(angle, ancilla);
-  applyFanOut(builder, ancilla, data, 0, size);
+  detail::applyFanOut(builder, ancilla, data, 0, size);
   builder.ry(-angle, ancilla);
 
   auto failure = builder.measure(ancilla, result, 1);
   builder.scfIf(failure, [&] { builder.z(first); });
-  measureXParity(builder, data, size, result);
+  detail::measureXParity(builder, data, size, result);
   return {result};
 }
 

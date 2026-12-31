@@ -12,6 +12,7 @@
 
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
 
+#include "CircuitUtils.h"
 #include "Programs.h"
 
 #include "mlir/IR/Value.h"
@@ -38,9 +39,9 @@ SmallVector<Value> repeatUntilSuccess(qc::QCProgramBuilder& builder,
         // X.
         builder.h(ancilla);
         builder.t(ancilla);
-        applyFanOut(builder, ancilla, data, 0, size);
+        detail::applyFanOut(builder, ancilla, data, 0, size);
         builder.h(ancilla);
-        applyFanOut(builder, ancilla, data, 0, size);
+        detail::applyFanOut(builder, ancilla, data, 0, size);
         builder.t(ancilla);
         builder.h(ancilla);
 
@@ -55,7 +56,7 @@ SmallVector<Value> repeatUntilSuccess(qc::QCProgramBuilder& builder,
 
   // Measure Y on the first data qubit and X on the rest, returning parity.
   builder.sdg(first);
-  measureXParity(builder, data, size, result);
+  detail::measureXParity(builder, data, size, result);
   return {result};
 }
 

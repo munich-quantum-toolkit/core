@@ -12,6 +12,7 @@
 
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
 
+#include "CircuitUtils.h"
 #include "Programs.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -48,7 +49,7 @@ SmallVector<Value> syndromeMeasurementAndCorrection(
 
   builder.h(reference);
   builder.cx(reference, first);
-  applyFanOut(builder, first, data, 1, size);
+  detail::applyFanOut(builder, first, data, 1, size);
 
   auto noFlip = builder.boolConstant(false);
   const auto countBit = [&](Value count, Value bit) {
@@ -96,7 +97,7 @@ SmallVector<Value> syndromeMeasurementAndCorrection(
   });
 
   // Undo the encoding and Bell preparation, then check the data and reference.
-  applyFanOut(builder, first, data, 1, size);
+  detail::applyFanOut(builder, first, data, 1, size);
   builder.cx(reference, first);
   builder.h(reference);
   auto referenceBit = builder.measure(reference);

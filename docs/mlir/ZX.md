@@ -30,9 +30,12 @@ zx.diagram sqrt2_pow -2 {
 
 The rules fuse adjacent spiders, remove identities and loops, commute Pauli
 phases, and combine equal parities. Local complementation and pivoting eliminate
-internal Clifford spiders. To limit graph growth, local complementation requires
-at most eight neighbors. Pivoting allows eight per endpoint in addition to the
-pivot edge. The simplifier skips rewrites whose scalar or phase would overflow.
+internal Clifford spiders
+{cite:p}`duncanGraphtheoreticSimplificationQuantum2020`. For the scalar factors,
+see Figure 2 of {cite:t}`sutcliffeProcedurallyOptimisedZXDiagram2024`. To limit
+graph growth, local complementation requires at most eight neighbors. Pivoting
+allows eight per endpoint in addition to the pivot edge. The simplifier skips
+rewrites whose scalar or phase would overflow.
 
 `simplifyZX(diagram, maxRewrites)` changes the diagram in place. Success means
 that no rule applies. A negative budget or exhaustion before convergence returns
@@ -40,13 +43,16 @@ failure. Each completed rewrite preserves the map, so you can resume with
 another call. Different diagrams can represent the same map even after
 simplification.
 
-## Check exact equivalence
+(check-exact-equivalence)=
+## Check equivalence
 
 Use [program verification](../dd_package.md#verify-a-compiled-program) to
-compare compiler inputs. Automatic selection chooses ZX when either input
-declares a named `f64` angle and neither input has explicit bindings. Parameter
-IDs must match even for unused angles. The checker uses `mqt.input_id` when
-present and otherwise the input name.
+compare compiler inputs. ZX can check all parameter values at once by
+simplifying symbolic phases {cite:p}`pehamEquivalenceCheckingParameterized2023`.
+Automatic selection chooses ZX when either input declares a named `f64` angle
+and neither input has explicit bindings. Parameter IDs must match even for
+unused angles. The checker uses `mqt.input_id` when present and otherwise the
+input name.
 
 Program verification follows
 [direct calls and counted loops](Conversions.md#qco-to-zx). It also accepts
@@ -85,11 +91,34 @@ applying X to that control changes the output.
 Bind parameters for branches or other control flow. Computing angles from an
 induction variable is outside the supported angle arithmetic.
 
-ZX runs on the calling thread and reports no numerical distance. Leave the
-tolerance at its default or set it to zero. A custom positive tolerance gives
-`Unsupported`. For an unsupported or inconclusive result, check the optional
-`diagnostic` field. Compilation errors also include this explanation when
-available.
+ZX runs on the calling thread. It bounds the normalized Frobenius distance
+without computing its value, so `result.distance` is absent. The default
+tolerance is `1e-10`. Set `tolerance=0` for exact verification of the stored
+angles. For example, a phase of `1e-14` radians differs from the identity
+exactly but lies within the default tolerance.
+
+ZX and DD verification use the same distance tolerance. The separate DD weight
+tolerance has no effect on ZX verification.
+
+For a positive tolerance, ZX separates multiples of $\pi/4$ from literal angles
+and rounds the remainder on a grid with spacing $2^{-42}$ radians. It also
+recognizes odd multiples of $\pi/8$ when no further division is needed. For a
+controlled phase, ZX doubles both the angular step and the grid spacing. Its
+half-angles then agree with an explicit decomposition. This preserves the
+relative sign of a controlled full turn. Parameter coefficients stay exact.
+
+Each circuit gets half the tolerance. If a reduction would exceed that share, ZX
+keeps the original angle. A phase change $d$ costs at most $|d|$ in operator
+norm. For joint readout, each map occurs twice in an effect, but global phase
+cancels. Centering the change on $\pm d/2$ bounds the cost per occurrence by
+$|d|/2$. A controlled X rotation already has changes $0$ and $\pm d/2$. Unitary
+composition and projection preserve these bounds. They cover ideal real
+parameter expressions and exclude rounding on a downstream device.
+
+A mismatch requires a lower bound beyond the tolerance. If neither bound decides
+the comparison, ZX returns `Inconclusive`. For an unsupported or inconclusive
+result, check the optional `diagnostic` field. Compilation errors also include
+this explanation when available.
 
 For example, [angle conversion](Conversions.md#qco-to-zx) reports an unresolved
 denominator for `rz(theta / 2)`. For a check over all real parameters, you can
@@ -106,35 +135,44 @@ while summing a residual costs one unit. Set `max_zx_rewrites` in Python or
 
 To compare QCO functions in C++, link `MLIRQCOVerification` and include
 `mqt/Dialect/QCO/Utils/Verification.h`. Call
-`mlir::qco::verify(left, right, {.method = mlir::qco::VerificationMethod::ZX})`
+`mlir::qco::verify(left, right, {.tolerance = 0., .method = mlir::qco::VerificationMethod::ZX})`
 for an exact comparison. The functions must belong to valid modules and have the
 same number of program qubits. Check that the call succeeded before reading the
 verdict.
 
 For example, $H R_Z(\theta) H$ and $R_X(\theta)$ agree exactly. Replacing
 $R_Z(\theta)$ with $P(\theta)$ adds the global phase $e^{i\theta/2}$. The
-checker distinguishes these cases even when the parameter values are unknown. It
-uses exact phases, so even a small synthesis error can change the verdict.
+checker distinguishes these cases even when the parameter values are unknown. At
+zero tolerance even a small synthesis error can change the verdict.
 
 | `mlir::qco::VerificationVerdict` | Meaning                                                                                               |
 | -------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `Equivalent`                     | The functions agree exactly. Require this result if the function may later be controlled.             |
+| `Equivalent`                     | The functions agree within tolerance. Require this result if the function may later be controlled.    |
 | `EquivalentUpToGlobalPhase`      | The functions agree up to a global phase that may depend on the parameters.                           |
 | `NotEquivalent`                  | For some assignment, the functions differ even up to global phase.                                    |
 | `Unsupported`                    | Conversion failed, the interfaces differ or an ancilla does not return to zero.                       |
 | `Inconclusive`                   | The proof is incomplete, the rewrite budget ran out or the miter exceeded the scalar or phase bounds. |
 
-When neither circuit uses ancillas, the checker first compares the lowered
-graphs in order. Matching graphs with aligned outputs need no rewrites. A
-difference in the scalar phase alone gives `EquivalentUpToGlobalPhase` for a
+When neither circuit uses ancillas, ZX compares the lowered graphs in order.
+Matching graphs with aligned outputs need no rewrites. ZX can spend the
+remaining tolerance on differences between corresponding literal offsets modulo
+a full turn. This also covers a T gate fused into a neighboring phase.
+
+Each offset comes from a phase on a wire or a parity gadget. If only one side
+has an offset, ZX can adjust it on that side. The stored offset is twice the
+angle, so half its absolute difference bounds the change even for joint readout.
+This check applies only to the original circuit diagrams.
+
+A difference in the scalar phase alone gives `EquivalentUpToGlobalPhase` for a
 coherent comparison. Projecting out ancillas requires a cleanup proof.
 
 Otherwise, the checker joins corresponding outputs to form the **miter**
-$L^\dagger R$ and simplifies it. Straight wires with matching indices give the
-identity up to the remaining scalar. A direct wire between different indices or
-a Hadamard edge between boundaries refutes equivalence. If spiders remain and
-each touches both boundaries, a relative phase or a controlled sign in a local
-basis also rules out a scalar identity.
+$L^\dagger R$ and simplifies it {cite:p}`pehamEquivalenceCheckingQuantum2022`.
+Straight wires with matching indices give the identity up to the remaining
+scalar. A direct wire between different indices or a Hadamard edge between
+boundaries refutes equivalence. If spiders remain and each touches both
+boundaries, a relative phase or a controlled sign in a local basis also rules
+out a scalar identity.
 
 For harder graphs, the checker joins matching inputs and outputs of the miter
 and simplifies again. This computes the trace. For isometries on $n$ free
@@ -142,15 +180,21 @@ inputs, $|\operatorname{tr}(L^\dagger R)| = 2^n$ exactly when the functions
 agree up to global phase. If the graph reduces to a scalar of this magnitude,
 its phase distinguishes the two positive verdicts.
 
+For normalized trace magnitude $t$, the squared distance after phase alignment
+is $2(1-t)$. If rounding costs $\epsilon$, rejection requires
+$1-t > (\tau+\epsilon)^2/2$ for tolerance $\tau$. For projected maps, place the
+two leakage components in orthogonal subspaces. This preserves the projected
+overlap. The cleanup proof ensures that both original leakage components vanish.
+
 Even when spiders remain, a strict upper bound on the trace magnitude for some
 parameter assignment refutes equivalence. When the bound is insufficient, the
 checker can sum a [small residual graph](#summing-a-residual-graph) exactly.
-Otherwise, it tries setting all parameters to $\pi$, $\pi/2$ and $\pi/4$. If
-every remaining parameter coefficient is divisible by eight, the first two
-assignments give the same phases. The checker halves the assignments and repeats
-this step while the coefficients share another factor of two. For example,
-$R_X(8\theta)$ agrees with the identity up to phase at every multiple of
-$\pi/4$, yet it flips a qubit at $\theta = \pi/8$. Agreement at all three
+After the symbolic reductions, it tries setting all parameters to $\pi$, $\pi/2$
+and $\pi/4$. If every remaining parameter coefficient is divisible by eight, the
+first two assignments give the same phases. The checker halves the assignments
+and repeats this step while the coefficients share another factor of two. For
+example, $R_X(8\theta)$ agrees with the identity up to phase at every multiple
+of $\pi/4$, yet it flips a qubit at $\theta = \pi/8$. Agreement at all three
 assignments leaves the result `Inconclusive`.
 
 ### Clean ancillas
@@ -165,6 +209,7 @@ $$
 
 Reaching $d$ proves equality up to phase and rules out leakage from either
 program. A smaller overlap can also mean that an ancilla did not return to zero.
+When rounding could hide leakage, ZX checks the original maps without rounding.
 Before reporting a mismatch, ZX checks that each map with ancillas satisfies
 $\operatorname{tr}(A^\dagger A)=d$ for every parameter assignment. Proven
 leakage gives `Unsupported`, even for identical programs. An unfinished proof
@@ -189,21 +234,31 @@ the joint distribution. For example, a Bell pair yields only 00 or 11, whereas
 measuring two independent $|+\rangle$ states gives all four outcomes.
 
 For each program map $A$ and outcome $y$, let $\Pi_y$ select the output rows
-that report $y$. ZX keeps one open wire in $A^\dagger \Pi_y A$ for each selected
-bit that adds a constraint. For example, if both programs copy one measurement
-to several destinations, one wire suffices for all those copies. This represents
-the entire collection of effects as one vector $E$, without enumerating
-outcomes. The other indices are the row and column on the free inputs. Two
-vectors $E$ and $F$ agree exactly when
+that report $y$. Two programs agree on the joint distribution exactly when their
+effects $A^\dagger \Pi_y A$ agree for every $y$ (Theorem 1 of
+{cite:t}`chenPartialEquivalenceChecking2022`). ZX keeps one open wire for each
+selected bit that adds a constraint. For example, if both programs copy one
+measurement to several destinations, one wire suffices for all those copies.
+This represents the entire collection of effects as one vector $E$, without
+enumerating outcomes. The other indices are the row and column on the free
+inputs. Two vectors $E$ and $F$ agree exactly when
 
 $$
 \langle E,E\rangle = \langle E,F\rangle = \langle F,F\rangle.
 $$
 
 These inner products are real and nonnegative. Their common value may depend on
-the parameters. A direct match of the simplified graphs up to a scalar also
-suffices because each collection of effects sums to the identity. Both proofs
-require a separate [cleanup check](#clean-ancillas) for any ancillas.
+the parameters. A direct match of the simplified graphs with the same scalar
+magnitude also suffices because every effect is positive semidefinite. Both
+proofs require a separate [cleanup check](#clean-ancillas) for any ancillas.
+
+For a numerical rejection, let $M$ be the largest of the three inner products.
+If any two differ by a fraction $g$ of the larger one, the full spread is at
+least $gM$. Cauchy-Schwarz bounds the spread by $2\sqrt M \lVert E-F\rVert_F$.
+Thus any known inner product $p$ gives a lower bound $g\sqrt{p/d}/(2\sqrt 2)$ on
+the normalized distance before charging rounding. The verifier uses the actual
+scalar power even when a parameter assignment supplies the first known inner
+product.
 
 With all inputs free, ZX uses a single comparison. For maps $L$ and $R$, form
 $M = (R L^\dagger)^T$ by joining the input wires. Each entry connects a right
@@ -250,15 +305,46 @@ autocorrelation proportional to a product of cosines of the spider phases at
 even internal degree and sines at odd internal degree. Non-Clifford phases admit
 a common assignment where every factor is nonzero, making the bound strict.
 
+For a quantitative bound, each fixed non-Clifford multiple of $\pi/8$
+contributes at least $1/4$ in magnitude. A free phase contributes a geometric
+mean of $1/2$ over a common period of the parameters. Averaging the logarithm of
+the product needs no independence. Let $c$ be the resulting lower bound on the
+autocorrelation magnitude for some assignment. For the normalized Walsh
+magnitude $X$, $\mathbb E X^2=1$ and
+$c \le \mathbb E |X^2-1| \le \sqrt{8(1-\mathbb E X)}$. This gives a relative
+deficit of at least $c^2/8$. A fixed radian offset may make this bound vanish.
+
 ### Summing a residual graph
 
 Some controlled gates leave many spiders but very few independent bits. Summing
 a zero-phase spider connected by Hadamard edges gives a factor of two when its
 neighbors have even parity and zero otherwise. A phase of $\pi$ requires odd
-parity instead. The checker applies these constraints to a set of mutually
-nonadjacent spiders and enumerates only the remaining independent choices. For
-example, comparing two doubly controlled phase gates can leave 31 spiders but
-only nine independent bits.
+parity instead.
+
+Before enumerating assignments, the checker simplifies the closed trace by
+adding parity equations modulo two. For example, $x \oplus y \oplus a = 0$ and
+$x \oplus y \oplus b = 1$ imply $a \oplus b = 1$. Two rotations by $\theta$ on
+$a$ and $b$ then contribute one global phase $e^{i\theta}$.
+
+The checker adds a row of at least three bits to a row of equal or greater size.
+At degree limits 8, 16 and 32, at most one bit of the source may be missing from
+the target. Each addition then removes more edges than it adds. The first round
+uses even parities. Later rounds also use odd parities.
+
+At degree limit 64, the checker instead requires the target to contain the last
+bit of the source in diagram order. Adding the rows removes that bit and
+introduces only earlier bits. The edge set therefore decreases lexicographically
+even when the target grows. The degree limit applies to the input rows.
+Substituting a complemented bit adds no edges, so this rule can use up to 64
+neighbors from the start. All reductions share the original rewrite budget.
+
+An isolated spider with constant phase $\pi$ contributes $1+e^{i\pi}=0$. This
+proves zero overlap regardless of the size of the remaining graph.
+
+The checker uses a set of mutually nonadjacent spiders to constrain the
+remaining bits. It enumerates only the independent choices. For example,
+comparing two doubly controlled phase gates can leave 31 spiders but only nine
+independent bits.
 
 Opposite contributions cancel. If the remaining terms have a common constant
 phase up to sign, factoring it out leaves a Laurent polynomial in the parameter
@@ -281,17 +367,17 @@ each extreme fixes every bit with a nonzero exponent vector. Each remaining bit
 independently contributes $1 \pm e^{i\alpha}$, which cannot vanish. If any
 exponent vector is nonzero, the two extremes are distinct. Their difference
 occurs exactly once in the squared magnitude of the trace. Its coefficient
-survives, ruling out equivalence even up to global phase.
+survives, ruling out exact equivalence even up to global phase.
+
+For a positive tolerance, the checker uses genuine parameter frequencies for
+this argument. Each independent constant contributes magnitude at least
+$2\sin(\pi/16)>1/4$. The extreme cross term is also a Fourier coefficient of the
+nonnegative squared-magnitude deficit, up to sign. Its magnitude therefore
+bounds the mean deficit from below. When enumeration gives a polynomial with a
+common constant offset, Parseval's identity gives the mean squared magnitude
+directly from the sum of squared counts. At some binding the magnitude deficit
+is at least half the mean squared-magnitude deficit.
 
 Both checks handle at most 64 spiders. Enumeration also needs at most 12
 independent bits after parity elimination. Larger graphs and incompatible
 constant phases can still use the existing refutation checks.
-
-If these checks leave a closed trace undecided, the verifier can retry with
-additional parity reductions. To limit edge growth during pivoting, it skips
-this retry when the trace has more than 128 edges per qubit on average. It can
-XOR a shorter even-parity constraint into a longer one when the shorter has at
-least three bits and at most one is absent from the longer constraint. This
-removes more edges than it adds. When no rule applies, the verifier raises the
-degree limit for local complementation, pivoting and parity reductions from 8 to
-16 and then to 32. All attempts share the original rewrite budget.

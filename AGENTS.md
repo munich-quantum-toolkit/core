@@ -1,228 +1,170 @@
 # MQT Core Agent Guide
 
-Use relevant sections of the [development policy](docs/development.md) and the
-[AI usage policy](docs/ai_usage.md). Load supporting documents only as needed.
+Read the relevant sections of the [development policy](docs/development.md) and
+[AI usage policy](docs/ai_usage.md). Follow repository policy first, then the
+configuration that enforces it, then explicitly adopted upstream guidance.
+Existing code may reflect an older decision.
 
-## Repository layout
+## Scope and design
 
-- Public C++ headers live in `include/mqt-core/`; implementations live in
-  `src/`.
-- `bindings/` contains nanobind bindings; `python/mqt/core/` contains Python
-  code and generated stubs.
-- `mlir/` contains dialects, transforms, tools, and unit tests. It requires
-  LLVM/MLIR 23.1 or newer.
-- `test/` contains C++ and Python tests, generally mirroring production code.
-- `docs/` contains Sphinx and MyST documentation; `json/` contains schemas and
-  data. `cmake/` and `CMakePresets.json` define supported builds.
-- Keep generated build output in `build/` and out of commits.
-
-## Working principles
-
-- Inspect the working tree and preserve user changes. Complete authorized work,
-  including validation, without routine approval checkpoints. Keep reviews
-  read-only when requested. Ask only about consequential ambiguity or work
-  outside scope; cite any instruction that blocks progress.
-- Challenge feature scope and design before polishing code. Preserve explicit
-  user commitments and supported contracts; tests, docs, and earlier agent
-  decisions do not make an incidental implementation choice a requirement.
-- Trace the complete public workflow through producers, transformations,
-  serialization/export, and consumers, including failures and resource lifetime.
-  Fix the owning boundary; do not document an accidental gap as a supported
-  limit.
-- Prefer deletion, existing dependency facilities, and direct data flow over
-  custom controls, copied state, and conversions. A shared helper can remove
-  complexity across callers. Judge the complete design, not the shortest diff.
-  Preserve deliberate support limits and avoid unrelated cleanup or expansion.
-- Existing code is evidence, not authority over current policy. Follow
-  repository policy, enforcing configuration, and explicitly adopted upstream
-  guidance in that order. Retain workarounds only with a technical reason and
-  removal condition.
-- Passing tests establish neither feature value nor lean design. Resolve design
-  questions separately from validation; leaving code unchanged is valid when
-  credible alternatives offer no concrete benefit.
-- Never commit or print secrets or personal data. Keep machine setup and build
-  output local; use documented configuration and supported presets.
-
-## Documentation
-
-Always use the full project name “MQT Core” in prose, including documentation,
-comments, commit messages, and pull requests. Never shorten it to “Core”.
-
-Follow the [prose policy](docs/development.md#prose-and-terminology) and
-Orwell's rules. Write for readers unfamiliar with the implementation and its
-history. Explain tasks and concepts first, integrate additions into existing
-explanations, and preserve useful examples, ownership, failures, and deliberate
-limits.
-
-Start multiline API documentation with a one-line summary. Leave a blank line
-before details or parameter descriptions, including in nanobind docstrings. Use
-a blank `///` line in Doxygen comments.
-
-Use natural prose in guides and detailed API explanations. Apply STE principles
-only to concise comments and reference fields; do not claim formal compliance.
-Check unfamiliar terms against primary sources and `docs/glossary.md`; flag
-disputed terminology before renaming APIs. Use “program qubits” for unmapped
-circuit qubits; distinguish placement, allocation, and fault-tolerant encoding.
-
-Keep conversation and iteration history out of docs, comments, and PR bodies.
-Follow the
-[release documentation policy](docs/development.md#release-documentation):
-describe user-facing changes and released-API migrations in PR descriptions. For
-each noteworthy change, propose a stand-alone changelog bullet with a gitmoji or
-link the PR whose entry should include it. Remove the section when no entry is
-needed. Edit `CHANGELOG.md` or `UPGRADING.md` only for release preparation or on
-request; changelog entries credit the PR and all contributing authors.
-
-## Testing
-
-Follow the [testing priorities](docs/development.md#testing-priorities). Extend
-small end-to-end workflows before adding tests. Assert observable semantics with
-independent oracles and required resource bounds, not private structure or a
-particular rewrite. A regression does not automatically need a new test.
-
-Cover native semantics in C++ once. Python owns SDK integration, binding
-conversions, ownership, and Python failures; avoid repeating native sweeps
-across the interpreter/dependency matrix. Keep inputs and parameter sets only as
-large as the contract requires.
-
-Before deleting tests, check history and surviving assertions. Preserve distinct
-phase, wire-order, numerical, ownership, failure, and complexity contracts;
-equal line coverage alone does not prove redundancy. Put tests in the owning
-subsystem. Use subprocesses only for irreducible CLI behavior or necessary
-process isolation, such as fatal native failures. Do not put MLIR tests under
-production tools or enable an optional tool solely for a subprocess test.
+- Inspect the working tree and preserve user changes. Keep review and audit
+  requests read-only unless the user asks for changes. Complete authorized work
+  through validation. Ask only about consequential ambiguity or work outside
+  scope. If blocked, cite the constraint and finish independent work.
+- Start from the public workflow. Trace inputs through transformations and
+  export to actual consumers, including failures and resource lifetimes.
+  Preserve released APIs, explicit commitments, and deliberate support limits
+  unless authorized to change them. Check which constraints come only from an
+  unreleased design, mock, or example.
+- Fix the cause where the necessary information is available. Before adding a
+  check, adapter, or cleanup pass, try preventing the problem at its source. For
+  shared code, check each consumer in isolation for unnecessary private headers,
+  libraries, or optional imports.
+- After a substantial change, reassess the whole design. What became redundant?
+  What still accounts for most of the complexity? Test the strongest simpler
+  alternative against a real caller. Continue while a feasible check could
+  materially change the decision within scope. Keep the current design when
+  alternatives offer no clear benefit.
 
 ## C++ and MLIR
 
-Use C++20 and CMake 3.29 or newer. The development policy owns detailed include,
-comment, data-structure, diagnostic, and debugging guidance.
+Public headers live in `include/mqt-core/`, implementations in `src/`, and
+compiler code in `mlir/`. Follow the [C++ policy](docs/development.md#c-choices)
+and [MLIR policy](docs/development.md#mlir), including in bindings.
 
-- Use `#pragma once`, direct includes, and standard-library facilities before
-  adding abstractions. Use C typedefs such as `size_t` and `uint64_t` without
-  `std::`. Do not use C-style casts, including casts to `void`.
-- Use LLVM streams and buffers for I/O and `StringRef` for borrowed text. Use
-  existing synchronized diagnostics for concurrent logging. Do not include STL
-  stream headers, including in tests. Keep owned strings when ownership is
-  required.
-- Use `//` for implementation comments and `///` for Doxygen. Follow the
-  [C++ documentation policy](docs/development.md#c-documentation-comments).
-- Use `moduleOp` instead of the C++20 keyword `module` for an MLIR module
-  handle. Generally give non-public data members a trailing underscore.
-- Never add `const` to MLIR `Value` forms, range views, `Operation`, `Block`,
-  `Region`, `ModuleOp`, or typed operation wrappers, including via `const auto`.
-  Copy cheap handles and views. Do not add top-level `const` to by-value
-  parameters. Ordinary C++ objects retain normal const-correctness.
-- In the `mlir` namespace, prefer suitable LLVM facilities and unqualified names
-  imported by `mlir/Support/LLVM.h`; include their defining headers directly.
-- Trace IR contracts through builders/frontends, verifiers, interfaces,
-  transformations, and consumers. TableGen is not the complete contract.
-- Passes must not crash on valid IR and successful output must verify. Verifiers
-  own operation invariants; conversions and exporters diagnose their supported
-  subsets. Failed rewrite matches leave IR unchanged. Do not silently broaden
-  support or emit partial success.
-- QCO qubits and QTensors have exactly one use in valid IR. Validate with
-  `qco::verifyLinearity` at boundaries; avoid redundant rewrite guards. The same
-  verifier checks positional quantum function and region results;
-  exactly-one-use alone does not establish wire correspondence.
-- Search upstream MLIR before adding operations, interfaces, traits,
-  conversions, or utilities. Reuse folding, canonicalization, and analysis
-  facilities. Keep custom state only for a concrete correctness or complexity
-  requirement.
-- Preserve deterministic output; never expose pointer or unordered traversal
-  order. Require evidence for performance rewrites.
-- Use GoogleTest/CTest, not `lit` or FileCheck. Exact trees, text, target
-  choices, and operation counts need a contract reason.
-- Review the MLIR policy and `mlir/.clang-tidy` on major LLVM/MLIR upgrades.
+- Use C++20, `#pragma once`, direct includes, and C typedefs such as `size_t`
+  without `std::`. Do not use C-style casts, including casts to `void`.
+  Generally give non-public data members a trailing underscore.
+- Use LLVM streams and buffers for I/O, `StringRef` for borrowed text, and
+  synchronized diagnostics for concurrent logging. No STL stream headers, even
+  in tests. Preserve deterministic output regardless of pointer values or
+  container iteration order.
+- Check upstream MLIR before adding operations, interfaces, traits, conversions,
+  or utilities. Reuse folding, canonicalization, and analyses. Prefer LLVM data
+  structures and methods when they simplify code or avoid work. In the `mlir`
+  namespace, use names imported by `mlir/Support/LLVM.h` unqualified and include
+  the defining headers.
+- Use `moduleOp` for module handles. Copy MLIR `Value` handles and range views.
+  Never add `const` to these, `Operation`, `Block`, `Region`, `ModuleOp`, or
+  typed operation wrappers, even through `const auto`. Omit top-level `const` on
+  by-value parameters. Keep ordinary C++ objects const-correct.
+- Trace IR contracts beyond TableGen through builders, verifiers, interfaces,
+  passes, and consumers. Verifiers own operation invariants. Conversions and
+  exporters diagnose unsupported input without emitting partial success. Failed
+  rewrite matches leave IR unchanged. Passes must handle valid IR without
+  crashing and produce verifiable IR on success.
+- At public QCO boundaries, run ordinary MLIR verification before
+  [`qco::verifyLinearity`](docs/development.md#linear-quantum-values). Rewrites
+  on valid QCO IR can rely on exactly one use per qubit or qubit tensor without
+  extra guards. The verifier checks positional wire correspondence separately.
+- On major LLVM/MLIR upgrades, revisit the MLIR policy and `mlir/.clang-tidy`.
 
 ## Python and bindings
 
-- Use Google-style docstrings, including in nanobind binding strings; follow the
-  [Python docstring policy](docs/development.md#python-docstrings).
-- Fix `ruff` and `ty` diagnostics instead of suppressing them unless a
-  documented exception is necessary.
-- Preserve released Python APIs and explicit compatibility commitments unless a
-  breaking change is authorized. Unreleased PR designs can be simplified within
-  scope. Keep optional integration imports lazy where the binding already does
-  so.
-- Choose finite-shot tolerances with low false-failure probability; keep
-  expected values away from tolerance boundaries.
-- Regenerate stubs after every binding change with `uvx nox -s stubs`. Never
-  edit generated `.pyi` files manually. MLIR handle rules apply in bindings too.
+- Preserve lazy imports for optional SDKs. Fix Ruff and ty findings at the
+  source unless a documented exception is necessary.
+- Change nanobind declarations and docstrings in `bindings/`. After every
+  binding change, run `uvx nox -s stubs` and inspect the affected signatures and
+  documentation, including constructors, in `python/mqt/core/`. Never hand-edit
+  generated `.pyi` files.
+
+## Tests
+
+Follow the [testing priorities](docs/development.md#testing-priorities). When
+coverage is missing, extend a small existing workflow first. Check observable
+results with an independent oracle and assert required resource bounds. Exact
+IR, chosen layouts, and operation counts need a contract reason.
+
+- Test native semantics once in C++. Use Python for SDK integration, binding
+  conversions, lifetimes, and exceptions. Avoid repeating native sweeps across
+  Python environments. Choose finite-shot tolerances well above sampling noise.
+- Before pruning tests, check their history and identify the surviving
+  assertions for phase, wire order, numerical limits, failures, ownership, and
+  complexity where relevant. Equal coverage alone cannot establish this.
+- Put tests in `test/` or the owning GoogleTest executable in `mlir/unittests/`.
+  Use CTest. Do not add `lit` or FileCheck. Reserve subprocesses for behavior
+  only the CLI exposes or for necessary isolation such as fatal failures. Do not
+  enable optional tools solely for a subprocess test.
+
+## Documentation
+
+Write “MQT Core” in full throughout prose, including comments, commits, and PRs.
+Follow the
+[prose and terminology policy](docs/development.md#prose-and-terminology) and
+[glossary](docs/glossary.md). Use “program qubits” before hardware mapping.
+Verify disputed terms before renaming APIs.
+
+Explain the task for a newcomer. Integrate changes into existing explanations.
+Keep examples, defaults, supported inputs, ownership, limitations, and failures
+accurate. Leave conversation and iteration history out of public text and code.
+
+Use `//` for implementation comments,
+[`///` for Doxygen](docs/development.md#c-documentation-comments), and
+[Google-style docstrings](docs/development.md#python-docstrings) for Python and
+nanobind. Separate the one-line summary from details and parameters with a blank
+line (a blank `///` in Doxygen).
 
 ## Build and validation
 
-Run checks relevant to the change and required by repository policy. Diagnose
-failures before changing code or build policy; separate defects from stale
-output, dependency mismatches, and infrastructure failures. Local machine
-overrides may select another supported preset.
+Use [supported presets](CMakePresets.json) and keep build output in `build/`.
+Native builds require CMake 3.29 or newer and the
+[LLVM/MLIR 23.1.x series](docs/installation.md#setting-up-mlir).
+Choose configurations that exercise the affected libraries and bindings.
 
-| Task                                            | Command                                                            |
-| ----------------------------------------------- | ------------------------------------------------------------------ |
-| Configure / build native release                | `cmake --preset release` / `cmake --build --preset release`        |
-| Native tests                                    | `ctest --preset release`                                           |
-| C++ lint before pushing C++ changes             | `uvx nox -s cpp-lint`                                              |
-| Install development dependencies                | `uv sync --locked --only-group dev`                                |
-| Install editable package                        | `uv sync --inexact --no-dev --no-build-isolation-package mqt-core` |
-| Focused Python tests                            | `uv run --no-sync pytest <file-or-filter>`                         |
-| Supported Python sessions                       | `uvx nox -s tests` / `uvx nox -s minimums`                         |
-| MLIR reference generation                       | `cmake --build --preset release --target mlir-doc`                 |
-| Complete executable documentation               | `uvx nox --non-interactive -s docs`                                |
-| External documentation links                    | `uvx nox --non-interactive -s docs -- -b linkcheck`                |
-| Repository lint before handoff                  | `uvx nox -s lint`                                                  |
+- Native release builds use `cmake --preset release`,
+  `cmake --build --preset release`, and `ctest --preset release`. Use `debug`
+  for debug builds.
+- Install development dependencies with `uv sync --locked --only-group dev`. For
+  fast editable rebuilds, use
+  `uv sync --inexact --no-dev --no-build-isolation-package mqt-core`.
+- Use `uv run --no-sync pytest <path>` for focused checks. For repository script
+  tests, pass the [marker](docs/development.md#python-test-selection) (e.g.,
+  `-m linkcheck`) even with a file path. Run `uvx nox -s tests` or
+  `uvx nox -s minimums` for the supported environments.
+- Follow
+  [documentation validation](docs/development.md#documentation-validation) for
+  executable examples, generated references, and link checks.
+- Before pushing C++ changes, run
+  [`uvx nox -s cpp-lint`](docs/development.md#reproduce-c-lint-locally). Check
+  the diff base (default `origin/main`) and the list of files checked. Lint
+  entire changed files, including unchanged lines.
+- Before handoff, run `uvx nox -s lint`. Check untracked additions separately
+  with `prek run --files <paths>`. Inspect the final diff and status. Rerun
+  checks after relevant edits, failures, or new evidence of risk. Report what
+  actually ran on the final code and any verification gaps.
 
-Use `debug` for debug builds. Run component binaries directly with GoogleTest
-filters when useful. Each MLIR test area builds one binary, such as
-`build/release/mlir/unittests/Dialect/mqt-core-mlir-unittests-dialect`;
-`Conversion`, `Target`, and `Compiler/runtime` follow the same pattern. Python
-3.15 test sessions are `tests-3.15` and `minimums-3.15`.
+Diagnose failures before changing build settings. Reproduce the configuration
+that required a setting before removing it. Keep workarounds only with a
+technical reason and a removal condition.
 
-Choose build configurations that exercise the change, including affected
-libraries and bindings. Before removing a build setting, check its history and
-reproduce the configuration that required it.
-
-C++ lint checks every line of each changed C++ file against `origin/main` by
-default; changed-line clang-tidy alone is insufficient. Inspect which files ran.
-Stage new files before all-files lint, or pass them explicitly. Rerun hooks
-after their fixes. Keep pass and option documentation aligned with actual scope,
-defaults, supported shapes, limitations, and failure modes.
-
-Inspect the final diff, comments, and status; exclude unrelated files. Verify
-checks actually exercised changed files and paths. Rerun affected checks after
-edits, and distinguish final-code passes from skipped, blocked, pending, or
-older-revision results. Stop repeating validation once required gates pass
-unless a concrete risk remains; this does not replace the design review.
-
-## Performance evidence
-
-Measure when requested or needed for a concrete performance question. Trace
-costs through representative public workflows before tuning a helper; check
-whether work is removed or moved. Prefer existing tools and keep ad hoc
-harnesses and data outside the repository unless requested. Report revisions,
-workloads, conditions, variance, and limits. Microbenchmarks do not establish
-whole-workflow gains; inconclusive measurements justify neither a speedup claim
-nor rejection of an independently useful design improvement.
+Measure performance when requested or needed for a concrete decision. For
+benchmark-driven changes, identify what predicts the gain and check an
+independent workload and a case that could regress. Compare end-to-end cost and
+output quality against the baseline. Report revisions, workloads, conditions,
+variation, and limits. Treat noisy differences as inconclusive. Keep ad hoc
+experiments outside the repository unless requested.
 
 ## Git and public contributions
 
-- Begin issue, PR, and commit titles with the established gitmoji. Commit
-  subjects are imperative, target 50 characters, never exceed 72, and have no
-  final period. Separate the body with a blank line and explain reasons and
-  constraints.
-- Preserve human authorship trailers. Record AI assistance with `Assisted-by`,
-  never an AI `Co-authored-by` trailer.
-- Use the repository's PR template and follow the
-  [PR description policy](docs/development.md#pull-request-descriptions).
-- Act only within the human's delegated scope. Do not push, open or merge PRs,
-  post GitHub text, or otherwise change remote state without authorization.
-  Request fresh authorization for external actions outside that scope.
-- Scoped authorization to create or update public text permits those actions
-  without per-message approval. Humans must review agent-assisted work before
-  acceptance or merging and remain accountable for the result.
-- Every agent-authored or agent-edited public body starts exactly with
-  `🤖 *AI text below* 🤖`. Titles are exempt.
-- Do not use agents on issues labeled `good first issue` or generate spam,
-  repetitive reviews, or unreviewed contributions.
-- Do not monitor CI unless explicitly requested.
-- Reviews focus on correctness, contracts, maintainability, tests,
-  documentation, licensing, and validation rather than optional process
-  metadata.
+- Focus reviews on correctness, contracts, maintainability, tests,
+  documentation, licensing, and validation. Separate defects from preferences.
+- Start issue, PR, and commit titles with a gitmoji. Keep imperative
+  [commit subjects](docs/development.md#commit-messages) within 72 characters.
+  Preserve human co-authorship. Use `Assisted-by` for AI, never
+  `Co-authored-by`.
+- Use the [PR template](.github/pull_request_template.md) and follow the
+  [description](docs/development.md#pull-request-descriptions) and
+  [release documentation](docs/development.md#release-documentation) policies.
+  Explain user impact, limitations, and migrations from released APIs. Propose
+  changelog entries in the PR only for noteworthy changes. Edit `CHANGELOG.md`
+  and `UPGRADING.md` only during release preparation or on request.
+- Never print or commit secrets or personal data. Keep machine setup local.
+  Require explicit authorization to push, post public text, change issues or
+  PRs, merge, or otherwise change remote state. One authorization covers the
+  agreed scope. Obtain fresh authorization outside it. Monitor CI only on
+  request.
+- Begin every agent-authored or agent-edited public body with
+  `🤖 *AI text below* 🤖`. Titles are exempt. Disclose AI assistance in the PR.
+  Humans must review the contribution before acceptance or merge.
+- Do not work on `good first issue` tasks or submit unsolicited, repetitive, or
+  unreviewed contributions.

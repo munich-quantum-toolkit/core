@@ -275,30 +275,15 @@ RotationParameter normalizeRotationParameter(OpBuilder& builder, Location loc,
       .getValue();
 }
 
-// The reduction itself produces 4 * atan(...). A round trip can swap the
-// operands of the product. Keep any result already in [-2π, 2π].
-static bool isBoundedAngle(Value value) {
-  double scale = 1.;
-  if (auto mul = value.getDefiningOp<arith::MulFOp>()) {
-    if (auto factor = mqt::valueToDouble(mul.getRhs())) {
-      scale = std::abs(*factor);
-      value = mul.getLhs();
-    } else if (auto factor = mqt::valueToDouble(mul.getLhs())) {
-      scale = std::abs(*factor);
-      value = mul.getRhs();
-    }
-  }
-  const auto bounds = mqt::knownFloatBounds(value);
-  return bounds && scale * bounds->second <= 2. * std::numbers::pi;
-}
-
 mqt::FloatExpression normalizeRotationParameter(mqt::FloatExpression angle) {
   if (const auto value = mqt::valueToDouble(angle.getValue())) {
     return mqt::FloatExpression::constant(
         angle.getBuilder(), angle.getLoc(),
         normalizeConstantRotationAngle(*value));
   }
-  if (isBoundedAngle(angle.getValue())) {
+  constexpr double limit = 2. * std::numbers::pi;
+  if (auto bounds = mqt::knownFloatBounds(angle.getValue());
+      bounds && -limit <= bounds->first && bounds->second <= limit) {
     return angle;
   }
   auto& builder = angle.getBuilder();

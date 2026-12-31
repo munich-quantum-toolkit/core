@@ -133,14 +133,21 @@ static LogicalResult unrollStaticLoop(IRRewriter& rewriter, scf::ForOp loop,
 
   // Materialize the original induction values without narrowing the bounds
   // to int64_t or requiring a representable step for the entire loop.
+  llvm::APInt lower(step.getBitWidth(), 0);
+  const bool constant =
+      matchPattern(loop.getLowerBound(), m_ConstantInt(&lower));
   generateUnrolledLoop(
       body, loop.getInductionVar(), tripCount.getZExtValue(),
-      [&](unsigned i, Value iv, OpBuilder builder) {
-        auto offset = arith::ConstantOp::create(
+      [&](unsigned i, Value iv, OpBuilder builder) -> Value {
+        auto index = arith::ConstantOp::create(
             builder, loop.getLoc(),
-            builder.getIntegerAttr(iv.getType(), step * i));
-        return builder.createOrFold<arith::AddIOp>(
-            loop.getLoc(), loop.getLowerBound(), offset);
+            builder.getIntegerAttr(iv.getType(), lower + step * i));
+        if (constant) {
+          return index;
+        }
+        // A symbolic lower bound can still give a constant trip count.
+        return arith::AddIOp::create(builder, loop.getLoc(),
+                                     loop.getLowerBound(), index);
       },
       nullptr, loop.getRegionIterArgs(), loop.getYieldedValues());
   SmallVector<Value> args{loop.getLowerBound()};
@@ -508,9 +515,9 @@ protected:
       }
       // Folding the outer induction values can expose more literal bounds.
       if (unrollFactor == -1 &&
-          failed(applyPatternsGreedily(getOperation(),
-                                       RewritePatternSet(&getContext()),
-                                       mqt::localRewriteConfig()))) {
+          failed(applyPatternsGreedily(
+              getOperation(), RewritePatternSet(&getContext()),
+              mqt::localRewriteConfig().setUseTopDownTraversal()))) {
         return signalPassFailure();
       }
     } while (unrollFactor == -1);

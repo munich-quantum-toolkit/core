@@ -308,13 +308,22 @@ serialize device access.
 ### Concurrent result collection
 
 The Qiskit and PennyLane adapters collect jobs one at a time by default. If the
-device supports concurrent calls on distinct jobs in one session, use
-`job.result(max_workers=8)` or `job.collect(max_workers=8)` to wait for and read
-up to eight jobs at once. Each worker reads all programs on one job in order.
-Results keep their input order. A single job uses no worker pool.
+device supports concurrent calls on distinct jobs in one session, set
+`collection_threads` to wait for and read several jobs at once:
 
-The call waits for active workers to finish even on interruption. Avoid other
-calls on the same batch during collection.
+```python
+backend.set_options(collection_threads=8)  # Qiskit
+device = qp.device("mqt.qdmi", device=device_id, collection_threads=8)  # PennyLane
+```
+
+The setting applies to every batch that the backend or device runs, including
+those from Qiskit primitives and QNodes. Each thread reads all programs on one
+job in order. Results keep their input order. A single job uses no extra thread.
+
+An interrupted call waits for active threads to finish. A second interruption
+returns at once and leaves them running. The next call that reads or replaces
+jobs in the batch waits for them first, while `job.cancel()` does not wait.
+Avoid other calls on the same batch during collection.
 
 ### Provider reservations
 

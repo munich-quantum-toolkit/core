@@ -122,8 +122,9 @@ a `uint32_t`. In Python, pass `seed=` and read the supplied value with
 from the system. The seed controls OpenQASM and QIR sampling. State extraction
 does not use this seed.
 
-Terminal sampling uses one simulation for all shots. QCO programs can share work
-before measurements and resets in function calls, loops, conditionals, and index
+Terminal sampling draws all shots from one final state DD
+{cite:p}`hillmichJustRealThing2020`. QCO programs can share work before
+measurements and resets in function calls, loops, conditionals, and index
 switches. Other QCO programs and Adaptive QIR programs can run shots in
 parallel. For Adaptive QIR with local controlled-gate arguments, each worker can
 group shots that follow the same measurement path.

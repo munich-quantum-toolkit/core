@@ -77,7 +77,13 @@ logicalStatePreparation(qc::QCProgramBuilder& builder,
 
       // The ancilla measures the site. Decoding uses the upper edge instead,
       // propagating the vertical prefix and clearing the horizontal edges.
-      const auto site = [&](Value row) {
+      builder.scfFor(zero, rows, one, [&](Value row) {
+        // Sweep upwards so each shared edge is the lower site's first
+        // contact and the upper site's last. This keeps four CNOT layers.
+        if (!decode && !rounds) {
+          auto last = builder.indexConstant(distance - 2);
+          row = arith::SubIOp::create(builder, last, row);
+        }
         auto top = add(base, row);
         auto upper = builder.loadQubit(data, top);
         auto control = upper;
@@ -95,39 +101,29 @@ logicalStatePreparation(qc::QCProgramBuilder& builder,
         auto below = builder.loadQubit(data, add(top, one));
         builder.cx(control, below);
         builder.h(control);
-        if (!decode && rounds) {
+        if (decode) {
+          return;
+        }
+        if (rounds) {
           // A correction flips the next check, carrying parity down the column.
           builder.scfIf(builder.measure(control), [&] { builder.z(below); });
+        } else {
+          builder.measure(control, syndrome, row);
         }
-        return control;
-      };
+      });
       if (decode || rounds) {
-        builder.scfFor(zero, rows, one, [&](Value row) { site(row); });
         return;
       }
 
-      // Scan upwards and start the parity loop at the topmost defect.
-      auto first = builder.scfFor(
-          one, columns, one, rows, [&](Value i, ValueRange args) {
-            auto row = arith::SubIOp::create(builder, rows, i).getResult();
-            auto defect = builder.measure(site(row), syndrome, row);
-            auto start =
-                arith::SelectOp::create(builder, defect, row, args.front());
-            return SmallVector<Value>{start};
-          });
-      builder.scfFor(
-          first.front(), rows, one, zeroBit, [&](Value i, ValueRange args) {
-            auto parity = arith::XOrIOp::create(
-                builder, args.front(), builder.loadClassicalBit(syndrome, i));
-            builder.storeClassicalBit(parity, syndrome, i);
-            return SmallVector<Value>{parity};
-          });
-      // Fixed quantum indices let the mapper unroll the corrections.
+      // Delay corrections so no site measurement has to wait for feedback.
       auto below = add(base, one);
-      builder.scfFor(zero, rows, one, [&](Value row) {
-        builder.scfIf(builder.loadClassicalBit(syndrome, row), [&] {
+      builder.scfFor(zero, rows, one, zeroBit, [&](Value row, ValueRange args) {
+        auto parity = arith::XOrIOp::create(
+            builder, args.front(), builder.loadClassicalBit(syndrome, row));
+        builder.scfIf(parity, [&] {
           builder.z(builder.loadQubit(data, add(below, row)));
         });
+        return SmallVector<Value>{parity};
       });
     });
   };

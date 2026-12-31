@@ -227,11 +227,15 @@ to use the interface, including ownership, side effects, and failure behavior
 that the signature does not convey. Keep specialist implementation details in
 the owning reference and link to them when needed.
 
-Cite papers with `{cite:p}` or `{cite:t}` and reuse one entry per paper in
-`docs/refs.bib`. Use the venue macros in `docs/lit_header.bib` for journals and
-conferences. Include the publication details and the publisher's `doi` when
-available. For papers on arXiv, put the identifier in `eprint` and set
-`eprinttype` to `arxiv`. Do not use the `url` field for papers.
+Cite the original paper where you explain a published method or result that MQT
+Core uses. For adaptations, state which parts apply. Point to the relevant
+algorithm, theorem, or figure when helpful.
+
+Use `{cite:p}` or `{cite:t}` and reuse one entry per paper in `docs/refs.bib`.
+Use the venue macros in `docs/lit_header.bib` for journals and conferences.
+Include the publication details and the publisher's `doi` when available. For
+papers on arXiv, put the identifier in `eprint` and set `eprinttype` to `arxiv`.
+Do not use the `url` field for papers.
 
 Integrate additions into the surrounding explanation rather than appending a
 record of each feature or fix. Remove duplicated caveats and contrasts with
@@ -453,8 +457,6 @@ source checkout, use `pytest -m linkcheck` to select one suite or `pytest -m ""`
 to run all suites. The command-line marker expression replaces the default
 selection, including when selecting a test file explicitly. Nox uses the same
 default selection; pass `nox -s tests -- -m linkcheck` to run a script suite.
-The upstream workflow runs the `qiskit_c_api` suite weekly and whenever the
-adoption script or the vendored Qiskit headers change.
 
 ## Documentation validation
 

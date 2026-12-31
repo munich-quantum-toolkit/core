@@ -196,12 +196,11 @@ Building MQT Core requires a C++20 compiler and [CMake](https://cmake.org/) 3.29
 or newer. As of November 2026, our CI tests the library with the following
 systems and compilers:
 
-- {code}`ubuntu-26.04`: {code}`Debug` build with coverage using {code}`gcc`
-- {code}`ubuntu-26.04-arm`: {code}`Release` build using {code}`gcc`
-- {code}`macos-26`: {code}`Release` and {code}`Debug` builds using
-  {code}`AppleClang`
+- {code}`ubuntu-26.04`: {code}`Debug` build with coverage using GCC
+- {code}`ubuntu-26.04-arm`: {code}`Release` build using GCC
+- {code}`macos-26`: {code}`Release` and {code}`Debug` builds using Apple Clang
 - {code}`windows-2025` and {code}`windows-11-arm`: {code}`Release` builds using
-  {code}`clang-cl`
+  Clang with the {code}`clang-cl` driver
 
 To access the latest build logs, visit the
 [GitHub Actions page](https://github.com/munich-quantum-toolkit/core/actions/workflows/ci.yml).
@@ -430,12 +429,11 @@ to a specific Python installation.
 
 The Python package itself lives in the {code}`python/mqt/core` directory.
 
-We recommend using [{code}`nox`][nox] for development. {code}`nox` is a Python
-automation tool that allows you to define tasks in a {code}`noxfile.py` file and
-then run them with a single command. If you have not installed it yet, see our
+We recommend [Nox][nox] for development. This Python tool lets you define tasks
+in {code}`noxfile.py` and run them with a single command. For setup, see the
 {ref}`installation guide for developers <development-setup>`.
 
-We define some convenient {code}`nox` sessions in our {code}`noxfile.py`:
+MQT Core defines the following Nox sessions:
 
 - {code}`tests` to run the Python tests
 - {code}`minimums` to run the Python tests with the minimum dependencies
@@ -448,9 +446,8 @@ These are explained in more detail in the following sections.
 ## Running the Python Tests
 
 The Python code is tested by unit tests using the
-[{code}`pytest`](https://docs.pytest.org/en/latest/) framework. The
-corresponding test files can be found in the {code}`test/python` directory. A
-{code}`nox` session is provided to conveniently run the Python tests.
+[{code}`pytest`](https://docs.pytest.org/en/latest/) framework. The test files
+are in {code}`test/python`. Run them with the {code}`tests` Nox session.
 
 ```console
 uvx nox -s tests
@@ -471,9 +468,8 @@ uvx nox -s tests-3.15
 
 :::{note}
 
-If you do not want to use {code}`nox`, you can also run the tests directly using
-{code}`pytest`. This requires that you have the project and its test
-dependencies installed in your virtual environment (e.g., by running
+To run the tests without Nox, use {code}`pytest`. Install MQT Core and its test
+dependencies in your virtual environment first (e.g., by running
 {code}`uv sync`).
 
 ```console
@@ -482,11 +478,9 @@ uv run pytest
 
 :::
 
-We provide an additional nox session {code}`minimums` that makes use of
-{code}`uv`'s {code}`--resolution=lowest-direct` flag to install the lowest
-possible versions of the direct dependencies. This ensures that the project can
-still be built and the tests pass with the minimum required versions of the
-dependencies.
+The {code}`minimums` Nox session passes {code}`--resolution=lowest-direct` to uv
+to install the lowest allowed versions of direct dependencies. It checks that
+MQT Core builds and passes its tests with those versions.
 
 ```console
 uvx nox -s minimums
@@ -497,7 +491,7 @@ uvx nox -s minimums
 The Python code is formatted and linted using a collection of pre-commit hooks.
 This collection includes
 
-- [ruff][ruff], an extremely fast Python linter and formatter written in Rust,
+- [Ruff][ruff], an extremely fast Python linter and formatter written in Rust,
   and
 - [ty][ty], Astral's type checker for Python.
 
@@ -511,7 +505,7 @@ prek install
 This will install the hooks in the {code}`.git/hooks` directory of the
 repository. The hooks will be executed whenever you commit changes.
 
-You can also run the {code}`nox` session {code}`lint` to run the hooks manually.
+The {code}`lint` Nox session runs the hooks manually.
 
 ```console
 uvx nox -s lint
@@ -519,8 +513,7 @@ uvx nox -s lint
 
 :::{note}
 
-If you do not want to use {code}`nox`, you can also run the hooks manually by
-using [{code}`prek`][prek].
+To run the hooks without Nox, use [{code}`prek`][prek].
 
 ```console
 prek run --all-files
@@ -533,24 +526,20 @@ prek run --all-files
 The Python code is documented using
 [Google-style docstrings](https://google.github.io/styleguide/pyguide.html#s3.8-comments-and-docstrings).
 Every public function, class, and module should have a docstring that explains
-what it does and how to use it. {code}`ruff` will check for missing docstrings
-and will explicitly warn you if you forget to add one.
+what it does and how to use it. Ruff warns about missing docstrings.
 
 We heavily rely on [type hints](https://docs.python.org/3/library/typing.html)
 to document the expected types of function arguments and return values. For the
 compiled parts of the code base, we provide type hints in the form of stub files
 in the {code}`python/mqt/core` directory. These stub files are auto-generated.
-Do not edit them directly. Instead, you can use the {code}`nox` session
-{code}`stubs` to regenerate them automatically.
+Use the {code}`stubs` Nox session to regenerate them. Do not edit them directly.
 
 ```console
 uvx nox -s stubs
 ```
 
-The Python API documentation is integrated into the overall documentation that
-we host on ReadTheDocs using the
-[{code}`sphinx-autoapi`](https://sphinx-autoapi.readthedocs.io/en/latest/)
-extension for Sphinx.
+[Sphinx AutoAPI](https://sphinx-autoapi.readthedocs.io/en/latest/) generates the
+Python API reference for the MQT Core documentation on Read the Docs.
 
 (working-on-documentation)=
 
