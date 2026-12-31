@@ -450,7 +450,8 @@ TEST(CompilerVerification, ResolvesLoopCarriedBoundsAndPhaseTables) {
           %active = tensor.extract %mask[%i] : tensor<3xi1>
           %next = qco.if %active args(%t = %p) -> (!qco.qubit) {
             %out = scf.for %j = %zero to %n step %one iter_args(%u = %t) -> !qco.qubit {
-              %v = qco.p(%a) %u : !qco.qubit
+              %root = math.sqrt %a : f64
+              %v = qco.p(%root) %u : !qco.qubit
               scf.yield %v : !qco.qubit
             }
             qco.yield %out : !qco.qubit
@@ -466,10 +467,10 @@ TEST(CompilerVerification, ResolvesLoopCarriedBoundsAndPhaseTables) {
       }
     })");
   MQT_ASSERT_SUCCESS(program);
-  // One phase of 1, skip the two halves, then three quarters.
-  auto flat = value(fromQASM("qubit q; p(1.75) q;"));
+  // One phase of 1, skip the second iteration, then three times sqrt(1/4).
+  auto flat = value(fromQASM("qubit q; p(2.5) q;"));
   const auto before = program->str();
-  qco::VerificationOptions options{.method = Method::ZX, .tolerance = 0.};
+  qco::VerificationOptions options{.tolerance = 0., .method = Method::ZX};
   EXPECT_EQ(value(verify(*program, flat, options)).verdict,
             Verdict::Equivalent);
   EXPECT_EQ(program->str(), before);

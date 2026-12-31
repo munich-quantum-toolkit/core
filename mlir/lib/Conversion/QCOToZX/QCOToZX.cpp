@@ -103,6 +103,38 @@ static std::optional<double> literalFactor(Value operand) {
   return std::nullopt;
 }
 
+static LogicalResult lowerInteger(Operation& op, Builder& builder,
+                                  DenseMap<Value, Attribute>& constants) {
+  Value result = op.getResult(0);
+  // Folding can refine poison to a value. Check the no-wrap promises
+  // on OpenQASM index expressions before using them to select wires.
+  auto lhs =
+      dyn_cast_if_present<IntegerAttr>(constants.lookup(op.getOperand(0)));
+  auto rhs =
+      dyn_cast_if_present<IntegerAttr>(constants.lookup(op.getOperand(1)));
+  if (!lhs || !rhs) {
+    return op.emitError("expected concrete integer operands");
+  }
+  auto flags = cast<arith::ArithIntegerOverflowFlagsInterface>(op);
+  const auto combine = [&](const APInt& a, const APInt& b) {
+    if (isa<arith::AddIOp>(op)) {
+      return a + b;
+    }
+    return isa<arith::SubIOp>(op) ? a - b : a * b;
+  };
+  const auto& a = lhs.getValue();
+  const auto& b = rhs.getValue();
+  const auto width = a.getBitWidth();
+  if ((flags.hasNoSignedWrap() &&
+       !combine(a.sext(2 * width), b.sext(2 * width)).isSignedIntN(width)) ||
+      (flags.hasNoUnsignedWrap() &&
+       !combine(a.zext(2 * width), b.zext(2 * width)).isIntN(width))) {
+    return op.emitError("integer overflow");
+  }
+  constants[result] = builder.getIntegerAttr(result.getType(), combine(a, b));
+  return success();
+}
+
 static LogicalResult lowerScalar(Operation& op, Builder& builder,
                                  Angles& angles,
                                  DenseMap<Value, Attribute>& constants) {
@@ -146,34 +178,8 @@ static LogicalResult lowerScalar(Operation& op, Builder& builder,
   if (!result.getType().isIntOrIndex() && !result.getType().isF64()) {
     return op.emitError("expected an integer, index or f64 result");
   }
-  // Folding can refine poison to a value. Check the no-wrap promises
-  // on OpenQASM index expressions before using them to select wires.
   if (isa<arith::AddIOp, arith::SubIOp, arith::MulIOp>(op)) {
-    auto lhs =
-        dyn_cast_if_present<IntegerAttr>(constants.lookup(op.getOperand(0)));
-    auto rhs =
-        dyn_cast_if_present<IntegerAttr>(constants.lookup(op.getOperand(1)));
-    if (!lhs || !rhs) {
-      return op.emitError("expected concrete integer operands");
-    }
-    auto flags = cast<arith::ArithIntegerOverflowFlagsInterface>(op);
-    const auto combine = [&](const APInt& a, const APInt& b) {
-      if (isa<arith::AddIOp>(op)) {
-        return a + b;
-      }
-      return isa<arith::SubIOp>(op) ? a - b : a * b;
-    };
-    const auto& a = lhs.getValue();
-    const auto& b = rhs.getValue();
-    const auto width = a.getBitWidth();
-    if ((flags.hasNoSignedWrap() &&
-         !combine(a.sext(2 * width), b.sext(2 * width)).isSignedIntN(width)) ||
-        (flags.hasNoUnsignedWrap() &&
-         !combine(a.zext(2 * width), b.zext(2 * width)).isIntN(width))) {
-      return op.emitError("integer overflow");
-    }
-    constants[result] = builder.getIntegerAttr(result.getType(), combine(a, b));
-    return success();
+    return lowerInteger(op, builder, constants);
   }
   if (auto cast = dyn_cast<arith::ArithNonNegFlagInterface>(op);
       cast && cast.getNonNeg()) {
@@ -277,6 +283,13 @@ static LogicalResult lowerScalar(Operation& op, Builder& builder,
       return op.emitError("angle coefficient overflow");
     }
     angle.numerator = sum.get(builder);
+  }
+  // Reuse an exact literal across iterations. A wider offset still needs
+  // MLIR's f64 evaluation if it feeds a nonlinear operation.
+  if (!angle.wrapped && angle.denominator == 1 &&
+      angle.numerator.terms.empty() &&
+      isa_and_present<FloatAttr>(angle.numerator.radians)) {
+    constants[result] = angle.numerator.radians;
   }
   angles[result] = angle;
   return success();
@@ -970,7 +983,7 @@ struct Circuit {
           layout.positions[output] = position(input);
         }
       } else {
-        constants[output] = constants.lookup(input);
+        constants[output] = mqt::valueToConstantAttr(input, constants);
         if (output.getType().isF64()) {
           angles[output] = angles.lookup(input);
         }
