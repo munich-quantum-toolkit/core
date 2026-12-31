@@ -673,6 +673,12 @@ struct ReplaceWithKnownGates final : OpRewritePattern<typename Ops::InvOp> {
               Ops::replacePermutedGate(g, reversed, rewriter);
               return success();
             })
+            .Case([&](iSWAPOp g) {
+              rewriter.replaceOpWithNewOp<XXPlusYYOp>(g, Ops::getTarget(g, 0),
+                                                      Ops::getTarget(g, 1),
+                                                      std::numbers::pi, 0.);
+              return success();
+            })
             .Default(failure());
     if (failed(replaced)) {
       return failure();

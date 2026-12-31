@@ -985,7 +985,8 @@ def DecomposeMultiControlled
     `qco.s`, `qco.sdg`, `qco.t`, `qco.tdg`, `qco.sx`, `qco.sxdg`,
     `qco.rx`, `qco.ry`, `qco.rz`, `qco.r`, `qco.u`, `qco.u2`,
     `qco.rxx`, `qco.ryy`, `qco.rzx`, `qco.rzz`,
-    `qco.swap`, or `qco.p` body, and
+    `qco.swap`, `qco.iswap`, `qco.xx_plus_yy`, `qco.xx_minus_yy`,
+    `qco.dcx`, `qco.ecr`, or `qco.p` body, and
     `qco.rccx`. Rotation and phase angles may be constants or runtime SSA values,
     including classical expressions inside the control region.
     Controls over composite bodies are distributed across their operations
@@ -1026,6 +1027,9 @@ def DecomposeMultiControlled
     | SX and adjoint | any | Phase with angle ±π/2 in the X basis |
     | Constant phase | any (`±π`) | Routed through the Z path |
     | SWAP | ≥ `min-qubits` | `MCSWAP(C, a, b) = CX(a,b) · MCX(C ∪ {b}, a) · CX(a,b)` |
+    | iSWAP, XX±YY | ≥3 | SWAP decomposition with a controlled RX in place of the controlled X, and local basis changes |
+    | DCX | ≥3 | Two controlled X gates |
+    | ECR | ≥3 | One CX and local gates before and after a controlled X on the first target |
 
     Width is the total number of qubits the gate acts on (controls plus
     targets). Set `min-controls` to also require a minimum number of controls.

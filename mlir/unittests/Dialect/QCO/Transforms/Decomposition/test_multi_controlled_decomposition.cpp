@@ -95,11 +95,53 @@ static constexpr std::array K_ANCILLA_ANGLES = {
     2 * std::numbers::pi,
     -2 * std::numbers::pi,
 };
-static constexpr std::array K_TWO_QUBIT_ROTATIONS = {
-    std::tuple{"rxx", &QCOProgramBuilder::rxx, &RXXOp::unitaryMatrix},
-    std::tuple{"ryy", &QCOProgramBuilder::ryy, &RYYOp::unitaryMatrix},
-    std::tuple{"rzx", &QCOProgramBuilder::rzx, &RZXOp::unitaryMatrix},
-    std::tuple{"rzz", &QCOProgramBuilder::rzz, &RZZOp::unitaryMatrix},
+
+/// Emit a two-target gate and use the angle for each of its parameters.
+template <auto Method>
+static std::pair<Value, Value> emitTwoTarget(QCOProgramBuilder& builder,
+                                             Value angle, Value q0, Value q1) {
+  if constexpr (requires { (builder.*Method)(angle, angle, q0, q1); }) {
+    return (builder.*Method)(angle, angle, q0, q1);
+  } else if constexpr (requires { (builder.*Method)(angle, q0, q1); }) {
+    return (builder.*Method)(angle, q0, q1);
+  } else {
+    return (builder.*Method)(q0, q1);
+  }
+}
+
+template <typename Op> static Matrix4x4 twoTargetMatrix(double angle) {
+  if constexpr (requires { Op::unitaryMatrix(angle, angle); }) {
+    return Op::unitaryMatrix(angle, angle);
+  } else if constexpr (requires { Op::unitaryMatrix(angle); }) {
+    return Op::unitaryMatrix(angle);
+  } else {
+    return Op::getUnitaryMatrix();
+  }
+}
+
+/// Name, parameter count, builder and matrix of every two-target gate.
+static constexpr std::array K_TWO_TARGET_GATES = {
+    std::tuple{"rxx", 1U, &emitTwoTarget<&QCOProgramBuilder::rxx>,
+               &twoTargetMatrix<RXXOp>},
+    std::tuple{"ryy", 1U, &emitTwoTarget<&QCOProgramBuilder::ryy>,
+               &twoTargetMatrix<RYYOp>},
+    std::tuple{"rzx", 1U, &emitTwoTarget<&QCOProgramBuilder::rzx>,
+               &twoTargetMatrix<RZXOp>},
+    std::tuple{"rzz", 1U, &emitTwoTarget<&QCOProgramBuilder::rzz>,
+               &twoTargetMatrix<RZZOp>},
+    std::tuple{"xx_plus_yy", 2U, &emitTwoTarget<&QCOProgramBuilder::xx_plus_yy>,
+               &twoTargetMatrix<XXPlusYYOp>},
+    std::tuple{"xx_minus_yy", 2U,
+               &emitTwoTarget<&QCOProgramBuilder::xx_minus_yy>,
+               &twoTargetMatrix<XXMinusYYOp>},
+    std::tuple{"swap", 0U, &emitTwoTarget<&QCOProgramBuilder::swap>,
+               &twoTargetMatrix<SWAPOp>},
+    std::tuple{"iswap", 0U, &emitTwoTarget<&QCOProgramBuilder::iswap>,
+               &twoTargetMatrix<iSWAPOp>},
+    std::tuple{"dcx", 0U, &emitTwoTarget<&QCOProgramBuilder::dcx>,
+               &twoTargetMatrix<DCXOp>},
+    std::tuple{"ecr", 0U, &emitTwoTarget<&QCOProgramBuilder::ecr>,
+               &twoTargetMatrix<ECROp>},
 };
 /// Expected elementary Ctrl@X counts after default `min-qubits=3` lowering.
 ///
@@ -2261,7 +2303,7 @@ TEST_F(MultiControlledDecompositionTest, ControlledSwapRespectsMinQubits) {
 
 TEST_F(MultiControlledDecompositionTest,
        ControlledPauliRotationsPreserveRuntimeAngles) {
-  for (const auto& [name, emitRotation, matrix] : K_TWO_QUBIT_ROTATIONS) {
+  for (const auto& [name, numParams, emit, matrix] : K_TWO_TARGET_GATES) {
     SCOPED_TRACE(name);
     for (const size_t numControls : {1U, 2U, 4U}) {
       SCOPED_TRACE(numControls);
@@ -2279,8 +2321,7 @@ TEST_F(MultiControlledDecompositionTest,
             };
             builder.ctrl(controls, targets, [&](ValueRange args) {
               Value angle = arith::NegFOp::create(builder, parameter);
-              auto [first, second] =
-                  (builder.*emitRotation)(angle, args[1], args[0]);
+              auto [first, second] = emit(builder, angle, args[1], args[0]);
               return SmallVector<Value>{second, first};
             });
             return SmallVector<Value>{};
@@ -2323,27 +2364,27 @@ TEST_F(MultiControlledDecompositionTest,
 
 TEST_F(MultiControlledDecompositionTest,
        ControlledPauliRotationsRespectNativeTargetAndMinQubits) {
-  for (const auto& [name, emitRotation, matrix] : K_TWO_QUBIT_ROTATIONS) {
+  for (const auto& [name, numParams, emit, matrix] : K_TWO_TARGET_GATES) {
     SCOPED_TRACE(name);
     using Capability = CompilerTarget::OperationCapability;
     const auto target = llvm::cantFail(CompilerTarget::create(
         3, CompilerTarget::Connectivity::allToAll(),
         CompilerTarget::NativeOperations::fromOperations({
-            llvm::cantFail(
-                Capability::create(name, Capability::Arity::variadic(3), 1)),
+            llvm::cantFail(Capability::create(
+                name, Capability::Arity::variadic(3), numParams)),
         })));
     for (const StringRef mode : {"width", "target", "lowered"}) {
       SCOPED_TRACE(mode.str());
       OwningOpRef<ModuleOp> moduleOp =
           QCOProgramBuilder::build(context(), [&](QCOProgramBuilder& builder) {
+            Value angle = builder.floatConstant(0.73);
             Value control = builder.staticQubit(2);
             SmallVector<Value> targets{
                 builder.staticQubit(0),
                 builder.staticQubit(1),
             };
             builder.ctrl(ValueRange{control}, targets, [&](ValueRange args) {
-              auto [first, second] =
-                  (builder.*emitRotation)(0.73, args[0], args[1]);
+              auto [first, second] = emit(builder, angle, args[0], args[1]);
               return SmallVector<Value>{first, second};
             });
             return SmallVector<Value>{};
@@ -2397,9 +2438,15 @@ TEST_F(MultiControlledDecompositionTest,
           if (k == 2) {
             controls.push_back(b.staticQubit(1));
           }
-          auto [next, targets] =
-              b.mcdcx(controls, b.staticQubit(k), b.staticQubit(k + 1));
-          b.mcdcx(next, targets.first, targets.second);
+          SmallVector<Value> targets{b.staticQubit(k), b.staticQubit(k + 1)};
+          const auto rootSwap = [&](ValueRange args) {
+            return SmallVector<Value>(b.pow(0.5, args, [&](ValueRange inner) {
+              auto [first, second] = b.swap(inner[0], inner[1]);
+              return SmallVector<Value>{first, second};
+            }));
+          };
+          auto [next, outputs] = b.ctrl(controls, targets, rootSwap);
+          b.ctrl(next, outputs, rootSwap);
           return SmallVector<Value>{};
         });
     ASSERT_TRUE(moduleOp);
@@ -2407,7 +2454,7 @@ TEST_F(MultiControlledDecompositionTest,
     size_t count = 0;
     moduleOp->walk([&](CtrlOp op) {
       EXPECT_EQ(op.getNumControls(), k);
-      EXPECT_TRUE(isa_and_nonnull<DCXOp>(
+      EXPECT_TRUE(isa_and_nonnull<PowOp>(
           mlir::mqt::getSoleBodyUnitary<UnitaryOpInterface>(*op.getBody())
               .getOperation()));
       ++count;

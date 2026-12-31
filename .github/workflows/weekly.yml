@@ -35,6 +35,17 @@ jobs:
     permissions:
       contents: read
 
+  report-packaging-failure:
+    name: 📣 Report packaging failure
+    needs: [packaging]
+    if: failure()
+    uses: $/.github/workflows/reusable-ci-issue.yml
+    with:
+      name: Python packaging
+    secrets:
+      APP_ID: ${{ secrets.APP_ID }}
+      APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
+
   # -- Catalyst --------------------------------------------------------------
 
   catalyst-abi-check:

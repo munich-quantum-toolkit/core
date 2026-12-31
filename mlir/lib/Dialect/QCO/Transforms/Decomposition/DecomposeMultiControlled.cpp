@@ -111,6 +111,12 @@ public:
     });
   }
 
+  void rx(ArrayRef<size_t> wires, const mqt::FloatParameter& theta) {
+    emitControlled(wires, [&](Value arg) {
+      return RXOp::create(*builder_, loc_, arg, theta).getOutputQubit(0);
+    });
+  }
+
   void rz(size_t q, const mqt::FloatParameter& theta) {
     setWire(q, RZOp::create(*builder_, loc_, wire(q), theta).getOutputQubit(0));
   }
@@ -1447,6 +1453,12 @@ private:
 
 } // namespace
 
+/// Return the index of a gate operand among all qubits of its control.
+static size_t targetIndex(CtrlOp op, UnitaryOpInterface inner, size_t operand) {
+  return op.getNumControls() +
+         cast<BlockArgument>(inner.getInputQubit(operand)).getArgNumber();
+}
+
 static bool isWithinTargetNativeUnitary(UnitaryOpInterface op,
                                         const CompilerTarget* target,
                                         StaticSites* staticSites) {
@@ -2277,16 +2289,47 @@ struct DecomposeControlledGatePattern final : OpRewritePattern<CtrlOp> {
       return mqt::unrollModifier(op, rewriter);
     }
 
-    // MCSWAP(C, a, b) = CX(a,b) · MCX(C ∪ {b}, a) · CX(a,b).
-    if (op.getNumTargets() == 2 && isa<SWAPOp>(inner.getOperation())) {
+    // CX(a,b) maps b to a control for X or RX on a, which exchanges |01> and
+    // |10>. XX-YY acts on |00> and |11> instead. Only the middle gate needs the
+    // controls.
+    if (isa<SWAPOp, iSWAPOp, XXPlusYYOp, XXMinusYYOp>(inner.getOperation())) {
+      const auto a = targetIndex(op, inner, 0);
+      const auto b = targetIndex(op, inner, 1);
+      const bool minus = isa<XXMinusYYOp>(inner.getOperation());
+      mqt::hoistSupportingOpsBefore(*op.getBody(), inner.getOperation(), op,
+                                    rewriter);
       rewriter.setInsertionPoint(op);
+      mqt::FloatParameter theta(-K_PI);
+      mqt::FloatParameter beta(0.);
+      if (inner.getNumParams() == 2) {
+        theta = mqt::foldParameter(inner.getParameter(0));
+        beta = mqt::scaleParameter(rewriter, op.getLoc(), inner.getParameter(1),
+                                   minus ? -1. : 1.);
+      }
+      const bool rotated = mqt::parameterToConstantDouble(beta) != 0.;
       SmallVector<Value> wires(op.getInputQubits());
       GateEmitter emitter(rewriter, op.getLoc(), wires);
-      auto mcx = llvm::to_vector(llvm::seq(numControls));
-      mcx.append({numControls + 1, numControls});
-      emitter.cx(numControls, numControls + 1);
-      emitter.x(mcx);
-      emitter.cx(numControls, numControls + 1);
+      auto controlled = llvm::to_vector(llvm::seq(numControls));
+      controlled.append({b, a});
+      if (minus) {
+        emitter.x(b);
+      }
+      if (rotated) {
+        emitter.rz(a, beta);
+      }
+      emitter.cx(a, b);
+      if (isa<SWAPOp>(inner.getOperation())) {
+        emitter.x(controlled);
+      } else {
+        emitter.rx(controlled, theta);
+      }
+      emitter.cx(a, b);
+      if (rotated) {
+        emitter.rz(a, mqt::scaleParameter(rewriter, op.getLoc(), beta, -1.));
+      }
+      if (minus) {
+        emitter.x(b);
+      }
       rewriter.replaceOp(op, wires);
       return success();
     }
@@ -2295,10 +2338,8 @@ struct DecomposeControlledGatePattern final : OpRewritePattern<CtrlOp> {
         isa<RXXOp, RYYOp, RZXOp, RZZOp>(inner.getOperation())) {
       const auto axes = getPauliAxes(inner.getOperation());
       const std::array targets{
-          numControls +
-              cast<BlockArgument>(inner.getInputQubit(0)).getArgNumber(),
-          numControls +
-              cast<BlockArgument>(inner.getInputQubit(1)).getArgNumber(),
+          targetIndex(op, inner, 0),
+          targetIndex(op, inner, 1),
       };
       mqt::hoistSupportingOpsBefore(*op.getBody(), inner.getOperation(), op,
                                     rewriter);
@@ -2334,6 +2375,33 @@ struct DecomposeControlledGatePattern final : OpRewritePattern<CtrlOp> {
           wires[target] = SOp::create(rewriter, op.getLoc(), wires[target])
                               .getOutputQubit(0);
         }
+      }
+      rewriter.replaceOp(op, wires);
+      return success();
+    }
+
+    if (isa<DCXOp, ECROp>(inner.getOperation())) {
+      const auto a = targetIndex(op, inner, 0);
+      const auto b = targetIndex(op, inner, 1);
+      rewriter.setInsertionPoint(op);
+      SmallVector<Value> wires(op.getInputQubits());
+      GateEmitter emitter(rewriter, op.getLoc(), wires);
+      auto controlled = llvm::to_vector(llvm::seq(numControls));
+      if (isa<DCXOp>(inner.getOperation())) {
+        controlled.append({a, b});
+        emitter.x(controlled);
+        std::swap(controlled[numControls], controlled[numControls + 1]);
+        emitter.x(controlled);
+      } else {
+        // ECR = V† · X(a) · V with V = T(a) · CX(b,a) · H(b).
+        controlled.push_back(a);
+        emitter.h(b);
+        emitter.cx(b, a);
+        emitter.t(a);
+        emitter.x(controlled);
+        emitter.tdg(a);
+        emitter.cx(b, a);
+        emitter.h(b);
       }
       rewriter.replaceOp(op, wires);
       return success();

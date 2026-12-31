@@ -381,7 +381,8 @@ With Catalyst, `BasisState` accepts runtime bit arrays and reordered wire
 subsets. It must precede every other operation; repeated preparation and resets
 are unsupported. `QubitUnitary` accepts runtime matrices on at most two wires,
 including controls, and supports adjoints and negative controls. Larger matrices
-and general `StatePrep` require decomposition.
+and general `StatePrep` require decomposition, which ordinary QNodes apply
+automatically.
 
 Ordinary QNodes support ECR, SX, U1, U2, and U3 directly. With PennyLane 2,
 Catalyst captures the program and decomposes gates for the device by default.

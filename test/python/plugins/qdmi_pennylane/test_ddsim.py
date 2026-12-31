@@ -285,6 +285,20 @@ def test_gate_semantics_against_pennylane_reference(make_operations: Callable[[M
     np.testing.assert_allclose(actual, expected, atol=0.025)
 
 
+def test_leading_state_preparation() -> None:
+    """Decompose a batched state preparation at the start of a circuit."""
+    from .sdk import qp
+
+    features = np.array([[1, 2, 3, 4], [4, 1, 0, 2]]) / np.sqrt([[30], [21]])
+
+    @qp.qnode(qp.device("mqt.ddsim.default", wires=2), shots=20_000)
+    def circuit() -> ProbabilityMP:
+        qp.AmplitudeEmbedding(features, wires=[1, 0])
+        return qp.probs(wires=[1, 0])
+
+    np.testing.assert_allclose(circuit(), features**2, atol=0.025)
+
+
 def test_invalid_native_program_prevents_batch_submission() -> None:
     """Validate every compiled tape before accepting any job in the batch."""
     from mqt.core.plugins.pennylane import DDSIMDevice, PennyLaneTranslationError

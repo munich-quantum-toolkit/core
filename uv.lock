@@ -2372,7 +2372,7 @@ docs = [
     { name = "sphinx-autoapi", specifier = ">=3.6.1" },
     { name = "sphinx-copybutton", specifier = ">=0.5.2" },
     { name = "sphinx-design", specifier = ">=0.7" },
-    { name = "sphinx-llm", specifier = ">=1" },
+    { name = "sphinx-llm", specifier = ">=1.2" },
     { name = "sphinxcontrib-bibtex", specifier = ">=2.7" },
     { name = "sphinxext-opengraph", specifier = ">=0.13" },
     { name = "typing-extensions", marker = "python_full_version >= '3.12' and python_full_version < '3.15'", specifier = ">=4.13" },

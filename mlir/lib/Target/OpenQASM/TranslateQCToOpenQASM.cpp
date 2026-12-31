@@ -4324,13 +4324,22 @@ private:
     }
     const auto spelling = version2_ && base == "p" ? StringRef("u1") : base;
     if (controls != 0 && controls <= 2) {
-      const auto* gate =
-          includedGate(qc::controlledGateName(spelling, controls));
+      const auto name = qc::controlledGateName(spelling, controls);
+      const auto* gate = includedGate(name);
       if (gate != nullptr && gate->controlCount == controls && !gate->inverse &&
           !gate->variadicControls &&
           gate->parameterCount == call.parameters.size() &&
           qc::getStandardGateDescriptor(gate->gate).operationSymbol == base) {
         call.symbol = gate->name;
+        return success();
+      }
+      // OpenQASM 2 has no modifiers, so define the gate instead.
+      if (version2_ && hasFixedHelper(name)) {
+        auto symbol = portableGateSymbol(name);
+        if (failed(symbol)) {
+          return failure();
+        }
+        call.symbol = *symbol;
         return success();
       }
     }
@@ -4468,7 +4477,8 @@ private:
     }
     if (version2_ && !call.modifiers.empty()) {
       return fail(operation,
-                  "OpenQASM 2 requires modifiers to be lowered before export");
+                  "OpenQASM 2 has no gate modifiers; decompose gates with "
+                  "multiple controls or targets before export");
     }
     if (nativeTarget_ && !version2_) {
       if (const auto* gate = includedGate(call.symbol)) {
@@ -4513,19 +4523,7 @@ private:
         (!version2_ || gate->availability != GateAvailability::Language)) {
       return symbol;
     }
-    if (version2_) {
-      const bool hasHelper =
-          llvm::StringSwitch<bool>(symbol)
-              .Cases({"sx", "sxdg", "swap", "r", "iswap", "dcx"}, true)
-              .Cases({"rxx", "ryy", "rzz", "rzx", "rccx"}, true)
-              .Default(false);
-      if (!hasHelper) {
-        emitError(function.getLoc()) << "OpenQASM 2 requires gate '" << symbol
-                                     << "' to be lowered before export";
-        return failure();
-      }
-    } else if (gate == nullptr ||
-               gate->availability != GateAvailability::Compatibility) {
+    if (!hasFixedHelper(symbol)) {
       emitError(function.getLoc())
           << "OpenQASM emission error: unsupported quantum gate '" << symbol
           << "'";
@@ -4545,31 +4543,44 @@ private:
     return StringRef(it->second);
   }
 
-  void emitFixedHelpers(llvm::raw_ostream& stream) const {
-    if (version2_) {
-      if (fixedHelpers.contains("sx")) {
-        stream << "gate sx q { h q; s q; h q; }\n";
-      }
-      if (fixedHelpers.contains("sxdg")) {
-        stream << "gate sxdg q { h q; sdg q; h q; }\n";
-      }
-      if (fixedHelpers.contains("swap")) {
-        stream << "gate swap a, b { cx a,b; cx b,a; cx a,b; }\n";
-      }
-    }
-    if (version2_ && !uHelperName_.empty()) {
-      stream << "gate " << uHelperName_
-             << "(p0, p1, p2) q {\n"
-                "  u1(p2) q;\n  ry(p0) q;\n  u1(p1) q;\n}\n";
-    } else if (!uHelperName_.empty()) {
-      stream << "gate " << uHelperName_
-             << "(p0, p1, p2) q {\n"
-                "  gphase(-p0 / 2);\n"
-                "  U(p0, p1, p2) q;\n"
-                "}\n";
-    }
-    using HelperDefinition = std::pair<StringLiteral, StringLiteral>;
-    constexpr std::array helpers{
+  using HelperDefinition = std::pair<StringLiteral, StringLiteral>;
+
+  /// Return gate definitions that are valid in OpenQASM 2 and 3.
+  [[nodiscard]] static ArrayRef<HelperDefinition> fixedHelperDefinitions() {
+    static constexpr std::array HELPERS{
+        HelperDefinition{"sx", " q { h q; s q; h q; }\n"},
+        HelperDefinition{"sxdg", " q { h q; sdg q; h q; }\n"},
+        HelperDefinition{"swap", " a, b { cx a,b; cx b,a; cx a,b; }\n"},
+        HelperDefinition{"cs", " a, b { cu1(pi / 2) a,b; }\n"},
+        HelperDefinition{"csdg", " a, b { cu1(-pi / 2) a,b; }\n"},
+        HelperDefinition{"ct", " a, b { cu1(pi / 4) a,b; }\n"},
+        HelperDefinition{"ctdg", " a, b { cu1(-pi / 4) a,b; }\n"},
+        HelperDefinition{"csx", " a, b { h b; cu1(pi / 2) a,b; h b; }\n"},
+        HelperDefinition{"csxdg", " a, b { h b; cu1(-pi / 2) a,b; h b; }\n"},
+        HelperDefinition{"ccz", " a, b, c { h c; ccx a,b,c; h c; }\n"},
+        HelperDefinition{"crx", "(p0) q0, q1 {\n"
+                                "  h q1;\n"
+                                "  crz(p0) q0, q1;\n"
+                                "  h q1;\n"
+                                "}\n"},
+        HelperDefinition{"cry", "(p0) q0, q1 {\n"
+                                "  ry(p0 / 2) q1;\n"
+                                "  cx q0, q1;\n"
+                                "  ry(-p0 / 2) q1;\n"
+                                "  cx q0, q1;\n"
+                                "}\n"},
+        HelperDefinition{"cr", "(p0, p1) q0, q1 {\n"
+                               "  rz(-p1) q1;\n"
+                               "  h q1;\n"
+                               "  crz(p0) q0, q1;\n"
+                               "  h q1;\n"
+                               "  rz(p1) q1;\n"
+                               "}\n"},
+        HelperDefinition{"cswap", " q0, q1, q2 {\n"
+                                  "  cx q2, q1;\n"
+                                  "  ccx q0, q1, q2;\n"
+                                  "  cx q2, q1;\n"
+                                  "}\n"},
         HelperDefinition{"r", "(p0, p1) q {\n"
                               "  rz(-p1) q;\n"
                               "  rx(p0) q;\n"
@@ -4618,9 +4629,10 @@ private:
                                 "  h q1;\n"
                                 "}\n"},
         HelperDefinition{"ecr", " q0, q1 {\n"
-                                "  gphase(-pi / 4);\n"
-                                "  s q0;\n"
-                                "  sx q1;\n"
+                                "  rz(pi / 2) q0;\n"
+                                "  h q1;\n"
+                                "  s q1;\n"
+                                "  h q1;\n"
                                 "  cx q0, q1;\n"
                                 "  x q0;\n"
                                 "}\n"},
@@ -4637,38 +4649,50 @@ private:
                                  "}\n"},
         HelperDefinition{"xx_plus_yy", "(p0, p1) q0, q1 {\n"
                                        "  rz(p1) q0;\n"
-                                       "  sdg q1;\n"
                                        "  s q0;\n"
-                                       "  sx q1;\n"
-                                       "  s q1;\n"
+                                       "  ry(pi / 2) q1;\n"
                                        "  cx q1, q0;\n"
                                        "  ry(-p0 / 2) q0;\n"
                                        "  ry(-p0 / 2) q1;\n"
                                        "  cx q1, q0;\n"
                                        "  sdg q0;\n"
-                                       "  sdg q1;\n"
                                        "  rz(-p1) q0;\n"
-                                       "  inv @ sx q1;\n"
-                                       "  s q1;\n"
+                                       "  ry(-pi / 2) q1;\n"
                                        "}\n"},
         HelperDefinition{"xx_minus_yy", "(p0, p1) q0, q1 {\n"
-                                        "  sdg q0;\n"
+                                        "  ry(pi / 2) q0;\n"
                                         "  rz(-p1) q1;\n"
-                                        "  sx q0;\n"
                                         "  s q1;\n"
-                                        "  s q0;\n"
                                         "  cx q0, q1;\n"
                                         "  ry(p0 / 2) q0;\n"
                                         "  ry(-p0 / 2) q1;\n"
                                         "  cx q0, q1;\n"
-                                        "  sdg q0;\n"
                                         "  sdg q1;\n"
-                                        "  inv @ sx q0;\n"
                                         "  rz(p1) q1;\n"
-                                        "  s q0;\n"
+                                        "  ry(-pi / 2) q0;\n"
                                         "}\n"},
     };
-    for (const auto& [symbol, body] : helpers) {
+    return HELPERS;
+  }
+
+  [[nodiscard]] static bool hasFixedHelper(StringRef symbol) {
+    return llvm::is_contained(llvm::make_first_range(fixedHelperDefinitions()),
+                              symbol);
+  }
+
+  void emitFixedHelpers(llvm::raw_ostream& stream) const {
+    if (version2_ && !uHelperName_.empty()) {
+      stream << "gate " << uHelperName_
+             << "(p0, p1, p2) q {\n"
+                "  u1(p2) q;\n  ry(p0) q;\n  u1(p1) q;\n}\n";
+    } else if (!uHelperName_.empty()) {
+      stream << "gate " << uHelperName_
+             << "(p0, p1, p2) q {\n"
+                "  gphase(-p0 / 2);\n"
+                "  U(p0, p1, p2) q;\n"
+                "}\n";
+    }
+    for (const auto& [symbol, body] : fixedHelperDefinitions()) {
       if (auto it = fixedHelpers.find(symbol); it != fixedHelpers.end()) {
         stream << "gate " << it->second << body << '\n';
       }
