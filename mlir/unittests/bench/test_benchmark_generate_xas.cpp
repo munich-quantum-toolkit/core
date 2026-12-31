@@ -26,7 +26,7 @@ using ::mqt::test::value;
 
 TEST(GenerateProgramTest, SamplesXASAgainstReference) {
   test::expectSamplingMatchesReference(value(XAS::create()));
-  const auto benchmark = value(XAS::create({.sites = 3, .timeIndex = 2}));
+  const auto benchmark = value(XAS::create({.sites = 5, .timeIndex = 2}));
   test::expectPortableExecution(benchmark, 2048);
   test::expectOpenQASMRoundTrip(benchmark, 2048);
   test::expectStaticTargetExecution(benchmark);

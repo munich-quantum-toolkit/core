@@ -39,9 +39,13 @@ SmallVector<Value> repeatUntilSuccess(qc::QCProgramBuilder& builder,
         // X.
         builder.h(ancilla);
         builder.t(ancilla);
-        detail::applyFanOut(builder, ancilla, data, 0, size);
+        // Change basis once for both controlled X products. The two
+        // trees between them cancel across the ancilla Hadamard.
+        detail::fanOutTree(builder, data, size, true);
+        builder.cx(ancilla, first);
         builder.h(ancilla);
-        detail::applyFanOut(builder, ancilla, data, 0, size);
+        builder.cx(ancilla, first);
+        detail::fanOutTree(builder, data, size);
         builder.t(ancilla);
         builder.h(ancilla);
 

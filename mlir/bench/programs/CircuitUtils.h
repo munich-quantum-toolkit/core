@@ -30,6 +30,10 @@ namespace detail {
 void applyFanOut(mlir::qc::QCProgramBuilder& builder, mlir::Value control,
                  mlir::Value targets, int64_t begin, int64_t end);
 
+/// Spread the first wire over a clean register, or reverse that tree.
+void fanOutTree(mlir::qc::QCProgramBuilder& builder, mlir::Value data,
+                int64_t size, bool inverse = false);
+
 /// Measure the X parity of the register into result bit zero.
 void measureXParity(mlir::qc::QCProgramBuilder& builder, mlir::Value data,
                     int64_t size, mlir::Value result);

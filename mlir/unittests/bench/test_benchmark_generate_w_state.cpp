@@ -36,7 +36,7 @@
 namespace mqt::bench {
 
 TEST(GenerateProgramTest, WStatePreservesCoherenceAndStructuredLoops) {
-  for (const size_t qubits : {1U, 3U, 16U}) {
+  for (const size_t qubits : {1U, 3U, 5U, 16U}) {
     const auto benchmark = llvm::cantFail(WState::create({.qubits = qubits}));
     auto qc = generate(benchmark);
     ASSERT_TRUE(mlir::succeeded(qc));
