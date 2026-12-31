@@ -164,6 +164,14 @@ Retries create additional executions and can incur charges. Successful jobs are
 reused; errors that do not confirm job failure require
 [explicit recovery](#recovering-results-after-a-failure).
 
+### Collect jobs concurrently
+
+A batch or gradient can span several jobs. Set `collection_threads` when
+creating the device to
+[collect their results concurrently](driver.md#concurrent-result-collection).
+Threads may call the same custom measurement's `process_samples()` for different
+shot partitions at the same time. Keep the default if it requires serial calls.
+
 ### Reuse an open device
 
 Pass an open device to `qp.device("mqt.qdmi", device=device)` to keep its
@@ -448,11 +456,6 @@ counts = postprocess(job.result())[0]
 `submit()` accepts the same preprocessed tapes and execution configuration as
 `execute()`, which submits and collects in one call. Job IDs identify provider
 work; their availability does not guarantee retrieval after process termination.
-
-For batches split across several jobs, you can
-[collect results concurrently](driver.md#concurrent-result-collection).
-Workers may call the same custom measurement's `process_samples()` for different
-shot partitions at the same time. Keep the default if it requires serial calls.
 
 If this execution stops, keep the same Python session. After resolving a
 connection or result-read problem, recover the measurement values from the

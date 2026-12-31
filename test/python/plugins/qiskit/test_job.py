@@ -106,7 +106,7 @@ def test_batch_order_and_repeated_reads(recording_backend: RecordingBackend, *, 
     circuits = [QuantumCircuit(2, 2, name=f"circuit-{index}") for index in range(3)]
     for circuit in circuits:
         circuit.measure(range(2), range(2))
-    job = backend.run(circuits, shots=4, memory=memory)
+    job = backend.run(circuits, shots=4, memory=memory, collection_threads=8)
     job.submit()
     assert events == ["formats", "submit", "submit", "submit"]
     for index, handle in enumerate(jobs):
@@ -116,7 +116,7 @@ def test_batch_order_and_repeated_reads(recording_backend: RecordingBackend, *, 
         handle.get_counts.return_value = {f"{index:02b}": 4}
         handle.check.side_effect = [Job.Status.DONE]
         handle.wait.side_effect = lambda: (events.append("wait"), True)[1]
-    result = job.result(max_workers=8)
+    result = job.result()
     assert events.count("wait") == 3
     assert events.count("id") == 1
     assert [result.get_counts(circuit.name) for circuit in circuits] == [{"00": 4}, {"01": 4}, {"10": 4}]
@@ -340,6 +340,7 @@ def test_preparation_interruption_clears_last_job(
         {"shots": True},
         {"memory": 1},
         {"max_retries": True},
+        {"collection_threads": 0},
         {"unknown": None},
         {"seed_simulator": 0},
         {"reservation_id": "reserved"},
