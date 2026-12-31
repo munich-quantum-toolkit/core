@@ -1050,13 +1050,15 @@ private:
         row[label] = to;
       }
       const auto priority = searchPriority(cost, alpha, standalone, remaining);
-      queue.emplace(priority, used);
+      // Rank the first moves in insertion order, as in the two-hop shortcut.
+      const auto tie = parent->parent == nullptr ? 0.F : remaining;
+      queue.emplace(priority, tie, used);
       ++used;
     }
 
     [[nodiscard]] Node* pop() {
       while (!queue.empty()) {
-        auto* node = &nodes[queue.top().second];
+        auto* node = &nodes[std::get<2>(queue.top())];
         queue.pop();
 
         // Descendants can still refer to the replaced path.
@@ -1086,8 +1088,8 @@ private:
     size_t used = 0;
     size_t budget;
 
-    // Break priority ties by insertion order using the node index.
-    using Entry = std::pair<float, size_t>;
+    // The node index breaks any remaining ties in insertion order.
+    using Entry = std::tuple<float, float, size_t>;
     llvm::PriorityQueue<Entry, std::vector<Entry>, std::greater<>> queue;
 
     bool isEqual(const Node* a, const Node* b) {
@@ -2723,8 +2725,8 @@ private:
               static_cast<int64_t>(standalone) + adjustment(sites);
           const auto other = from == first ? second : first;
           float remaining = distances.estimatedSwaps(to, other);
-          // Later interactions have nonnegative weight. Preserve heap ties.
-          if (searchPriority(cost, alpha, standalone, remaining) > best) {
+          // Later weights are nonnegative and the first minimum wins.
+          if (searchPriority(cost, alpha, standalone, remaining) >= best) {
             continue;
           }
           state.layout.swap(from, to);
@@ -2743,9 +2745,6 @@ private:
             if (distances(to, other) == 1) {
               move = sites;
             }
-          } else if (priority == best) {
-            // Let the heap break ties as it would in the full search.
-            move.reset();
           }
         }
       }
