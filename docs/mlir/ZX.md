@@ -30,9 +30,12 @@ zx.diagram sqrt2_pow -2 {
 
 The rules fuse adjacent spiders, remove identities and loops, commute Pauli
 phases, and combine equal parities. Local complementation and pivoting eliminate
-internal Clifford spiders. To limit graph growth, local complementation requires
-at most eight neighbors. Pivoting allows eight per endpoint in addition to the
-pivot edge. The simplifier skips rewrites whose scalar or phase would overflow.
+internal Clifford spiders
+{cite:p}`duncanGraphtheoreticSimplificationQuantum2020`. For the scalar factors,
+see Figure 2 of {cite:t}`sutcliffeProcedurallyOptimisedZXDiagram2024`. To limit
+graph growth, local complementation requires at most eight neighbors. Pivoting
+allows eight per endpoint in addition to the pivot edge. The simplifier skips
+rewrites whose scalar or phase would overflow.
 
 `simplifyZX(diagram, maxRewrites)` changes the diagram in place. Success means
 that no rule applies. A negative budget or exhaustion before convergence returns
@@ -44,10 +47,12 @@ simplification.
 ## Check equivalence
 
 Use [program verification](../dd_package.md#verify-a-compiled-program) to
-compare compiler inputs. Automatic selection chooses ZX when either input
-declares a named `f64` angle and neither input has explicit bindings. Parameter
-IDs must match even for unused angles. The checker uses `mqt.input_id` when
-present and otherwise the input name.
+compare compiler inputs. ZX can check all parameter values at once by
+simplifying symbolic phases {cite:p}`pehamEquivalenceCheckingParameterized2023`.
+Automatic selection chooses ZX when either input declares a named `f64` angle
+and neither input has explicit bindings. Parameter IDs must match even for
+unused angles. The checker uses `mqt.input_id` when present and otherwise the
+input name.
 
 Program verification follows
 [direct calls and counted loops](Conversions.md#qco-to-zx). It also accepts
@@ -154,11 +159,12 @@ difference in the scalar phase alone gives `EquivalentUpToGlobalPhase` for a
 coherent comparison. Projecting out ancillas requires a cleanup proof.
 
 Otherwise, the checker joins corresponding outputs to form the **miter**
-$L^\dagger R$ and simplifies it. Straight wires with matching indices give the
-identity up to the remaining scalar. A direct wire between different indices or
-a Hadamard edge between boundaries refutes equivalence. If spiders remain and
-each touches both boundaries, a relative phase or a controlled sign in a local
-basis also rules out a scalar identity.
+$L^\dagger R$ and simplifies it {cite:p}`pehamEquivalenceCheckingQuantum2022`.
+Straight wires with matching indices give the identity up to the remaining
+scalar. A direct wire between different indices or a Hadamard edge between
+boundaries refutes equivalence. If spiders remain and each touches both
+boundaries, a relative phase or a controlled sign in a local basis also rules
+out a scalar identity.
 
 For harder graphs, the checker joins matching inputs and outputs of the miter
 and simplifies again. This computes the trace. For isometries on $n$ free
@@ -220,12 +226,14 @@ the joint distribution. For example, a Bell pair yields only 00 or 11, whereas
 measuring two independent $|+\rangle$ states gives all four outcomes.
 
 For each program map $A$ and outcome $y$, let $\Pi_y$ select the output rows
-that report $y$. ZX keeps one open wire in $A^\dagger \Pi_y A$ for each selected
-bit that adds a constraint. For example, if both programs copy one measurement
-to several destinations, one wire suffices for all those copies. This represents
-the entire collection of effects as one vector $E$, without enumerating
-outcomes. The other indices are the row and column on the free inputs. Two
-vectors $E$ and $F$ agree exactly when
+that report $y$. Two programs agree on the joint distribution exactly when their
+effects $A^\dagger \Pi_y A$ agree for every $y$ (Theorem 1 of
+{cite:t}`chenPartialEquivalenceChecking2022`). ZX keeps one open wire for each
+selected bit that adds a constraint. For example, if both programs copy one
+measurement to several destinations, one wire suffices for all those copies.
+This represents the entire collection of effects as one vector $E$, without
+enumerating outcomes. The other indices are the row and column on the free
+inputs. Two vectors $E$ and $F$ agree exactly when
 
 $$
 \langle E,E\rangle = \langle E,F\rangle = \langle F,F\rangle.

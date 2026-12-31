@@ -422,7 +422,9 @@ tolerance is `1e-10`. See
 [verification semantics](../dd_package.md#verify-a-compiled-program) for limits
 and the standalone API.
 
-Use `verify=True` during compilation if optimization can remove idle qubits. The
+For coherent comparisons, the verifier uses the input and output layouts to
+match wires after routing {cite:p}`burgholzerVerifyingResultsIBM2020`. Use
+`verify=True` during compilation if optimization can remove idle qubits. The
 compiler retains their original positions for this check. A later check of the
 exported program alone may lack that information.
 
