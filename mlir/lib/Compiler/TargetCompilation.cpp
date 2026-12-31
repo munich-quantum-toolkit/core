@@ -1348,11 +1348,14 @@ bool CompileForTargetPass::placeIndexed(const Search& search) {
           Capability::create(op.name().str(), 2, op.numParameters())));
     }
   }
+  using Native = CompilerTarget::NativeOperations;
+  const auto native =
+      target.nativeOperationsKind() == Native::Kind::Unrestricted
+          ? Native::unrestricted()
+          : Native::fromOperations(basis);
   auto routing = CompilerTarget::create(
       {target.sites().begin(), target.sites().end()},
-      CompilerTarget::Connectivity::allToAll(),
-      CompilerTarget::NativeOperations::fromOperations(basis),
-      target.durationUnit());
+      CompilerTarget::Connectivity::allToAll(), native, target.durationUnit());
   if (!routing) {
     llvm::consumeError(routing.takeError());
     return false;

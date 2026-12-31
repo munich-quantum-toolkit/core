@@ -1070,7 +1070,10 @@ For direct Adaptive QIR export, MQT Core can retain long counted loops over a
 qubit register. It first assigns sites in target order and checks both operands
 of each native two-qubit gate together for every iteration. A symmetric gate
 such as CZ can exchange its operands if the target lists every pair in the other
-order. Directional gates such as CX must fit as emitted.
+order. Directional gates such as CX must fit as emitted. Targets with
+unrestricted native operations still require a coupling for every pair. If a
+gate still acts on more than two qubits after synthesis, the compiler falls back
+to ordinary routing.
 
 This requires support for QIR 2.1 arrays, integer arithmetic, counted loops and
 branches. The compiler uses ordinary routing for short loops, verified

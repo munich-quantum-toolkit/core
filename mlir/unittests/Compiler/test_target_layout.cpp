@@ -2856,6 +2856,37 @@ TEST_F(CompilerPipelineTest, CheckIndexedInteractionsBeforeQIRExport) {
   }
 }
 
+TEST_F(CompilerPipelineTest, IndexedSweepRespectsUnrestrictedTargetCouplings) {
+  const auto adaptive = llvm::cantFail(
+      PayloadSpecification::forProgramFormat(ProgramFormat::QIRAdaptive));
+  SmallVector<CompilerTarget::Coupling> edges;
+  for (int64_t i = 1; i < 24; ++i) {
+    edges.push_back({i - 1, i});
+  }
+  const auto target = llvm::cantFail(CompilerTarget::create(
+      24, CompilerTarget::Connectivity::fromCouplings(edges),
+      CompilerTarget::NativeOperations::unrestricted()));
+  // A nonlocal pair or a wider gate invalidates the indexed placement.
+  for (StringRef extra :
+       {"", "cx q[0],q[2];", "h q[5]; ccx q[0],q[5],q[21];"}) {
+    SCOPED_TRACE(extra.str());
+    const std::string source = R"(
+      OPENQASM 3; include "stdgates.inc";
+      qubit[24] q; bit[24] c;
+      h q[0]; for int i in [1:23] { cx q[i-1],q[i]; }
+    )" + extra.str() + " c = measure q;";
+    auto compiled = runDefaultPipeline(
+        llvm::cantFail(QCProgram::fromOpenQASMString(source)),
+        TargetEnvironment(target, adaptive));
+    MQT_ASSERT_SUCCESS(compiled);
+    auto ir = std::get<QIRProgram>(std::move(*compiled)).intoLLVMIR();
+    MQT_ASSERT_SUCCESS(ir);
+    const auto text = StringRef(*ir);
+    EXPECT_EQ(text.contains("call void @__quantum__qis__cx__body(ptr %"),
+              extra.empty());
+  }
+}
+
 TEST_F(CompilerPipelineTest, IndexedPlacementPreservesSparseSitesAndLoopBody) {
   auto program = QCOProgram::fromMLIRString(R"mlir(module {
     func.func @main() -> i1 attributes {mqt.entry_point} {
