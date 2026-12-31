@@ -14,10 +14,11 @@
 
 #include "GroverUtils.h"
 #include "Programs.h"
-#include "QPEUtils.h"
+#include "QFTUtils.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/IR/Value.h"
+#include "mlir/IR/ValueRange.h"
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/ArrayRef.h"
@@ -229,14 +230,22 @@ SmallVector<Value> qae(qc::QCProgramBuilder& builder, const QAE& benchmark) {
     builder.measureQubitRegister(data.value, result, width);
     return {result};
   }
-  detail::measureEigenphase(
-      builder, outputWidth, result, builder.indexConstant(1),
-      [&](Value control, Value power) {
+  auto query = builder.allocQubitRegisterStorage(outputWidth, "query");
+  auto last = builder.indexConstant(outputWidth - 1);
+  builder.scfFor(
+      0, outputWidth, 1, builder.indexConstant(1),
+      [&](Value i, ValueRange args) {
+        auto power = args.front();
+        auto index = arith::SubIOp::create(builder, last, i);
+        auto control = builder.loadQubit(query, index);
+        builder.h(control);
         builder.scfFor(0, power, 1, [&](Value) {
           applyGroverStep(builder, data.qubits, problem, gates, control);
         });
-        return arith::AddIOp::create(builder, power, power).getResult();
+        return SmallVector<Value>{arith::AddIOp::create(builder, power, power)};
       });
+  detail::qft(builder, query, outputWidth, true);
+  builder.measureQubitRegister(query, result, outputWidth);
   return {result};
 }
 
