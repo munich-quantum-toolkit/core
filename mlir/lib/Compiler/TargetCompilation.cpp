@@ -703,9 +703,9 @@ private:
     bool speculative = false;
 
     void populateOptimizations(OpPassManager& pm, bool collectRoutes = false);
+    void extendCandidates();
   };
   LogicalResult runCandidate(ModuleOp input, auto populate);
-  void extendCandidates(Search& search);
   LogicalResult lowerCandidates(Search& search, bool compare);
 
   TargetPipeline pipeline_;
@@ -1008,39 +1008,24 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
       features.multiControlledX) {
     reversed = qco::reverseControls(moduleOp);
   }
-  // Inlining exposes rotations in separate calls. Quantum simplification
-  // can break up their CNOT trees.
-  const auto optimizeBranch = [&](Search& branch) {
-    if (compare &&
-        (explicitGraph || !target.supports(CompilerTarget::GateKind::RZZ))) {
-      branch.circuits = qco::prepareRotations(
-          branch.input, explicitGraph ? &target : nullptr);
-    }
-    const bool explore = compare && explicitGraph && !branch.circuits.direct;
-    return runCandidate(branch.input, [&](OpPassManager& pm) {
-      branch.populateOptimizations(pm, explore);
-    });
-  };
-  if (failed(optimizeBranch(search))) {
-    return signalPassFailure();
+  // Inlining exposes rotations in separate calls. Preserve their CNOT trees
+  // before simplification. Only the original branch routes rotation variants.
+  if (compare &&
+      (explicitGraph || !target.supports(CompilerTarget::GateKind::RZZ))) {
+    circuits =
+        qco::prepareRotations(moduleOp, explicitGraph ? &target : nullptr);
   }
-  auto* context = moduleOp.getContext();
   Search other{
       reversed.get(), target, pipeline, features, {}, /*speculative=*/true,
   };
-  const auto lower = [&](Search& branch) {
-    if (compare && !branch.circuits.direct) {
-      extendCandidates(branch);
-    }
-    return lowerCandidates(branch, compare);
-  };
+  auto* context = moduleOp.getContext();
   auto primary = failure();
   auto secondary = failure();
   parallelFor(context, 0, reversed ? 2 : 1, [&](size_t i) {
     if (i == 0) {
-      primary = lower(search);
-    } else if (succeeded(optimizeBranch(other))) {
-      secondary = lower(other);
+      primary = lowerCandidates(search, compare);
+    } else {
+      secondary = lowerCandidates(other, compare);
     }
   });
   if (failed(primary)) {
@@ -1090,15 +1075,13 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
   }
 }
 
-void CompileForTargetPass::extendCandidates(Search& search) {
-  auto moduleOp = search.input;
-  auto& circuits = search.circuits;
+void CompileForTargetPass::Search::extendCandidates() {
   // Clifford synthesis can expose or hide shared parities. Extend each
   // network once. Beyond one synthesis window, limit the extra work to
   // phase synthesis of the fully rewritten circuit.
   auto& candidates = circuits.logical;
   const auto networks = candidates.size();
-  auto width = moduleOp->getAttrOfType<IntegerAttr>(mqt::kSourceQubitCountAttr);
+  auto width = input->getAttrOfType<IntegerAttr>(mqt::kSourceQubitCountAttr);
   const bool expand =
       networks == 0 || !width ||
       width.getInt() <= qco::ResynthesizeCNOTPhaseOptions{}.maxQubits;
@@ -1107,10 +1090,10 @@ void CompileForTargetPass::extendCandidates(Search& search) {
   const size_t start = expand ? 0 : networks;
   SmallVector<SmallVector<OwningOpRef<ModuleOp>>, 1> variants(networks + 1 -
                                                               start);
-  parallelFor(moduleOp.getContext(), 0, variants.size(), [&](size_t i) {
+  parallelFor(input.getContext(), 0, variants.size(), [&](size_t i) {
     const auto index = start + i;
-    auto input = index == 0 ? moduleOp : *candidates[index - 1];
-    variants[i] = qco::createCNOTPhaseCandidates(input, expand);
+    auto network = index == 0 ? input : *candidates[index - 1];
+    variants[i] = qco::createCNOTPhaseCandidates(network, expand);
   });
   for (auto& group : variants) {
     for (auto& variant : group) {
@@ -1239,6 +1222,14 @@ LogicalResult CompileForTargetPass::lowerCandidates(Search& search,
   const bool routed =
       compare &&
       target.connectivityKind() == CompilerTarget::Connectivity::Kind::Explicit;
+  if (failed(runCandidate(moduleOp, [&](OpPassManager& pm) {
+        search.populateOptimizations(pm, routed);
+      }))) {
+    return failure();
+  }
+  if (compare) {
+    search.extendCandidates();
+  }
   auto& candidates = circuits.logical;
   if (speculative) {
     // Spend the speculative trials on a single logical network.
