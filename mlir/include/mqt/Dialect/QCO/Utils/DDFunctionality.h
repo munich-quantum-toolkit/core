@@ -13,6 +13,7 @@
 #include "dd/DDDefinitions.hpp"
 #include "dd/Package_fwd.hpp"
 #include "dd/Pauli.hpp"
+#include "mqt/Dialect/QCO/Utils/VerificationTypes.h"
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/Attributes.h"
@@ -35,6 +36,21 @@
 #include <vector>
 
 namespace mlir::qco {
+
+/// Unitary gates executed on at least one wire of a bound QCO program.
+struct GateResources {
+  size_t numGates = 0;
+  size_t numMultiQubitGates = 0;
+  /// Longest dependency chain after ignoring gates on fewer than two wires.
+  size_t multiQubitDepth = 0;
+};
+
+/// Visit the executed path of a verified, bound QCO function without unrolling.
+/// A controlled gate counts once and advances all its controls and targets.
+/// Barriers and terminal readout do not count. Unsupported operations and
+/// exhausted limits fail the visit without returning partial statistics.
+[[nodiscard]] FailureOr<GateResources>
+inspectGates(func::FuncOp func, const VerificationLimits& limits = {});
 
 /// Concrete values for QCO DD entry arguments.
 ///

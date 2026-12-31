@@ -2485,6 +2485,47 @@ LogicalResult GateWalk::run(func::FuncOp func,
       this);
 }
 
+FailureOr<GateResources> inspectGates(func::FuncOp func,
+                                      const VerificationLimits& limits) {
+  GateResources result;
+  SmallVector<size_t> depth;
+  const auto initialize = [&](ArrayRef<DDWireRoot> roots) {
+    depth.resize(roots.size());
+    return success();
+  };
+  const auto visit = [&](DDGate gate) {
+    const auto arity = gate.targets.size() + gate.controls.size();
+    result.numGates += arity != 0;
+    if (arity < 2) {
+      return success();
+    }
+    ++result.numMultiQubitGates;
+    auto wires = llvm::concat<const dd::Qubit>(gate.targets, gate.controls);
+    size_t layer = 0;
+    for (auto wire : wires) {
+      layer = std::max(layer, depth[wire]);
+    }
+    ++layer;
+    for (auto wire : wires) {
+      depth[wire] = layer;
+    }
+    result.multiQubitDepth = std::max(result.multiQubitDepth, layer);
+    return success();
+  };
+  SmallVector<DDReadoutBit> bits;
+  GateWalk walk{
+      .visit = visit,
+      .options = limits,
+      .initialize = initialize,
+      .observed = {},
+      .readout = &bits,
+  };
+  if (failed(walk.run(func, DDArgumentBindings{}))) {
+    return failure();
+  }
+  return result;
+}
+
 FailureOr<DDWireLayout> resolveDDWireLayout(func::FuncOp func,
                                             ArrayRef<DDWireRoot> roots,
                                             bool terminalReadout) {

@@ -9,10 +9,11 @@
  */
 
 #include "bench/BV.hpp"
+#include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/QC/IR/QCOps.h"
+#include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/bench/Generate.h"
 
-#include "GateResources.h"
 #include "TestUtils.h"
 #include "support/TestSupport.hpp"
 
@@ -54,16 +55,16 @@ TEST(GenerateProgramTest, EmitsStructuredBVWithMethodSpecificResources) {
 
   using ::mqt::test::value;
   auto coherent = value(std::move(*staticProgram).intoQCO());
-  const auto resources = value(test::gateResources(coherent, {}));
+  const auto resources = value(
+      mlir::qco::inspectGates(mlir::mqt::getEntryPoint(coherent.module())));
   // Only the two set bits activate a CZ. Both use the same flag.
-  EXPECT_EQ(resources.multiQubitGates, 2U);
+  EXPECT_EQ(resources.numMultiQubitGates, 2U);
   EXPECT_EQ(resources.multiQubitDepth, 2U);
 
   auto reset = value(std::move(*dynamicProgram).intoQCO());
   ScopedDiagnosticHandler handler(reset.context().get(), [](Diagnostic&) {});
-  auto unsupported = test::gateResources(reset, {});
-  EXPECT_FALSE(unsupported);
-  llvm::consumeError(unsupported.takeError());
+  EXPECT_TRUE(failed(
+      mlir::qco::inspectGates(mlir::mqt::getEntryPoint(reset.module()))));
 }
 
 } // namespace mqt::bench

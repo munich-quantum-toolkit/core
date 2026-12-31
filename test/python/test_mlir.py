@@ -2463,6 +2463,20 @@ def test_program_inspection_matches_qiskit(frontend: str) -> None:
         assert representation.inspect().depth == circuit.depth()
 
 
+def test_inspect_executed_gates() -> None:
+    """Count iterations and dependencies without changing the source."""
+    qco = QCProgram.from_openqasm_str(
+        'OPENQASM 3; include "stdgates.inc"; qubit[4] q; bit[4] c; h q[0];'
+        "for int i in [1:3] { cx q[i-1], q[i]; } c = measure q;"
+    ).to_qco()
+    before = qco.ir
+    gates = qco.inspect_gates()
+    assert (gates.num_gates, gates.num_multi_qubit_gates, gates.multi_qubit_depth) == (4, 3, 3)
+    with pytest.raises(ValueError, match="step limit"):
+        qco.inspect_gates(max_steps=1)
+    assert qco.ir == before
+
+
 def test_program_inspection_loop_in_conditional() -> None:
     """Unsupported operations in a branch leave the other statistics available."""
     qc = QCProgram.from_openqasm_str(

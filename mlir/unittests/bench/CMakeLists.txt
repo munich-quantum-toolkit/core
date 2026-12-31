@@ -49,8 +49,7 @@ target_link_libraries(
 
 target_include_directories(
   mqt-core-mlir-unittests-benchmark
-  PRIVATE ${PROJECT_SOURCE_DIR}/mlir/bench/programs ${PROJECT_SOURCE_DIR}/mlir/lib/Dialect/QCO/Utils
-)
+  PRIVATE ${PROJECT_SOURCE_DIR}/mlir/bench/programs)
 
 mqt_mlir_configure_unittest_target(mqt-core-mlir-unittests-benchmark REQUIRES_EH SHARDS 4)
 

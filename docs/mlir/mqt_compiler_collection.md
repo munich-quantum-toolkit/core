@@ -212,6 +212,20 @@ assert info.depth == qco_info.depth == 3
 
 `operation_counts()` is also available directly on every MLIR program type.
 
+For the gates executed by a bound QCO program, use
+{py:meth}`~mqt.core.mlir.QCOProgram.inspect_gates`. It follows calls, loop
+iterations and selected branches without expanding the program. For example, a
+loop that applies a CX to each consecutive pair of four wires contributes three
+gates and three layers to the multi-qubit depth. Two CX gates on disjoint pairs
+contribute one layer. Each controlled gate counts once, with all controls and
+targets participating in its layer.
+
+The result includes `num_gates`, `num_multi_qubit_gates` and
+`multi_qubit_depth`. Barriers, global phases without wires and terminal
+measurements do not count. Unsupported operations such as measurement feedback
+and reset raise `ValueError`, as does exceeding `max_steps`, `max_call_depth` or
+`max_qubits`.
+
 MQT Core's static gate count describes the entry-point IR. Each gate in a
 structured control-flow region counts once, regardless of runtime paths or loop
 iterations. This metric counts unitary operations, measurements, and resets.
@@ -277,6 +291,11 @@ In C++ module passes, include `mqt/Compiler/Programs.h` and bind
 snapshot between passes. Preserve it only when the pass leaves all reported
 information unchanged. Direct IR edits require explicit invalidation. Calling
 `inspect()` always computes fresh results.
+
+For executed gates, pass the verified entry function to
+`mlir::qco::inspectGates` from `mqt/Dialect/QCO/Utils/DDFunctionality.h`. The
+function returns `FailureOr<GateResources>` and accepts the same
+`VerificationLimits` as numerical verification.
 
 For gate dependencies, MLIR provides `getForwardSlice` and `getBackwardSlice` in
 `mlir/Analysis/SliceAnalysis.h`.

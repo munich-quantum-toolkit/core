@@ -16,7 +16,6 @@
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/bench/Generate.h"
 
-#include "GateResources.h"
 #include "TestUtils.h"
 #include "support/TestSupport.hpp"
 
@@ -114,9 +113,9 @@ TEST(GenerateProgramTest, QAOAMatchesCostAndMixerEvolution) {
       const auto info = program->inspect();
       EXPECT_EQ(info.numGates - info.numSingleQubitGates,
                 info.gateCounts.at("rzz"));
-      const auto resources =
-          ::mqt::test::value(test::gateResources(*program, {}));
-      EXPECT_EQ(resources.multiQubitGates, qubits * angles.gammas.size());
+      const auto resources = ::mqt::test::value(
+          mlir::qco::inspectGates(mlir::mqt::getEntryPoint(program->module())));
+      EXPECT_EQ(resources.numMultiQubitGates, qubits * angles.gammas.size());
       if (angles.gammas.size() == 1) {
         EXPECT_EQ(resources.multiQubitDepth, qubits % 2 == 0 ? 2U : 3U);
       }

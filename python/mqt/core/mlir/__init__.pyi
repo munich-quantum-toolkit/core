@@ -1306,6 +1306,19 @@ class QCOProgram(Program):
         control-flow, and operation counts.
         """
 
+    def inspect_gates(
+        self, *, max_steps: int = 1000000, max_call_depth: int = 64, max_qubits: int = 256
+    ) -> GateResources:
+        """Count executed unitary gates without expanding the program.
+
+        Follow concrete loops, calls and branches. A controlled gate counts once.
+        Barriers and terminal readout do not count. Bind parameters before inspection.
+
+        Raises:
+            ValueError: The program needs unsupported operations such as reset or
+                measurement feedback, or exceeds the step, call depth or qubit limit.
+        """
+
     @property
     def parameters(self) -> list[str]:
         """Bindable input names in argument order. If no input is named, use current argument positions (arg0, arg1, etc.)."""
@@ -1373,6 +1386,21 @@ class QCOProgram(Program):
 
     def verify(self, after: _CompilerInput, **kwargs: Unpack[_VerifyOptions]) -> VerificationResult:
         """Compare this program with another compiler input using :func:`verify`."""
+
+class GateResources:
+    """Unitary gates executed by a bound QCO program."""
+
+    @property
+    def num_gates(self) -> int:
+        """Gates acting on at least one wire."""
+
+    @property
+    def num_multi_qubit_gates(self) -> int:
+        """Gates acting on at least two wires, including controls."""
+
+    @property
+    def multi_qubit_depth(self) -> int:
+        """Longest chain of multi-qubit gates that share wires."""
 
 class JeffProgram(Program):
     """A serializable compiler program in the ``jeff`` dialect.
