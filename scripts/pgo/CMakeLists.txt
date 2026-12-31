@@ -29,10 +29,14 @@ if(LLVM_BUILD_INSTRUMENTED)
   unset(LLVM_PROFDATA_FILE CACHE)
   add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:-ftemporal-profile;-fprofile-update=atomic>")
 else()
-  set(LLVM_PROFDATA_FILE "${CMAKE_BINARY_DIR}/wheel.profdata" CACHE FILEPATH "" FORCE)
-  if(NOT EXISTS "${LLVM_PROFDATA_FILE}")
+  set(profile "${CMAKE_BINARY_DIR}/wheel.profdata")
+  if(NOT EXISTS "${profile}")
     message(FATAL_ERROR "Run scripts/pgo/prepare.py before building a release wheel")
   endif()
+  # Include the profile digest in compile and link commands so Ninja detects new training data.
+  file(SHA256 "${profile}" digest)
+  set(LLVM_PROFDATA_FILE "${CMAKE_BINARY_DIR}/${digest}.profdata" CACHE FILEPATH "" FORCE)
+  file(COPY_FILE "${profile}" "${LLVM_PROFDATA_FILE}" ONLY_IF_DIFFERENT)
   if(NOT WIN32)
     add_link_options("LINKER:--irpgo-profile=${LLVM_PROFDATA_FILE},--bp-startup-sort=function")
     if(APPLE)
@@ -64,14 +68,15 @@ foreach(feature IN ITEMS ASSERTIONS LIBXML2 LIBEDIT LIBPFM ZSTD WARNINGS)
   set(LLVM_ENABLE_${feature} OFF CACHE BOOL "")
 endforeach()
 
-# Limit the build to the static libraries the wheel actually uses.
+# Keep the instrumented LLVM and MLIR objects across Python ABIs.
 set(CMAKE_UNITY_BUILD OFF)
-add_subdirectory("${llvm_source_SOURCE_DIR}/llvm" llvm EXCLUDE_FROM_ALL)
+set(llvm_build "llvm-${LLVM_BUILD_INSTRUMENTED}")
+add_subdirectory("${llvm_source_SOURCE_DIR}/llvm" "${llvm_build}" EXCLUDE_FROM_ALL)
 
 # LLVM and MLIR share an install prefix but export their build-tree packages separately.
 set(LLVM_INSTALL_PREFIX "${CMAKE_INSTALL_PREFIX}")
 set(MLIR_INSTALL_PREFIX "${CMAKE_INSTALL_PREFIX}")
-set(LLVM_DIR "${CMAKE_BINARY_DIR}/llvm/lib/cmake/llvm")
+set(LLVM_DIR "${CMAKE_BINARY_DIR}/${llvm_build}/lib/cmake/llvm")
 set(MLIR_DIR "${CMAKE_BINARY_DIR}/lib/cmake/mlir")
 find_package(MLIR REQUIRED CONFIG NO_DEFAULT_PATH)
 
