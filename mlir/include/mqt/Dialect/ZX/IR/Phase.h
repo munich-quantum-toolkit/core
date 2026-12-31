@@ -46,6 +46,9 @@ public:
   /// Materialize the sum using a binary64 offset when it fits exactly.
   [[nodiscard]] Angle get(Builder& builder) const;
 
+  /// Bound the remaining angle modulo a turn in stored half-angle units.
+  [[nodiscard]] double magnitudeBound(int64_t eighths) const;
+
   [[nodiscard]] bool empty() const {
     return terms_.empty() && radians_.isZero();
   }

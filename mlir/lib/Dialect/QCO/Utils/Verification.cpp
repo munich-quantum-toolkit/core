@@ -1498,10 +1498,14 @@ verifyZX(func::FuncOp left, func::FuncOp right,
     right.emitError("different numbers of program inputs");
     return VerificationResult{Verdict::Unsupported};
   }
-  zx::detail::Lowering visit{.limits = limits};
-  if (options.tolerance > 0.) {
-    visit.error = 0.;
-  }
+  // Split the budget evenly so identical circuits round the same prefix.
+  // Readout uses each map twice but ignores global phase. Centering a
+  // phase change d on ±d/2 halves its norm bound, cancelling that factor.
+  // A controlled RX already has eigenphases 0 and ±d/2.
+  zx::detail::Lowering visit{
+      .limits = limits,
+      .maxError = std::nextafter(options.tolerance / 2, 0.),
+  };
   if (!options.zeroInputs.empty()) {
     visit.zeroInputs.resize(a.inputs.size());
     if (failed(markZeroInputs(left, options.zeroInputs, visit.zeroInputs))) {
@@ -1531,6 +1535,7 @@ verifyZX(func::FuncOp left, func::FuncOp right,
   };
   SmallVector<DDReadoutBit> leftBits, rightBits;
   auto lhs = lower(left, a, leftBits);
+  const double leftError = std::exchange(visit.error, 0.);
   auto rhs = lhs ? lower(right, b, rightBits) : nullptr;
   if (!rhs) {
     const auto reason =
@@ -1574,7 +1579,8 @@ verifyZX(func::FuncOp left, func::FuncOp right,
   // projected maps to isometries with disjoint leakage spaces. Since the
   // original maps are clean, the same rounding bound applies there.
   const double tolerance = options.tolerance;
-  const double rounding = visit.error.value_or(0.) * (readout ? 2 : 1);
+  const double total = leftError + visit.error;
+  const double rounding = total == 0. ? 0. : std::nextafter(total, tolerance);
   double gap = 0.;
   if (tolerance > 0. && !differentLabels) {
     const double limit = std::nextafter(
@@ -1586,19 +1592,18 @@ verifyZX(func::FuncOp left, func::FuncOp right,
                      : limit * limit / 2;
     gap = std::nextafter(gap, std::numeric_limits<double>::infinity());
   }
+  // ZX stores twice the angle. Allow the remaining error in those units.
+  const double phaseSlack = std::nextafter(2 * (tolerance - rounding), 0.);
   auto verdict = zx::detail::verifyOverlap(
       *lhs, *rhs, a.inputs.size(), hasAncillas, remaining,
-      readout ? &mask : nullptr, limits.stop, gap);
-  if ((verdict == Verdict::Equivalent ||
-       verdict == Verdict::EquivalentUpToGlobalPhase) &&
-      rounding > tolerance) {
-    verdict = Verdict::Inconclusive;
-  }
+      readout ? &mask : nullptr, limits.stop, gap, phaseSlack);
   // Neither restricted effects nor a nearby circuit prove exact restoration.
-  if (hasAncillas &&
-      (mask.fixed || rounding > 0. || verdict == Verdict::NotEquivalent) &&
-      verdict != Verdict::Unsupported && !limits.stop.stop_requested()) {
-    visit.error.reset();
+  const bool provedClean = !mask.fixed && rounding == 0. &&
+                           (verdict == Verdict::Equivalent ||
+                            verdict == Verdict::EquivalentUpToGlobalPhase);
+  if (hasAncillas && !provedClean && verdict != Verdict::Unsupported &&
+      !limits.stop.stop_requested()) {
+    visit.maxError = 0.;
     for (auto [func, layout] : {std::pair{left, &a}, std::pair{right, &b}}) {
       if (!layout->hasAncillas()) {
         continue;

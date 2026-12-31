@@ -652,22 +652,41 @@ static OwningOpRef<DiagramOp> effects(DiagramOp map, size_t width,
   return result;
 }
 
-static bool sameAngle(Angle a, Angle b) {
+static bool sameAngle(Angle a, int64_t leftPi, Angle b, int64_t rightPi,
+                      double& slack) {
+  const auto eighths =
+      (leftPi % PHASE_PERIOD - rightPi % PHASE_PERIOD) % PHASE_PERIOD;
+  if (a.terms == b.terms && a.radians == b.radians) {
+    return eighths == 0;
+  }
   AngleSum difference;
-  return succeeded(difference.add(a)) && succeeded(difference.add(b, -1)) &&
-         difference.empty();
+  if (failed(difference.add(a)) || failed(difference.add(b, -1))) {
+    return false;
+  }
+  if (difference.empty()) {
+    return eighths == 0;
+  }
+  // Only original circuit diagrams get a positive allowance. A literal
+  // offset comes from a wire phase or a parity gadget, so changing it by
+  // d changes the map or its readout by at most |d|/2.
+  if (slack <= 0.) {
+    return false;
+  }
+  slack = std::nextafter(slack - difference.magnitudeBound(eighths),
+                         -std::numeric_limits<double>::infinity());
+  return slack >= 0.;
 }
 
 // Matching vertices and edges in order suffices. Other orderings fall
 // through to the overlap proof.
-static bool sameGraph(DiagramOp a, DiagramOp b) {
+static bool sameGraph(DiagramOp a, DiagramOp b, double& slack) {
   DenseMap<Value, Value> vertices;
   const auto match = [&](ZSpiderOp x, ZSpiderOp y) {
     vertices[x.getNode()] = y.getNode();
-    return llvm::mod(x.getPiEighths(), PHASE_PERIOD) ==
-               llvm::mod(y.getPiEighths(), PHASE_PERIOD) &&
-           sameAngle({x.getCoefficients(), x.getRadianOffsetAttr()},
-                     {y.getCoefficients(), y.getRadianOffsetAttr()});
+    return sameAngle({x.getCoefficients(), x.getRadianOffsetAttr()},
+                     x.getPiEighths(),
+                     {y.getCoefficients(), y.getRadianOffsetAttr()},
+                     y.getPiEighths(), slack);
   };
   if (!llvm::equal(a.getBody().getOps<ZSpiderOp>(),
                    b.getBody().getOps<ZSpiderOp>(), match)) {
@@ -705,8 +724,9 @@ static VerificationVerdict compareEffects(DiagramOp left, DiagramOp right,
   if (!b) {
     return Inconclusive;
   }
+  double exact = 0.;
   // The effects are positive, so a phase cannot distinguish them.
-  if (a->getSqrt2Power() == b->getSqrt2Power() && sameGraph(*a, *b)) {
+  if (a->getSqrt2Power() == b->getSqrt2Power() && sameGraph(*a, *b, exact)) {
     return Equivalent;
   }
   // The two squared norms and the inner product are real and nonnegative.
@@ -794,7 +814,7 @@ VerificationVerdict detail::verifyOverlap(DiagramOp left, DiagramOp right,
                                           int64_t& remaining,
                                           const Readout* readout,
                                           const std::stop_token& stop,
-                                          double minGap) {
+                                          double minGap, double phaseSlack) {
   using enum VerificationVerdict;
   if (!sameParameters(left.getSignature(), right.getSignature())) {
     left.emitError("ZX verification requires matching parameter IDs");
@@ -817,11 +837,11 @@ VerificationVerdict detail::verifyOverlap(DiagramOp left, DiagramOp right,
       });
   // Even identical maps can fail to return an ancilla to zero.
   if (!hasAncillas && aligned &&
-      left.getSqrt2Power() == right.getSqrt2Power() && sameGraph(left, right)) {
+      left.getSqrt2Power() == right.getSqrt2Power() &&
+      sameGraph(left, right, phaseSlack)) {
     if (readout != nullptr ||
-        (llvm::mod(left.getScalarPiEighths(), PHASE_PERIOD) ==
-             llvm::mod(right.getScalarPiEighths(), PHASE_PERIOD) &&
-         sameAngle(scalarAngle(left), scalarAngle(right)))) {
+        sameAngle(scalarAngle(left), left.getScalarPiEighths(),
+                  scalarAngle(right), right.getScalarPiEighths(), phaseSlack)) {
       return Equivalent;
     }
     return EquivalentUpToGlobalPhase;

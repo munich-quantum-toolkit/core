@@ -97,24 +97,24 @@ tolerance is `1e-10`. Set `tolerance=0` for exact verification of the stored
 angles. For example, a phase of `1e-14` radians differs from the identity
 exactly but lies within the default tolerance.
 
-ZX and DD verification use the same distance tolerance. The DD package also has
-a separate tolerance for comparing individual weights. Its default, $2^{-42}$,
-is the grid spacing in radians for ZX phase remainders. Changing the DD weight
-tolerance does not change ZX verification.
+ZX and DD verification use the same distance tolerance. The separate DD weight
+tolerance has no effect on ZX verification.
 
-For a positive tolerance, ZX separates multiples of $\pi/4$ from literal
-offsets. It also recognizes odd multiples of $\pi/8$ when the primitive needs no
-further division. A controlled phase rounds on twice the grid spacing so that
-its half-angles match an explicit decomposition. The parameter coefficients stay
-exact. Each primitive contributes at most its absolute angle change to the
-operator norm error. Unitary composition and projection preserve this bound, so
-the sum over both expanded circuits bounds the normalized distance. A controlled
-rotation takes its half-angle before phase reduction. This keeps the relative
-sign of a full turn. The bound covers ideal real parameter expressions, not
-rounding on a downstream device.
+For a positive tolerance, ZX separates multiples of $\pi/4$ from literal angles
+and rounds the remainder on a grid with spacing $2^{-42}$ radians. It also
+recognizes odd multiples of $\pi/8$ when no further division is needed. For a
+controlled phase, ZX doubles both the angular step and the grid spacing. Its
+half-angles then agree with an explicit decomposition. This preserves the
+relative sign of a controlled full turn. Parameter coefficients stay exact.
 
-ZX accepts a match only when the accumulated error fits the tolerance. For joint
-readout it charges twice the error because the map occurs twice in each effect.
+Each circuit gets half the tolerance. If a reduction would exceed that share, ZX
+keeps the original angle. A phase change $d$ costs at most $|d|$ in operator
+norm. For joint readout, each map occurs twice in an effect, but global phase
+cancels. Centering the change on $\pm d/2$ bounds the cost per occurrence by
+$|d|/2$. A controlled X rotation already has changes $0$ and $\pm d/2$. Unitary
+composition and projection preserve these bounds. They cover ideal real
+parameter expressions and exclude rounding on a downstream device.
+
 A mismatch requires a lower bound beyond the tolerance. If neither bound decides
 the comparison, ZX returns `Inconclusive`. For an unsupported or inconclusive
 result, check the optional `diagnostic` field. Compilation errors also include
@@ -153,9 +153,17 @@ zero tolerance even a small synthesis error can change the verdict.
 | `Unsupported`                    | Conversion failed, the interfaces differ or an ancilla does not return to zero.                       |
 | `Inconclusive`                   | The proof is incomplete, the rewrite budget ran out or the miter exceeded the scalar or phase bounds. |
 
-When neither circuit uses ancillas, the checker first compares the lowered
-graphs in order. Matching graphs with aligned outputs need no rewrites. A
-difference in the scalar phase alone gives `EquivalentUpToGlobalPhase` for a
+When neither circuit uses ancillas, ZX compares the lowered graphs in order.
+Matching graphs with aligned outputs need no rewrites. ZX can spend the
+remaining tolerance on differences between corresponding literal offsets modulo
+a full turn. This also covers a T gate fused into a neighboring phase.
+
+Each offset comes from a phase on a wire or a parity gadget. If only one side
+has an offset, ZX can adjust it on that side. The stored offset is twice the
+angle, so half its absolute difference bounds the change even for joint readout.
+This check applies only to the original circuit diagrams.
+
+A difference in the scalar phase alone gives `EquivalentUpToGlobalPhase` for a
 coherent comparison. Projecting out ancillas requires a cleanup proof.
 
 Otherwise, the checker joins corresponding outputs to form the **miter**
