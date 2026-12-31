@@ -2061,7 +2061,7 @@ private:
       return state.layout.getHardwareIndices(pair.first, pair.second);
     };
     auto& labels = arena.labels;
-    labels.assign(state.layout.size(), Label{});
+    labels.resize(state.layout.size());
     // Resize once so links into the window stay valid for the whole search.
     arena.contacts.resize_for_overwrite(pairs.size());
     constexpr double initialDecay = 0.5;
@@ -2219,12 +2219,15 @@ private:
         std::ranges::reverse(MutableArrayRef(swaps).drop_front(split));
         assert(swaps.size() + 1 == length);
       }
-      if (ready > 1) {
-        for (const auto q : order) {
-          labels[q].left = labels[q].right = Label::INF;
-        }
-        labels[t].right = Label::INF;
+      for (const auto q : order) {
+        labels[q].left = labels[q].right = Label::INF;
       }
+      labels[t].right = Label::INF;
+    }
+    // Only sites in the preview have contacts or a layer weight.
+    for (const auto& [a, b] : arena.contacts) {
+      labels[a.partner] = {};
+      labels[b.partner] = {};
     }
     return swaps;
   }
