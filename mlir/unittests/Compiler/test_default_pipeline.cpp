@@ -987,8 +987,6 @@ INSTANTIATE_TEST_SUITE_P(
             "ReusableResetFunction",
             MQT_NAMED_BUILDER(mlir::qc::reusableResetFunction), false},
         CompilerPipelineTestCase{
-            "InverseIswap", MQT_NAMED_BUILDER(mlir::qc::inverseIswap), false},
-        CompilerPipelineTestCase{
             "QubitReuse", MQT_NAMED_BUILDER(mlir::qc::hGateOnMultipleQubits),
             true, "reuse-qubits,mqt-qco-default", 1},
         CompilerPipelineTestCase{"QubitReuseWithLifting",

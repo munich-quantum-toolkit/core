@@ -1185,8 +1185,15 @@ TEST_F(JeffRoundTripTest, RejectsOversizedNestedControlOnUnsupportedGate) {
             controls,
             {builder.allocQubit(), builder.allocQubit(), builder.allocQubit()},
             [&](ValueRange args) {
-              auto [control, pair] = builder.cdcx(args[0], args[1], args[2]);
-              return SmallVector{control, pair.first, pair.second};
+              auto [control, pair] = builder.ctrl(
+                  args.take_front(), args.drop_front(), [&](ValueRange inner) {
+                    return SmallVector<Value>(
+                        builder.pow(2., inner, [&](ValueRange qubits) {
+                          auto [q0, q1] = builder.dcx(qubits[0], qubits[1]);
+                          return SmallVector<Value>{q0, q1};
+                        }));
+                  });
+              return SmallVector<Value>{control[0], pair[0], pair[1]};
             });
         return measureToRegister(builder, targets);
       });
