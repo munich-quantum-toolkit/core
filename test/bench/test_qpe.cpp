@@ -19,6 +19,8 @@
 #include "llvm/Support/Error.h"
 
 #include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <numbers>
 #include <string>
 #include <system_error>
@@ -108,6 +110,18 @@ TEST(QPE, UsesTheNegativeHalfTurnRepresentative) {
       {.precision = 1, .phase = llvm::cantFail(Phase::create(7, 8))}));
   EXPECT_NEAR(qpe.probability("0"), (2. + std::numbers::sqrt2) / 4., 1e-15);
   EXPECT_NEAR(qpe.probability("1"), (2. - std::numbers::sqrt2) / 4., 1e-15);
+}
+
+TEST(QPE, ResolvesAPhaseJustBelowOneTurn) {
+  constexpr auto denominator = std::numeric_limits<uint64_t>::max();
+  const auto qpe = llvm::cantFail(QPE::create({
+      .precision = 1,
+      .phase = llvm::cantFail(Phase::create(denominator - 1, denominator)),
+  }));
+  // sin²(π/denominator) is still representable when the phase rounds to one.
+  const auto angle = std::numbers::pi / static_cast<double>(denominator);
+  EXPECT_DOUBLE_EQ(qpe.probability("0"), 1.);
+  EXPECT_DOUBLE_EQ(qpe.probability("1"), angle * angle);
 }
 
 TEST(QPE, SupportsArbitraryWidthOutcomes) {

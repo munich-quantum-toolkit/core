@@ -13,6 +13,7 @@
 #include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 
+#include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/StringRef.h"
@@ -25,25 +26,13 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <numbers>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
 
 namespace mqt::bench::detail {
-
-/// Read a validated big-endian outcome without dropping leading zeros.
-[[nodiscard]] inline llvm::APInt outcomeBits(std::string_view bits) {
-  // Shifting a wide integer for every digit would take quadratic time.
-  const auto width = static_cast<unsigned>(bits.size());
-  llvm::APInt value(width, 0);
-  for (unsigned i = 0; i < width; ++i) {
-    if (bits[i] == '1') {
-      value.setBit(width - 1 - i);
-    }
-  }
-  return value;
-}
 
 [[nodiscard]] inline size_t countTransitions(llvm::StringRef bits) {
   size_t transitions = 0;
@@ -66,6 +55,49 @@ parseBinaryValue(const std::string_view bitstring) {
     return std::nullopt;
   }
   return value;
+}
+
+/// Parse validated binary digits one word at a time to keep wide inputs linear.
+[[nodiscard]] inline llvm::APInt outcomeBits(std::string_view bits) {
+  const auto width = static_cast<unsigned>(bits.size());
+  llvm::APInt value(width, 0);
+  for (unsigned i = 0; i < width; i += 64) {
+    const auto count = std::min(64U, width - i);
+    value.insertBits(*parseBinaryValue(bits.substr(width - i - count, count)),
+                     i, count);
+  }
+  return value;
+}
+
+/// Compute N sin(πd/N) for the wrapped bin distance d and N = 2^width.
+/// Separate the fractional offset to preserve tiny distances across zero.
+[[nodiscard]] inline double fourierDenominator(llvm::APInt distance,
+                                               double offset) {
+  if (distance.isNegative()) {
+    distance.negate();
+    offset = -offset;
+  }
+  const auto bits = distance.getActiveBits();
+  if (bits > 538) {
+    // At 2^538 bins the squared reciprocal already underflows binary64.
+    return std::numeric_limits<double>::infinity();
+  }
+  double bins = 0.;
+  if (bits <= 64) {
+    bins = static_cast<double>(distance.getZExtValue());
+  } else {
+    llvm::APFloat wide(0.);
+    wide.convertFromAPInt(distance, /*IsSigned=*/false,
+                          llvm::APFloat::rmNearestTiesToEven);
+    bins = wide.convertToDouble();
+  }
+  // At small angles replacing sin(x) by x costs at most x²/6 relatively.
+  const double scaled = std::numbers::pi * (bins + offset);
+  const auto width = static_cast<int>(distance.getBitWidth());
+  const double angle = std::ldexp(scaled, -width);
+  return std::abs(angle) < std::sqrt(std::numeric_limits<double>::epsilon())
+             ? scaled
+             : std::ldexp(std::sin(angle), width);
 }
 
 [[nodiscard]] inline llvm::Expected<size_t> validateCounts(const Counts& counts,

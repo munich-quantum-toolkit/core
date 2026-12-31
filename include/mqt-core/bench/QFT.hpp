@@ -14,6 +14,7 @@
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
 
+#include "llvm/ADT/APInt.h"
 #include "llvm/Support/Error.h"
 
 #include <array>
@@ -68,6 +69,8 @@ public:
 
 private:
   explicit QFT(QFTOptions options);
+
+  llvm::APInt frequency_;
 };
 
 } // namespace mqt::bench

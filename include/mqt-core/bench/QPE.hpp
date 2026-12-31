@@ -83,8 +83,9 @@ public:
 private:
   explicit QPE(QPEOptions options);
 
-  llvm::APInt lowerOutcome_;
-  uint64_t scaledRemainder_ = 0;
+  llvm::APInt nearestOutcome_;
+  double offset_ = 0.;
+  double sine_ = 0.;
 };
 
 } // namespace mqt::bench

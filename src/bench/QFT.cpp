@@ -16,18 +16,17 @@
 
 #include "EvaluationUtils.hpp"
 
-#include "llvm/ADT/APFloat.h"
 #include "llvm/Support/Error.h"
 
 #include <cassert>
-#include <cmath>
-#include <numbers>
 #include <string_view>
 #include <utility>
 
 namespace mqt::bench {
 
-QFT::QFT(QFTOptions options) : BenchmarkBase(std::move(options)) {
+QFT::QFT(QFTOptions options)
+    : BenchmarkBase(std::move(options)),
+      frequency_(detail::outcomeBits(options_.frequency)) {
   output_.width = options_.frequency.size();
 }
 
@@ -44,26 +43,13 @@ llvm::Expected<QFT> QFT::create(QFTOptions options) {
 
 double QFT::probability(const std::string_view outcome) const {
   assert(!validateOutcome(outcome, output_.width));
-  const auto& frequency = options_.frequency;
   // The half-length geometric sum vanishes at every other bin except the peak.
-  if (outcome.back() == frequency.back()) {
-    return outcome == frequency ? 0.5 : 0.;
+  if (outcome.back() == options_.frequency.back()) {
+    return outcome == options_.frequency ? 0.5 : 0.;
   }
 
-  // Subtract modulo N = 2^width before rounding, even across the wrap at zero.
-  const auto distance =
-      (detail::outcomeBits(outcome) - detail::outcomeBits(frequency)).abs();
-  llvm::APFloat bins(0.);
-  bins.convertFromAPInt(distance, /*IsSigned=*/false,
-                        llvm::APFloat::rmNearestTiesToEven);
-  const auto scaled = std::numbers::pi * bins.convertToDouble();
-  if (!std::isfinite(scaled)) {
-    return 0.; // The probability underflows long before πd overflows.
-  }
-  // Factor N sin(πd/N) so neither N nor its reciprocal must fit in a double.
-  const auto angle = std::ldexp(scaled, -static_cast<int>(output_.width));
   const auto denominator =
-      angle == 0. ? scaled : scaled * (std::sin(angle) / angle);
+      detail::fourierDenominator(detail::outcomeBits(outcome) - frequency_, 0.);
   return 2. / denominator / denominator;
 }
 
