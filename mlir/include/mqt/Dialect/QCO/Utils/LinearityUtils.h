@@ -57,6 +57,9 @@ class SinkOp;
 [[nodiscard]] LogicalResult
 verifyScopedAllocations(func::FuncOp function, Block* programEntry = nullptr);
 
+/// Find the sink of a linear allocation and whether the wire ends in zero.
+[[nodiscard]] std::pair<SinkOp, bool> findScratchSink(AllocOp alloc);
+
 /// Collect entry-block scalar allocations with a local sink.
 [[nodiscard]] LogicalResult
 collectScopedQubitReleases(func::FuncOp function,

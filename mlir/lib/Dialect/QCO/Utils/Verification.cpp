@@ -36,8 +36,10 @@
 #include "mlir/IR/Types.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/Verifier.h"
+#include "mlir/IR/Visitors.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
+#include "mlir/Support/WalkResult.h"
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
@@ -340,13 +342,32 @@ struct Comparison {
       }
       return success();
     };
+    DenseMap<Value, dd::Qubit> scratch;
     const auto initialize = [&](ArrayRef<DDWireRoot> origins) -> LogicalResult {
       auto layout = resolveDDWireLayout(func, origins, readout);
       if (failed(layout)) {
         return failure();
       }
+      // Resolve program positions first, including absent wires in a layout.
+      // Each iteration must restore its scratch before the next allocation.
+      const auto limit =
+          std::min(options.limits.maxQubits, dd::Package::MAX_POSSIBLE_QUBITS);
+      auto planned = func.walk([&](AllocOp alloc) {
+        if (alloc->getBlock() == &func.front() ||
+            !findScratchSink(alloc).second) {
+          return WalkResult::advance();
+        }
+        if (layout->inputWires.size() >= limit) {
+          return WalkResult::interrupt();
+        }
+        const auto wire = static_cast<dd::Qubit>(layout->inputWires.size());
+        scratch.try_emplace(alloc.getResult(), wire);
+        layout->inputWires.push_back(wire);
+        layout->outputWires.push_back(wire);
+        return WalkResult::advance();
+      });
       const auto width = layout->inputWires.size();
-      if (width > options.limits.maxQubits) {
+      if (planned.wasInterrupted() || width > limit) {
         return interrupt();
       }
       if (inputs && *inputs != layout->numInputs) {
@@ -452,6 +473,7 @@ struct Comparison {
         .visit = visit,
         .options = options.limits,
         .initialize = initialize,
+        .scratch = &scratch,
         .observed = options.observedOutputs,
         .readout = readout ? &circuit.outputs : nullptr,
     };

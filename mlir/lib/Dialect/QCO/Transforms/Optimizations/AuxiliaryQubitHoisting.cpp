@@ -11,13 +11,12 @@
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
+#include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
-#include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Transforms/Mapping/Mapping.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/Utils/DirectCallUtils.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
-#include "mqt/Dialect/QCO/Utils/WireIterator.h"
 #include "mqt/Dialect/QTensor/IR/QTensorDialect.h" // IWYU pragma: keep
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 
@@ -48,7 +47,6 @@
 #include "llvm/ADT/SmallVector.h"
 
 #include <cstddef>
-#include <iterator>
 #include <optional>
 #include <utility>
 
@@ -131,33 +129,6 @@ static bool planScratch(Block& entry, SmallVectorImpl<ScratchScope>& scopes,
   }
   scopes.assign(slots.begin(), slots.end());
   return true;
-}
-
-/// Find the release and check whether matching flips uncompute the wire.
-static std::pair<SinkOp, bool> findScratchSink(AllocOp alloc) {
-  CtrlOp flip;
-  bool known = true;
-  for (WireIterator it(alloc.getResult()); ++it != std::default_sentinel;) {
-    if (auto sink = dyn_cast<SinkOp>(*it)) {
-      return {sink, known && !flip};
-    }
-    if (isa<ResetOp>(*it)) {
-      known = true;
-      flip = {};
-    } else if (auto ctrl = dyn_cast<CtrlOp>(*it); known) {
-      // Controls and diagonal gates preserve the computational basis value.
-      if ((ctrl && cast<OpResult>(it.value()).getResultNumber() <
-                       ctrl.getNumControls()) ||
-          isDiagonalGate(*it)) {
-        continue;
-      }
-      known =
-          isControlledX(ctrl) &&
-          (!flip || llvm::equal(flip.getControlsOut(), ctrl.getControlsIn()));
-      flip = flip ? CtrlOp{} : ctrl;
-    }
-  }
-  return {};
 }
 
 void hoistScratchQubits(func::FuncOp entry, SmallVectorImpl<Operation*>& roots,
