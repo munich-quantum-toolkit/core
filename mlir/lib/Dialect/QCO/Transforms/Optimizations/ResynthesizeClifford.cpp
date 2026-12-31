@@ -770,7 +770,7 @@ protected:
         // A layout exposes at most n * degree / 2 pairs. Use the graph
         // for synthesis when the block needs at least three times that.
         const bool dense = compare && topology &&
-                           2 * region.distinct.size() >=
+                           size_t{2} * region.distinct.size() >=
                                3 * region.inputs.size() * topology->maxDegree();
         const bool place = count == region.entanglers;
         const auto* graph = (place && uniform) || dense ? topology : nullptr;
