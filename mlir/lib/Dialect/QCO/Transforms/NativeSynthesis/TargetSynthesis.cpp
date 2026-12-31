@@ -2541,8 +2541,9 @@ struct TargetNativeSynthesisPass final
     : impl::TargetNativeSynthesisBase<TargetNativeSynthesisPass> {
   using TargetNativeSynthesisBase::TargetNativeSynthesisBase;
 
-  explicit TargetNativeSynthesisPass(bool preserveUnitary)
-      : cleanup_(true), preserveUnitary_(preserveUnitary) {}
+  TargetNativeSynthesisPass(bool preserveUnitary, bool freshInputs)
+      : cleanup_(true), preserveUnitary_(preserveUnitary),
+        freshInputs_(freshInputs) {}
 
 protected:
   void runOnOperation() override {
@@ -2783,8 +2784,8 @@ protected:
     // Propagate frames after local fusion: resynthesizing the shifted runs
     // can trade virtual Z gates for additional physical rotations.
     if (targetBasis) {
-      if (failed(decomposition::propagateZFrames(rewriter, moduleOp, target,
-                                                 preserveUnitary_))) {
+      if (failed(decomposition::propagateZFrames(
+              rewriter, moduleOp, target, preserveUnitary_, freshInputs_))) {
         signalPassFailure();
         return;
       }
@@ -2827,6 +2828,7 @@ protected:
 private:
   bool cleanup_ = false;
   bool preserveUnitary_ = true;
+  bool freshInputs_ = false;
 };
 
 struct VerifyTargetConformancePass final
@@ -3159,8 +3161,10 @@ void improveFidelity(ModuleOp moduleOp, const CompilerTarget& target) {
 }
 
 void populateTargetNativeSynthesisPipeline(OpPassManager& pm,
-                                           bool preserveUnitary) {
-  pm.addPass(std::make_unique<TargetNativeSynthesisPass>(preserveUnitary));
+                                           bool preserveUnitary,
+                                           bool freshInputs) {
+  pm.addPass(std::make_unique<TargetNativeSynthesisPass>(preserveUnitary,
+                                                         freshInputs));
   pm.addPass(createVerifyTargetConformance());
 }
 

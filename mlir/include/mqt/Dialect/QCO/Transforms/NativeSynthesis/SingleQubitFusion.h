@@ -100,6 +100,7 @@ void populateParameterizedSingleQubitRunCompositionPatterns(
 /// gates and barriers bound constant runs.
 LogicalResult propagateZFrames(RewriterBase& rewriter, ModuleOp moduleOp,
                                const CompilerTarget& target,
-                               bool preserveUnitary = true);
+                               bool preserveUnitary = true,
+                               bool freshInputs = false);
 
 } // namespace mlir::qco::decomposition
