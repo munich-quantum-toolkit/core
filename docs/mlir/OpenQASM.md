@@ -554,9 +554,12 @@ Use `to_openqasm2()`, `OutputFormat.OPENQASM2`, or `--emit=openqasm2`. Export
 inlines defined gates and helpers before unrolling bounded loops, so a constant
 call argument can supply a loop bound. Receiver-defined gates use `opaque`
 declarations. The exporter lowers supported quantum modifiers and discards
-program-wide global phase while preserving relative phase under controls. The U
-decomposition uses `u1`, `ry`, and `u1` to account for phase conventions across
-consumers.
+program-wide global phase while preserving relative phase under controls. Gates
+that `qelib1.inc` lacks, such as `ecr`, `crx`, and `cswap`, get a definition in
+the output. To export wider controlled gates, convert the program with
+`to_qco()`, call `decompose_multi_controlled()`, and convert it back with
+`to_qc()`. The U decomposition uses `u1`, `ry`, and `u1` to account for phase
+conventions across consumers.
 
 Parameters must be bound and indices static. Physical qubits share one `qreg`
 whose width includes unused lower indices. Register and opaque gate names must

@@ -13,7 +13,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 from qiskit import ClassicalRegister, QuantumCircuit, QuantumRegister, qasm2
-from qiskit.circuit import Gate, Parameter
+from qiskit.circuit import Gate, Parameter, library
 from qiskit.quantum_info import Operator
 
 from mqt.core.mlir import CompilerTarget, OutputFormat, QCProgram, compile_program, sample
@@ -122,12 +122,49 @@ def test_openqasm2_rejects_conflicting_qelib_signature() -> None:
         QCProgram.from_qiskit(circuit, native=True).to_openqasm2()
 
 
-def test_openqasm2_rejects_unlowered_controlled_rotation() -> None:
-    """Do not emit a QASM3 library alias that qelib1 does not define."""
-    circuit = QuantumCircuit(2)
-    circuit.crx(0.2, 0, 1)
-    with pytest.raises(RuntimeError, match="modifiers"):
-        QCProgram.from_qiskit(circuit).to_openqasm2()
+@pytest.mark.parametrize(
+    "gate",
+    [
+        library.CRXGate(0.2),
+        library.CRYGate(0.2),
+        library.RGate(0.2, 0.3).control(annotated=True),
+        library.CSGate(),
+        library.CSdgGate(),
+        library.TGate().control(annotated=True),
+        library.TdgGate().control(annotated=True),
+        library.CSXGate(),
+        library.SXdgGate().control(annotated=True),
+        library.CCZGate(),
+        library.CSwapGate(),
+        library.ECRGate(),
+        library.XXPlusYYGate(0.2, 0.3),
+        library.XXMinusYYGate(0.2, 0.3),
+    ],
+)
+def test_openqasm2_defines_gates_missing_from_qelib1(gate: Gate) -> None:
+    """Emit definitions that strict OpenQASM 2 consumers accept."""
+    circuit = QuantumCircuit(gate.num_qubits)
+    circuit.append(gate, range(gate.num_qubits))
+    source = QCProgram.from_qiskit(circuit).to_openqasm2().source
+    np.testing.assert_allclose(Operator(qasm2.loads(source, strict=True)).data, Operator(circuit).data, atol=1e-12)
+
+
+@pytest.mark.parametrize(
+    "gate",
+    [library.C3XGate(), library.RXXGate(0.3).control(annotated=True)],
+    ids=["c3x", "crxx"],
+)
+def test_openqasm2_exports_wide_controls_after_decomposition(gate: Gate) -> None:
+    """Reject wide controls until the documented decomposition replaces them."""
+    circuit = QuantumCircuit(gate.num_qubits)
+    circuit.append(gate, range(gate.num_qubits))
+    program = QCProgram.from_qiskit(circuit)
+    with pytest.raises(RuntimeError, match="decompose"):
+        program.to_openqasm2(copy=True)
+    qco = program.to_qco()
+    qco.decompose_multi_controlled()
+    source = qco.to_qc().to_openqasm2().source
+    np.testing.assert_allclose(Operator(qasm2.loads(source, strict=True)).data, Operator(circuit).data, atol=1e-9)
 
 
 def test_openqasm2_rejects_unrepresentable_device_index() -> None:
