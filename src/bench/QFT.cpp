@@ -14,7 +14,8 @@
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
 
-#include "EvaluationUtils.hpp"
+#include "EvaluationUtils.hpp" // IWYU pragma: keep
+#include "FourierUtils.hpp"
 
 #include "llvm/Support/Error.h"
 

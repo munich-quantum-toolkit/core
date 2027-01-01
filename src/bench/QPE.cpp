@@ -13,7 +13,8 @@
 #include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 
-#include "EvaluationUtils.hpp"
+#include "EvaluationUtils.hpp" // IWYU pragma: keep
+#include "FourierUtils.hpp"
 
 #include "llvm/ADT/APInt.h"
 #include "llvm/Support/Error.h"
