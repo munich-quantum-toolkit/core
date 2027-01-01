@@ -34,14 +34,13 @@ class Options:
         """The circuit method."""
 
 class QFT:
-    """Fourier analysis of a complex tone padded with an equal number of zeros.
+    """A validated QFT benchmark.
 
-    The semiclassical method uses measurements and classical feedback in place of
-    controlled gates before readout. For this benchmark's input states, it also
-    prepares each input bit as needed and reuses one measured and reset qubit.
-    The standard method uses a full register. Both methods return the same number
-    of bits; qubit reuse is an implementation choice in addition to the
-    semiclassical transform.
+    Both methods sample the spectrum of a complex tone padded with an equal
+    number of zeros. The standard method uses a full register. The semiclassical
+    method replaces controlled gates before measurement with classical feedback.
+    For this input, the circuit also reuses one qubit, measuring and resetting
+    it between rounds. Both methods return the same number of bits.
     """
 
     def __init__(self, options: Options) -> None: ...

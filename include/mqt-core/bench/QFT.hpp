@@ -52,12 +52,13 @@ struct QFTOptions {
   };
 };
 
-/// Fourier analysis of a complex tone padded with an equal number of zeros.
+/// A validated QFT benchmark.
 ///
-/// The semiclassical method replaces controlled gates before measurement with
-/// classical feedback. For this benchmark's input states, it also prepares each
-/// input bit as needed and reuses one measured and reset qubit. The standard
-/// method uses a full register. Both methods return the same number of bits.
+/// Both methods sample the spectrum of a complex tone padded with an equal
+/// number of zeros. The standard method uses a full register. The semiclassical
+/// method replaces controlled gates before measurement with classical feedback.
+/// For this input, the circuit also reuses one qubit, measuring and resetting
+/// it between rounds. Both methods return the same number of bits.
 class QFT final : public BenchmarkBase<QFT, QFTOptions> {
 public:
   [[nodiscard]] static llvm::Expected<QFT> create(QFTOptions options);
