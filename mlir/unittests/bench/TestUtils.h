@@ -177,26 +177,39 @@ checkDirectAndCompiled(mlir::QCProgram program,
   check(value(std::move(restored).intoQCO()));
 }
 
-/// Cap the number of retries and count shots that need another attempt.
-inline void expectRetryTail(const mlir::QCOProgram& program, size_t retries,
-                            double expected) {
+/// Check the first two retry probabilities and sample the final outputs.
+[[nodiscard]] inline Counts sampleRetries(const mlir::QCOProgram& program,
+                                          double first, double second,
+                                          size_t shots) {
   auto entry = mlir::mqt::getEntryPoint(program.module());
   mlir::ScopedDiagnosticHandler handler(
       entry.getContext(), [](mlir::Diagnostic& diagnostic) {
         EXPECT_NE(diagnostic.str().find("while-iteration limit"),
                   std::string::npos);
       });
-  std::mt19937_64 rng(17);
-  constexpr size_t shots = 512;
-  size_t timeouts = 0;
-  for (size_t i = 0; i < shots; ++i) {
-    if (mlir::failed(mlir::qco::simulateOutputs(
-            entry, rng, mlir::qco::DDArgumentBindings{},
-            {.maxWhileIterations = retries}))) {
-      ++timeouts;
+  const auto timedOut = [&](size_t seed, size_t retries) {
+    std::mt19937_64 rng(seed);
+    return mlir::failed(
+        mlir::qco::simulateOutputs(entry, rng, mlir::qco::DDArgumentBindings{},
+                                   {.maxWhileIterations = retries}));
+  };
+  constexpr size_t trials = 512;
+  size_t once = 0;
+  size_t twice = 0;
+  for (size_t seed = 0; seed < trials; ++seed) {
+    // Replay the same draws only when the first attempt failed.
+    if (timedOut(seed, 0)) {
+      ++once;
+      twice += static_cast<size_t>(timedOut(seed, 1));
     }
   }
-  EXPECT_NEAR(static_cast<double>(timeouts) / shots, expected, 0.1);
+  EXPECT_GT(twice, 0U);
+  EXPECT_LT(twice, once);
+  EXPECT_NEAR(static_cast<double>(once) / trials, first, 0.1);
+  EXPECT_NEAR(static_cast<double>(twice) / trials, second, 0.1);
+  return ::mqt::test::value(
+      mlir::qco::sample(entry, shots, 17, mlir::qco::DDArgumentBindings{},
+                        nullptr, {.maxWhileIterations = 512}));
 }
 
 inline void expectJeffRoundTrip(const std::vector<std::byte>& bytes) {

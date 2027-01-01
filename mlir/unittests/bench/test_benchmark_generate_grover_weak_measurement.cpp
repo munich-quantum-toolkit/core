@@ -91,10 +91,7 @@ TEST(GenerateProgramTest, RetriesUntilWeakDetection) {
       value(generate(benchmark)), [](mlir::QCOProgram program) {
         // A miss leaves the marked state. Its probability drops from 1 to
         // 1/4 at the next Grover iteration. Each detection has strength 1/2.
-        test::expectRetryTail(program, 0, 0.5);
-        test::expectRetryTail(program, 1, 7. / 16.);
-        auto counts = value(
-            qco::sample(mlir::mqt::getEntryPoint(program.module()), 64, 17));
+        const auto counts = test::sampleRetries(program, 0.5, 7. / 16., 64);
         EXPECT_EQ(counts, (Counts{{"01", 64}}));
       });
 }
