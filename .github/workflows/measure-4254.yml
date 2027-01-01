@@ -1,0 +1,165 @@
+name: Wheel comparison for PR 4254
+on:
+  push:
+    branches: [measure/4254-thinlto-1fcb78cf]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.policy }} on ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner:
+          [
+            ubuntu-26.04,
+            ubuntu-26.04-arm,
+            macos-26,
+            windows-2025,
+            windows-11-arm,
+          ]
+        policy: [staging, thin]
+        include:
+          - policy: staging
+            revision: e30891e56e85c0a29a129ea1b5053c1643d49079
+          - policy: thin
+            revision: 1fcb78cf07324810e8484f7fcbad905175dd7ccd
+    runs-on: ${{ matrix.runner }}
+    env:
+      REVISION: ${{ matrix.revision }}
+      SCCACHE_GHA_ENABLED: "true"
+      SCCACHE_IDLE_TIMEOUT: 0
+      SCCACHE_SKIP_CACHE_CHECK: "true"
+      SCCACHE_GHA_RW_MODE: READ_ONLY
+    steps:
+      - name: Set up MSVC
+        if: runner.os == 'Windows'
+        uses: munich-quantum-toolkit/workflows/.github/actions/setup-msvc@13350d1839a72acdcc87c1b12a9239faf5899b5d
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          submodules: recursive
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select the unmodified source tree
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/measure"
+          cp .github/wheel-study/measure.py "$RUNNER_TEMP/measure/"
+          git switch --detach "$REVISION"
+          test "$(git rev-parse HEAD)" = "$REVISION"
+
+      - name: Configure Windows builds
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          {
+            echo "CMAKE_GENERATOR=Ninja"
+            echo "TEMP=$RUNNER_TEMP"
+            echo "TMP=$RUNNER_TEMP"
+          } >> "$GITHUB_ENV"
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          enable-cache: ${{ runner.os != 'Linux' }}
+          save-cache: false
+          prune-cache: true
+
+      - name: Configure compiler caches
+        if: runner.os != 'Linux'
+        shell: bash
+        run: |
+          echo "SCCACHE_DIR=$RUNNER_TEMP/sccache" >> "$GITHUB_ENV"
+          echo "SCCACHE_MULTILEVEL_CHAIN=disk,gha" >> "$GITHUB_ENV"
+
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
+        if: runner.os != 'Linux'
+
+      - name: Start sampling memory
+        shell: bash
+        run: |
+          uv venv --python 3.13 "$RUNNER_TEMP/meter"
+          uv pip install --python "$RUNNER_TEMP/meter" psutil==7.2.2
+          python="$RUNNER_TEMP/meter/bin/python"
+          if [[ "$RUNNER_OS" == Windows ]]; then python="$RUNNER_TEMP/meter/Scripts/python.exe"; fi
+          "$python" "$RUNNER_TEMP/measure/measure.py" start
+          echo "METER_PYTHON=$python" >> "$GITHUB_ENV"
+
+      - uses: pypa/cibuildwheel@c00fd09edf27d24e38c7ca523f71e198115bee93
+
+      - name: Record elapsed time, memory and wheel sizes
+        if: always() && env.METER_PYTHON != ''
+        shell: bash
+        run: '"$METER_PYTHON" "$RUNNER_TEMP/measure/measure.py" finish'
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: metrics-${{ matrix.runner }}-${{ matrix.policy }}
+          path: |
+            ${{ runner.temp }}/measure/*.csv
+            ${{ runner.temp }}/measure/*.json
+            ${{ runner.temp }}/measure/*.log
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: wheels-${{ matrix.runner }}-${{ matrix.policy }}
+          path: wheelhouse/*.whl
+          if-no-files-found: error
+
+      - uses: munich-quantum-toolkit/workflows/.github/actions/verify-sccache@13350d1839a72acdcc87c1b12a9239faf5899b5d
+        if: runner.os != 'Linux'
+
+      - name: Verify clean checkout
+        shell: bash
+        run: git diff --exit-code
+
+  compare:
+    name: Compare on ${{ matrix.runner }}
+    needs: build
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner:
+          [
+            ubuntu-26.04,
+            ubuntu-26.04-arm,
+            macos-26,
+            windows-2025,
+            windows-11-arm,
+          ]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          enable-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: "*-${{ matrix.runner }}-{staging,thin}"
+          path: results
+      - name: Install both wheels and alternate workloads
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.runner }}
+          OPENBLAS_NUM_THREADS: "1"
+          OMP_NUM_THREADS: "1"
+          MKL_NUM_THREADS: "1"
+        run: |
+          for policy in staging thin; do
+            uv venv --python 3.13 "$policy"
+            uv pip install --python "./$policy" numpy results/wheels-"$PLATFORM"-"$policy"/*-cp311-abi3-*.whl
+          done
+          uv run --python 3.13 --no-project python .github/wheel-study/compare.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: paired-${{ matrix.runner }}
+          path: results/*.csv
