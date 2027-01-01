@@ -92,15 +92,20 @@ if TYPE_CHECKING:
 __all__ = ["DDSIMDevice", "QDMIDevice"]
 
 
-def _require_finite_shots(shots: Shots) -> None:
-    """Reject analytic execution.
+def _finite_shots(tape: QuantumScript) -> Shots:
+    """Return the finite shots of a tape.
 
     Raises:
-        PennyLaneValidationError: If the tape requests analytic execution.
+        PennyLaneValidationError: If the input is not a tape or requests analytic execution.
     """
+    if not isinstance(tape, QuantumScript):
+        msg = "Expected a PennyLane QuantumScript."
+        raise ValidationError(msg)
+    shots = tape.shots
     if not shots:
         msg = "QDMI devices require a finite number of shots."
         raise ValidationError(msg)
+    return shots
 
 
 @Transform
@@ -115,7 +120,7 @@ def _preprocess_tape(
     Raises:
         PennyLaneValidationError: For analytic tapes or insufficient wires for deferral.
     """
-    _require_finite_shots(tape.shots)
+    _finite_shots(tape)
     mid_measurements = sum(isinstance(op, qp.ops.MidMeasure) for op in tape.operations)
     if not mid_measurements:
         return (tape,), operator.itemgetter(0)
@@ -335,8 +340,8 @@ class QDMIDevice(Device):
 
         def programs() -> Iterator[mlir.QCProgram]:
             for tape in source():
-                _require_finite_shots(tape.shots)
-                entry = PreparedTape(self._tape_wires(tape), tuple(map(copy, tape.measurements)), tuple(tape.shots))
+                shots = _finite_shots(tape)
+                entry = PreparedTape(self._tape_wires(tape), tuple(map(copy, tape.measurements)), tuple(shots))
                 prepared.append(entry)
                 if entry.measurements and (program := record_for_execution(tape, entry.wires)) is not None:
                     active.append(entry)
@@ -370,7 +375,7 @@ class QDMIDevice(Device):
             Preparing a job reserves its simulator seeds.
 
         Raises:
-            PennyLaneValidationError: If a tape lacks finite shots or tracing covers multiple tapes.
+            PennyLaneValidationError: For invalid tapes, analytic shots or tracing multiple tapes.
         """
         single = isinstance(circuits, QuantumScript)
         tapes = (circuits,) if single else circuits
@@ -395,7 +400,7 @@ class QDMIDevice(Device):
             jobs running, and a submission error retains its job on ``last_job``.
 
         Raises:
-            PennyLaneValidationError: If a single trace file is set for the stream.
+            PennyLaneValidationError: For invalid tapes, analytic shots or a single trace file for the stream.
         """
         if self._context.options.trace_file is not None:
             msg = "trace_file requires a single tape. Use prepare() to trace it."
@@ -403,11 +408,13 @@ class QDMIDevice(Device):
         batch_size = validate_limit("batch_size", batch_size, 1)
         self.last_job = None
         source = iter(tapes)
-        first = next(source, None)
-        if first is None:
+        try:
+            first = next(source)
+        except StopIteration:
             return
-        if batch_size > 1 and first.shots and not first.shots.has_partitioned_shots:
-            batch_size = self._context.suggest_batch_size(batch_size, first.shots.total_shots)
+        shots = _finite_shots(first)
+        if batch_size > 1 and not shots.has_partitioned_shots:
+            batch_size = self._context.suggest_batch_size(batch_size, shots.total_shots)
         yield from submit_batches(
             self,
             chain((first,), source),

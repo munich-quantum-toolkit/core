@@ -179,11 +179,16 @@ def test_tracker_cannot_reenter_submission(ddsim_device: partial[QDMIDevice]) ->
 
 def test_empty_batch_keeps_execution_state(ddsim_device: partial[QDMIDevice]) -> None:
     """Empty execution does not compile, submit, or record a batch."""
+    from mqt.core.plugins.pennylane import PennyLaneValidationError
+
     from .sdk import qp
 
     device = ddsim_device(wires=2)
     with qp.Tracker(device) as tracker:
         assert device.execute(()) == ()
+        assert list(device.submit_batches((), batch_size=2)) == []
+        with pytest.raises(PennyLaneValidationError, match="QuantumScript"):
+            next(device.submit_batches([cast("Any", None)], batch_size=2))
     assert device.last_job is None
     assert device.submitted_jobs == 0
     assert tracker.totals == {}
