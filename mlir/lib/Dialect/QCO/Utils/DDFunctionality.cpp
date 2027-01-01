@@ -1822,7 +1822,8 @@ static LogicalResult applyOp(Operation& op, WalkState& walk, StateDD& state) {
           [](auto) { return success(); })
       .template Case<cbit::StoreOp, cbit::LoadOp, cbit::ReadOp, cbit::WriteOp>(
           [&](auto reg) {
-            return accessRegister(reg, *walk.classical, walk.collectsReadout());
+            return accessRegister(reg, *walk.classical,
+                                  walk.visitor != nullptr);
           })
       // Handle qco.call before the unitary interface it implements.
       .template Case<func::CallOp, CallOp>([&](auto call) -> LogicalResult {
@@ -2416,7 +2417,7 @@ static FailureOr<dd::MatrixDD> walkUnitary(func::FuncOp func, dd::Package* dd,
     return failure();
   }
   SymbolTableCollection symbols;
-  const bool terminalReadout = visit != nullptr && visit->readout != nullptr;
+  const bool terminalReadout = visit != nullptr && visit->deferMeasurements;
   DeferredReadout deferred;
   if (terminalReadout) {
     prepared->classical.deferred = &deferred;
@@ -2447,7 +2448,7 @@ static FailureOr<dd::MatrixDD> walkUnitary(func::FuncOp func, dd::Package* dd,
     }
     return failure();
   }
-  if (terminalReadout &&
+  if (walkState.collectsReadout() &&
       failed(collectReadout(returned->getOperands(), prepared->classical,
                             *visit->readout, visit->observed))) {
     return failure();
@@ -2512,13 +2513,11 @@ FailureOr<GateResources> inspectGates(func::FuncOp func,
     result.multiQubitDepth = std::max(result.multiQubitDepth, layer);
     return success();
   };
-  SmallVector<DDReadoutBit> bits;
   GateWalk walk{
       .visit = visit,
       .options = limits,
       .initialize = initialize,
-      .observed = {},
-      .readout = &bits,
+      .deferMeasurements = true,
   };
   if (failed(walk.run(func, DDArgumentBindings{}))) {
     return failure();
