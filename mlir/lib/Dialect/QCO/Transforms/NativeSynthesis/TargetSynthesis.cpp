@@ -2460,6 +2460,92 @@ static void wrapAngles(OpBuilder& builder, UnitaryOpInterface gate,
   }
 }
 
+// IQM drives trigger on one. Factor the two arms into U0 followed by
+// the conditional correction U1 U0†, then fuse the correction per wire.
+static LogicalResult lowerIQMFeedback(IfOp branch, IRRewriter& rewriter,
+                                      const CompilerTarget& target) {
+  if (!branch.getCondition().getDefiningOp<MeasureOp>()) {
+    return branch.emitError("feedback requires one measurement bit");
+  }
+  if (!branch.getClassicalResults().empty()) {
+    return branch.emitError("feedback cannot yield classical results");
+  }
+  if (branch.elseBlock()->without_terminator().empty()) {
+    return success();
+  }
+  SmallVector<Value> inputs(branch.getQubits());
+  OpBuilder before(branch);
+  for (auto& op :
+       llvm::make_early_inc_range(branch.elseBlock()->without_terminator())) {
+    if (isa<GPhaseOp>(op)) {
+      continue;
+    }
+    if (op.hasTrait<OpTrait::ConstantLike>()) {
+      op.moveBefore(branch);
+      continue;
+    }
+    auto rotation = dyn_cast<ROp>(op);
+    if (!rotation) {
+      return op.emitError("feedback on zero requires native R gates");
+    }
+    const auto theta = mqt::valueToDouble(rotation.getTheta());
+    const auto phi = mqt::valueToDouble(rotation.getPhi());
+    auto arg = dyn_cast<BlockArgument>(rotation.getQubitIn());
+    if (!theta || !phi || !arg || arg.getOwner() != branch.elseBlock()) {
+      return op.emitError("feedback on zero requires a static rotation");
+    }
+    const auto i = arg.getArgNumber();
+    rotation.getQubitOut().replaceAllUsesWith(arg);
+    rotation.getQubitInMutable().set(inputs[i]);
+    op.moveBefore(branch);
+    inputs[i] = rotation.getQubitOut();
+
+    // Prepending each inverse reverses the order on this wire.
+    auto wire = branch.thenBlock()->getArgument(i);
+    auto body = OpBuilder::atBlockBegin(branch.thenBlock());
+    auto angle = mqt::constantFromScalar(before, op.getLoc(), -*theta);
+    auto inverse =
+        ROp::create(body, op.getLoc(), wire, angle, rotation.getPhi());
+    wire.replaceAllUsesExcept(inverse.getQubitOut(), inverse.getOperation());
+  }
+  branch.getQubitsMutable().assign(inputs);
+  if (const auto& basis = target.synthesisBasis()) {
+    for (auto wire : branch.thenBlock()->getArguments()) {
+      if (auto head = localGate(*wire.user_begin())) {
+        static_cast<void>(decomposition::fuseNativeRun(
+            rewriter, head, *basis, nullptr, [&](double value) {
+              return mqt::constantFromScalar(before, branch.getLoc(), value);
+            }));
+      }
+    }
+  }
+  return success();
+}
+
+// Remember the physical source even when the measured qubit moves later.
+static LogicalResult verifyIQMFeedback(Operation* op, ArrayRef<SiteId> sites,
+                                       const CompilerTarget& target,
+                                       SiteMap& measured) {
+  if (auto measurement = dyn_cast<MeasureOp>(op)) {
+    measured.try_emplace(measurement.getResult(), sites.front());
+  }
+  auto branch = dyn_cast<IfOp>(op->getParentOp());
+  if (!branch) {
+    return success();
+  }
+  auto source = measured.find(branch.getCondition());
+  if (!isa<ROp>(op) || source == measured.end()) {
+    return op->emitError(
+        "feedback requires a measured bit and a native R gate");
+  }
+  if (target.feedbackRoutes() &&
+      !target.hasFeedbackRoute(source->second, sites.front())) {
+    return op->emitError("unavailable feedback route from ")
+           << source->second << " to " << sites.front();
+  }
+  return success();
+}
+
 namespace {
 
 struct FuseTwoQubitGatesPass final
@@ -2806,6 +2892,15 @@ protected:
         return;
       }
     }
+    if (format.id == mqt::IQM_JSON_FORMAT_ID) {
+      if (auto entry = mqt::getEntryPoint(moduleOp)) {
+        for (auto branch : entry.getOps<IfOp>()) {
+          if (failed(lowerIQMFeedback(branch, rewriter, target))) {
+            return signalPassFailure();
+          }
+        }
+      }
+    }
     // Earlier steps treat bounds that cover every angle as absent.
     if (target.wrapsAngles()) {
       const auto wrap = [&](Operation* op, ArrayRef<SiteId> sites) {
@@ -2866,8 +2961,16 @@ protected:
     const bool checkTopology =
         !indexed && target.connectivityKind() ==
                         CompilerTarget::Connectivity::Kind::Explicit;
+    const bool iqm =
+        environment.environment().payloadSpecification().format().id ==
+        mqt::IQM_JSON_FORMAT_ID;
+    SiteMap measured;
     const auto verify = [&](Operation* operation,
                             ArrayRef<SiteId> placement) -> LogicalResult {
+      if (iqm && !placement.empty() &&
+          failed(verifyIQMFeedback(operation, placement, target, measured))) {
+        return failure();
+      }
       if (auto staticOp = dyn_cast<StaticOp>(operation)) {
         const auto site = static_cast<SiteId>(staticOp.getIndex());
         return target.vertexForSite(site)

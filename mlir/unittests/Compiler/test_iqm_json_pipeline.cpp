@@ -36,6 +36,7 @@
 #include <string>
 #include <utility>
 #include <variant>
+#include <vector>
 
 using namespace mlir;
 
@@ -453,6 +454,108 @@ TEST(IQMJSONPipelineTest, PreservesFeedbackWhenTheOutputIsOverwritten) {
   ])json")));
   ASSERT_TRUE(program->resultLayout());
   EXPECT_EQ(llvm::cantFail(program->resultLayout()->decodeBits("01")), "0");
+}
+
+static TargetEnvironment
+garnetSubset(std::optional<std::vector<CompilerTarget::Coupling>> routes) {
+  using Site = CompilerTarget::Site;
+  using Capability = CompilerTarget::OperationCapability;
+  std::vector<Site> sites;
+  for (const int q : {3, 8, 13, 9, 4, 5}) {
+    sites.push_back(
+        llvm::cantFail(Site::create(q - 1, "QB" + std::to_string(q))));
+  }
+  const auto target = llvm::cantFail(CompilerTarget::create(
+      std::move(sites),
+      CompilerTarget::Connectivity::fromCouplings(
+          {{2, 3}, {2, 7}, {3, 4}, {3, 8}, {7, 8}, {7, 12}}),
+      CompilerTarget::NativeOperations::fromOperations({
+          llvm::cantFail(Capability::create("r", 1, 2)),
+          llvm::cantFail(Capability::create("cz", 2, 0)),
+          llvm::cantFail(Capability::create("measure", 1, 0)),
+      }),
+      std::nullopt, "IQM Garnet subset", std::nullopt, std::move(routes)));
+  return {target, llvm::cantFail(PayloadSpecification::forProgramFormat(
+                      ProgramFormat::IQMJSON))};
+}
+
+TEST(IQMJSONPipelineTest, LowersMeasuredBranchesBeforeExport) {
+  const auto calibrated =
+      garnetSubset(std::vector<CompilerTarget::Coupling>{{2, 2}, {2, 3}});
+  auto fanout = CompiledProgram::compile(
+      llvm::cantFail(QCProgram::fromOpenQASMString(R"qasm(
+        OPENQASM 3.0;
+        bit[2] b;
+        b[0] = measure $2;
+        if (b[0]) { r(1, 0) $2; }
+        if (b[0]) { r(2, 0) $3; } else { r(0.5, 0) $3; }
+        b[1] = measure $3;
+      )qasm")),
+      calibrated);
+  MQT_ASSERT_SUCCESS(fanout);
+  const auto circuit = llvm::cantFail(llvm::json::parse(fanout->payload()));
+  const auto& ops = *circuit.getAsObject()->getArray("instructions");
+  ASSERT_EQ(ops.size(), 5U);
+  // The second drive needs one correction on top of the unconditional arm.
+  EXPECT_EQ(ops[2].getAsObject()->getString("name"), "prx");
+  EXPECT_EQ(ops[2].getAsObject()->getObject("args")->getNumber("angle"), 0.5);
+  const auto correction =
+      ops[3].getAsObject()->getObject("args")->getNumber("angle");
+  ASSERT_TRUE(correction);
+  EXPECT_DOUBLE_EQ(*correction, 1.5);
+  for (auto i : {1U, 3U}) {
+    EXPECT_EQ(ops[i].getAsObject()->getString("name"), "cc_prx");
+    EXPECT_EQ(
+        ops[i].getAsObject()->getObject("args")->getString("feedback_key"),
+        ops.front().getAsObject()->getObject("args")->getString("key"));
+  }
+}
+
+TEST(IQMJSONPipelineTest, ChecksOnlyTheRemainingConditionalDrives) {
+  const auto calibrated =
+      garnetSubset(std::vector<CompilerTarget::Coupling>{{2, 3}});
+  // The common rotation on QB8 needs no signal from QB3.
+  auto same = llvm::cantFail(QCProgram::fromOpenQASMString(R"qasm(
+    OPENQASM 3.0;
+    bit[2] b;
+    b[0] = measure $2;
+    if (b[0]) { r(1,0) $7; r(1,0) $3; } else { r(1,0) $7; }
+    b[1] = measure $7;
+  )qasm"));
+  auto compiled = CompiledProgram::compile(std::move(same), calibrated);
+  MQT_ASSERT_SUCCESS(compiled);
+  ASSERT_EQ(compiled->requiredFeedbackRoutes().size(), 1U);
+  EXPECT_EQ(compiled->requiredFeedbackRoutes().front(),
+            CompilerTarget::Coupling(2, 3));
+
+  auto negativeFeedback = llvm::cantFail(QCProgram::fromOpenQASMString(R"qasm(
+    OPENQASM 3.0;
+    bit[2] b;
+    r(1, 0) $2;
+    b[0] = measure $2;
+    if (!b[0]) { r(2, 0) $3; } else { r(1, 0.5) $3; }
+    b[1] = measure $3;
+  )qasm"));
+  // Staged compilation must leave only positive controls for serialization.
+  auto staged = std::move(negativeFeedback).intoQCO();
+  ASSERT_TRUE(succeeded(staged));
+  ASSERT_TRUE(succeeded(staged->runPassPipeline(
+      "mqt-target-prepare,legalize-qco-control-flow,place-and-route,"
+      "mqt-target-finalize",
+      {}, &calibrated, true)));
+  auto placedQC = std::move(*staged).intoQC();
+  ASSERT_TRUE(succeeded(placedQC));
+  auto serialized =
+      CompiledProgram::serialize(std::move(*placedQC), calibrated);
+  MQT_ASSERT_SUCCESS(serialized);
+  EXPECT_EQ(llvm::StringRef(serialized->payload()).count("\"cc_prx\""), 2U);
+  auto invalid = llvm::cantFail(QCProgram::fromOpenQASMString(
+      "OPENQASM 3.0; bit b; b = measure $2; if (b) { r(1,0) $7; }"));
+  auto rejected = runDefaultPipeline(std::move(invalid),
+                                     ProgramFormat::QCOOptimized, calibrated);
+  ASSERT_FALSE(static_cast<bool>(rejected));
+  EXPECT_NE(llvm::toString(rejected.takeError()).find("feedback route"),
+            std::string::npos);
 }
 
 TEST(IQMJSONPipelineTest, ConvertsDeviceTicksWithExplicitSamplePeriod) {

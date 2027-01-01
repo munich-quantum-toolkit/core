@@ -139,6 +139,11 @@ public:
   /// compiler emits. Other formats, such as QPY, have none.
   [[nodiscard]] std::optional<ProgramFormat> compilerOutput() const noexcept;
 
+  /// Whether branches require a physical signal from a measurement site.
+  [[nodiscard]] bool requiresFeedbackRoutes() const noexcept {
+    return output_ == ProgramFormat::IQMJSON;
+  }
+
   /// Return the supported program features in reported order.
   [[nodiscard]] llvm::ArrayRef<ProgramCapability> capabilities() const noexcept;
 

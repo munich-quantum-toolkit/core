@@ -499,8 +499,14 @@ TEST(CompilerQDMIAdapterTest,
         mlir::payloadSpecificationForProgramFormat(formats.back()));
     EXPECT_TRUE(environment.payloadSpecification().optionalCapabilitiesKnown());
     EXPECT_EQ(environment.payloadSpecification().format(), baseline.format());
-    EXPECT_EQ(environment.payloadSpecification().capabilities(),
-              baseline.capabilities());
+    if (formats.back() == QDMI_PROGRAM_FORMAT_IQMJSON) {
+      // DDSIM supports general branches but reports no physical IQM routes.
+      EXPECT_FALSE(environment.target().feedbackRoutes());
+      EXPECT_TRUE(environment.payloadSpecification().capabilities().empty());
+    } else {
+      EXPECT_EQ(environment.payloadSpecification().capabilities(),
+                baseline.capabilities());
+    }
     formats.pop_back();
   }
   EXPECT_TRUE(
@@ -2823,6 +2829,25 @@ result = measure q[2];
 TEST(CompilerQDMIAdapterTest, AppliesDevicePayloadConstraints) {
   const auto baseline = llvm::cantFail(
       mlir::payloadSpecificationForProgramFormat(QDMI_PROGRAM_FORMAT_QASM3));
+  const auto iqm = llvm::cantFail(
+      mlir::payloadSpecificationForProgramFormat(QDMI_PROGRAM_FORMAT_IQMJSON));
+  for (
+      const auto& metadata : {
+          FEEDBACK_CAPABILITIES.str(),
+          std::string{
+              R"({"schema":"mqt.payload-capabilities.v1","capabilities":[{"id":"forward-branching"}],"feedback_routes":[]})"},
+          std::string{
+              R"({"schema":"mqt.payload-capabilities.v1","capabilities":[],"feedback_routes":[[0,1]]})"},
+      }) {
+    const auto spec =
+        llvm::cantFail(mlir::parsePayloadCapabilities(metadata, iqm));
+    EXPECT_TRUE(spec.capabilities().empty());
+  }
+  const auto native = llvm::cantFail(mlir::parsePayloadCapabilities(
+      R"({"schema":"mqt.payload-capabilities.v1","capabilities":[{"id":"forward-branching"}],"feedback_routes":[[0,1]]})",
+      iqm));
+  ASSERT_EQ(native.capabilities().size(), 1U);
+  EXPECT_EQ(native.capabilities().front().constraints.size(), 4U);
   auto restricted =
       mlir::parsePayloadCapabilities(FEEDBACK_CAPABILITIES, baseline);
   ASSERT_TRUE(static_cast<bool>(restricted));
