@@ -12,14 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner:
-          [
-            ubuntu-26.04,
-            ubuntu-26.04-arm,
-            macos-26,
-            windows-2025,
-            windows-11-arm,
-          ]
+        runner: [macos-26]
     runs-on: ${{ matrix.runner }}
     env:
       REVISION: f0aeca2d6bd4d35d56721fe621171fa68e2e9a2b
@@ -121,14 +114,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner:
-          [
-            ubuntu-26.04,
-            ubuntu-26.04-arm,
-            macos-26,
-            windows-2025,
-            windows-11-arm,
-          ]
+        runner: [macos-26]
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
