@@ -26,18 +26,21 @@
 #include "mlir/IR/Attributes.h"
 #include "mlir/IR/Block.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/OpDefinition.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/Verifier.h"
 
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/LogicalResult.h"
 
 #include <cstddef>
+#include <random>
 #include <string>
 #include <utility>
 #include <variant>
@@ -156,6 +159,57 @@ compileJeffBytes(mlir::QCProgram&& program) {
   auto compiled = ::mqt::test::value(
       mlir::runDefaultPipeline(std::move(program), mlir::ProgramFormat::Jeff));
   return std::get<mlir::JeffProgram>(compiled).toBytes();
+}
+
+/// Check the same circuit before compilation and after importing the JEFF
+/// payload.
+inline void
+checkDirectAndCompiled(mlir::QCProgram program,
+                       llvm::function_ref<void(mlir::QCOProgram)> check) {
+  using ::mqt::test::value;
+  {
+    SCOPED_TRACE("direct QCO");
+    check(value(program.copy().intoQCO()));
+  }
+  SCOPED_TRACE("compiled JEFF");
+  auto restored =
+      value(mlir::JeffProgram::fromBytes(compileJeffBytes(std::move(program))));
+  check(value(std::move(restored).intoQCO()));
+}
+
+/// Check the first two retry probabilities and sample the final outputs.
+[[nodiscard]] inline Counts sampleRetries(const mlir::QCOProgram& program,
+                                          double first, double second,
+                                          size_t shots) {
+  auto entry = mlir::mqt::getEntryPoint(program.module());
+  mlir::ScopedDiagnosticHandler handler(
+      entry.getContext(), [](mlir::Diagnostic& diagnostic) {
+        EXPECT_NE(diagnostic.str().find("while-iteration limit"),
+                  std::string::npos);
+      });
+  const auto timedOut = [&](size_t seed, size_t retries) {
+    std::mt19937_64 rng(seed);
+    return mlir::failed(
+        mlir::qco::simulateOutputs(entry, rng, mlir::qco::DDArgumentBindings{},
+                                   {.maxWhileIterations = retries}));
+  };
+  constexpr size_t trials = 512;
+  size_t once = 0;
+  size_t twice = 0;
+  for (size_t seed = 0; seed < trials; ++seed) {
+    // Replay the same draws only when the first attempt failed.
+    if (timedOut(seed, 0)) {
+      ++once;
+      twice += static_cast<size_t>(timedOut(seed, 1));
+    }
+  }
+  EXPECT_GT(twice, 0U);
+  EXPECT_LT(twice, once);
+  EXPECT_NEAR(static_cast<double>(once) / trials, first, 0.1);
+  EXPECT_NEAR(static_cast<double>(twice) / trials, second, 0.1);
+  return ::mqt::test::value(
+      mlir::qco::sample(entry, shots, 17, mlir::qco::DDArgumentBindings{},
+                        nullptr, {.maxWhileIterations = 512}));
 }
 
 inline void expectJeffRoundTrip(const std::vector<std::byte>& bytes) {

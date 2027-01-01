@@ -10,8 +10,10 @@
 
 #include "bench/Evaluation.hpp"
 #include "bench/MBQC.hpp"
+#include "mqt/Compiler/Programs.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
+#include "mqt/bench/Generate.h"
 
 #include "TestUtils.h"
 #include "support/TestSupport.hpp"
@@ -32,17 +34,22 @@ using ::mqt::test::value;
 TEST(GenerateProgramTest, CorrectsEveryMBQCMeasurementBranch) {
   for (const size_t qubits : {5U, 6U, 7U}) {
     SCOPED_TRACE(qubits);
-    auto program =
-        value(test::generateQCO(value(MBQC::create({.qubits = qubits}))));
-    EXPECT_EQ(program.inspect().numQubits, qubits);
-    // The leftmost bit checks the rotation for each measurement record.
-    const auto branches = size_t{1} << (qubits - 1);
-    const auto counts =
-        value(test::sampleAllWires(std::move(program), 32 * branches));
-    EXPECT_EQ(counts.size(), branches);
-    for (const auto& [outcome, count] : counts) {
-      EXPECT_TRUE(outcome.starts_with('0')) << outcome;
-    }
+    const auto benchmark = value(MBQC::create({.qubits = qubits}));
+    test::checkDirectAndCompiled(
+        value(generate(benchmark)), [qubits](mlir::QCOProgram program) {
+          EXPECT_EQ(program.inspect().numQubits, qubits);
+          const auto result = value(mlir::qco::sample(
+              mlir::mqt::getEntryPoint(program.module()), 64, 17));
+          EXPECT_EQ(result, (Counts{{"0", 64}}));
+          // The leftmost bit checks the rotation for each measurement record.
+          const auto branches = size_t{1} << (qubits - 1);
+          const auto counts =
+              value(test::sampleAllWires(std::move(program), 32 * branches));
+          EXPECT_EQ(counts.size(), branches);
+          for (const auto& [outcome, count] : counts) {
+            EXPECT_TRUE(outcome.starts_with('0')) << outcome;
+          }
+        });
   }
 }
 
