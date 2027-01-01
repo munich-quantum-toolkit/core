@@ -25,13 +25,10 @@ if(LINUX)
   endforeach()
 endif()
 
-# Both stages share a CMake cache. Only pay for ThinLTO across LLVM and MLIR in the final wheel.
 if(LLVM_BUILD_INSTRUMENTED)
-  set(LLVM_ENABLE_LTO OFF CACHE STRING "" FORCE)
   unset(LLVM_PROFDATA_FILE CACHE)
   add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:-ftemporal-profile;-fprofile-update=atomic>")
 else()
-  set(LLVM_ENABLE_LTO Thin CACHE STRING "" FORCE)
   set(profile "${CMAKE_BINARY_DIR}/wheel.profdata")
   if(NOT EXISTS "${profile}")
     message(FATAL_ERROR "Run scripts/pgo/prepare.py before building a release wheel")
@@ -72,9 +69,16 @@ foreach(feature IN ITEMS ASSERTIONS LIBXML2 LIBEDIT LIBPFM ZSTD WARNINGS)
 endforeach()
 
 # Keep the instrumented LLVM and MLIR objects across Python ABIs.
-set(CMAKE_UNITY_BUILD OFF)
 set(llvm_build "llvm-${LLVM_BUILD_INSTRUMENTED}")
-add_subdirectory("${llvm_source_SOURCE_DIR}/llvm" "${llvm_build}" EXCLUDE_FROM_ALL)
+set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
+block()
+  set(CMAKE_UNITY_BUILD OFF)
+  # Skip ThinLTO for LLVM and MLIR while collecting the profile.
+  if(LLVM_BUILD_INSTRUMENTED)
+    set(CMAKE_INTERPROCEDURAL_OPTIMIZATION OFF)
+  endif()
+  add_subdirectory("${llvm_source_SOURCE_DIR}/llvm" "${llvm_build}" EXCLUDE_FROM_ALL)
+endblock()
 
 # LLVM and MLIR share an install prefix but export their build-tree packages separately.
 set(LLVM_INSTALL_PREFIX "${CMAKE_INSTALL_PREFIX}")
@@ -87,19 +91,9 @@ set(LLVM_INSTALL_TOOLCHAIN_ONLY ON)
 # MQT Core uses C++20 and different floating-point flags from LLVM.
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_DISABLE_PRECOMPILE_HEADERS ON)
-unset(CMAKE_UNITY_BUILD)
-# Core uses CMake IPO. Avoid registering LLVM's ThinLTO link pool twice in HandleLLVMOptions.
-set(LLVM_ENABLE_LTO OFF)
-set(ENABLE_IPO ON)
 set(MQT_CORE_INSTALL ON)
 set(BUILD_MQT_CORE_QDMI_SC_DEVICE ON)
 add_subdirectory(../.. core)
-
-# An unsuccessful linker probe would otherwise silently disable ThinLTO.
-get_target_property(ipo mqt-core INTERPROCEDURAL_OPTIMIZATION)
-if(NOT ipo)
-  message(FATAL_ERROR "The wheel build requires link-time optimization")
-endif()
 
 # Let LLVM specialize its pass pipelines for the QIR JIT.
 target_compile_options(LLVMPasses PRIVATE -flto=full)
