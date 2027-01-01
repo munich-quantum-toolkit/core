@@ -77,6 +77,9 @@ struct Lowering {
   /// Bound phase rounding independently in each circuit.
   double maxError = 0.;
   double error = 0.;
+  bool roundOffsets = false;
+  bool hasOffsets = false;
+  bool skippedReduction = false;
 
   /// Lower an already verified function with resolved logical boundaries.
   /// Transpose for readout only when all program inputs are free.

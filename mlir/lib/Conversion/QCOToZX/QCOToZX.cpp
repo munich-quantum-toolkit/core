@@ -473,14 +473,25 @@ struct Circuit {
     const double delta =
         (std::abs(k) * 0x1p-53 + std::abs(residual - rounded)) *
         std::abs(factor / 2);
+    if (delta == 0.) {
+      return;
+    }
+    // Rounding only some occurrences of a phase can break exact
+    // cancellations. Try the original offsets before the full grid.
+    if (rounded != 0. && !budget.roundOffsets) {
+      budget.hasOffsets = true;
+      return;
+    }
     const double next = std::nextafter(budget.error + delta,
                                        std::numeric_limits<double>::infinity());
-    if (delta > 0. && next <= budget.maxError) {
-      budget.error = next;
-      gate.pi += static_cast<int64_t>(k * factor);
-      gate.angle.radians =
-          rounded == 0 ? FloatAttr{} : builder.getF64FloatAttr(rounded);
+    if (next > budget.maxError) {
+      budget.skippedReduction = true;
+      return;
     }
+    budget.error = next;
+    gate.pi += static_cast<int64_t>(k * factor);
+    gate.angle.radians =
+        rounded == 0 ? FloatAttr{} : builder.getF64FloatAttr(rounded);
   }
 
   LogicalResult emitPrimitive(Primitive gate, Wire* control, bool inverse,

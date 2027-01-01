@@ -53,6 +53,7 @@
 #include <cmath>
 #include <complex>
 #include <cstddef>
+#include <cstdint>
 #include <future>
 #include <limits>
 #include <memory>
@@ -1480,11 +1481,16 @@ prepareZX(func::FuncOp func, zx::detail::CircuitWires& wires,
   return std::nullopt;
 }
 
+namespace {
+enum class PhaseRounding : uint8_t { SpecialAngles, Grid, None };
+} // namespace
+
 static FailureOr<VerificationResult>
 verifyZX(func::FuncOp left, func::FuncOp right,
          const VerificationOptions& options,
          const DenseMap<Value, Value>& leftOrigins,
-         const DenseMap<Value, Value>& rightOrigins) {
+         const DenseMap<Value, Value>& rightOrigins, int64_t remaining,
+         PhaseRounding mode = PhaseRounding::SpecialAngles) {
   zx::detail::CircuitWires a{leftOrigins};
   zx::detail::CircuitWires b{rightOrigins};
   const auto& limits = options.limits;
@@ -1504,7 +1510,10 @@ verifyZX(func::FuncOp left, func::FuncOp right,
   // A controlled RX already has eigenphases 0 and ±d/2.
   zx::detail::Lowering visit{
       .limits = limits,
-      .maxError = std::nextafter(options.tolerance / 2, 0.),
+      .maxError = mode == PhaseRounding::None
+                      ? 0.
+                      : std::nextafter(options.tolerance / 2, 0.),
+      .roundOffsets = mode == PhaseRounding::Grid,
   };
   if (!options.zeroInputs.empty()) {
     visit.zeroInputs.resize(a.inputs.size());
@@ -1574,7 +1583,6 @@ verifyZX(func::FuncOp left, func::FuncOp right,
     }
   }
   const bool hasAncillas = a.hasAncillas() || b.hasAncillas();
-  auto remaining = options.maxZXRewrites;
   // The coherent trace deficit is half the squared distance. Extend
   // projected maps to isometries with disjoint leakage spaces. Since the
   // original maps are clean, the same rounding bound applies there.
@@ -1597,6 +1605,20 @@ verifyZX(func::FuncOp left, func::FuncOp right,
   auto verdict = zx::detail::verifyOverlap(
       *lhs, *rhs, a.inputs.size(), hasAncillas, remaining,
       readout ? &mask : nullptr, limits.stop, gap, phaseSlack);
+  // A partial reduction can split inverse phases. Otherwise the grid can
+  // align nearby offsets that only meet after rewriting.
+  if (mode == PhaseRounding::SpecialAngles &&
+      verdict == Verdict::Inconclusive && remaining > 0 &&
+      !limits.stop.stop_requested()) {
+    if (visit.skippedReduction && rounding > 0.) {
+      return verifyZX(left, right, options, leftOrigins, rightOrigins,
+                      remaining, PhaseRounding::None);
+    }
+    if (visit.hasOffsets) {
+      return verifyZX(left, right, options, leftOrigins, rightOrigins,
+                      remaining, PhaseRounding::Grid);
+    }
+  }
   // Neither restricted effects nor a nearby circuit prove exact restoration.
   const bool provedClean = !mask.fixed && rounding == 0. &&
                            (verdict == Verdict::Equivalent ||
@@ -1709,7 +1731,8 @@ FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
       };
     }
     return verifyZX(left, right, options, leftOrigins,
-                    lhs == rhs ? leftOrigins : rightOrigins);
+                    lhs == rhs ? leftOrigins : rightOrigins,
+                    options.maxZXRewrites);
   }
   Comparison comparison{options, {}, {}};
   auto workers = workerBudget().reserve(1, 0, options.limits.stop);
