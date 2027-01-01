@@ -220,10 +220,12 @@ Python distributions advertise the module containing their device manifests:
 The entry-point name identifies the device implementation. Its value is a module
 path. MQT Core reads the distribution's installed file list and registers the
 `*.qdmi.json` files below that module without importing it or loading device
-libraries. If a manifest is invalid, the Python API and the `mqt-core` commands
-`compile`, `run`, and `simulate` warn and continue with the other manifests,
-including those from the same package. Installed manifests form the
-lowest-precedence configuration layer.
+libraries. The Python API and `mqt-core run` and `simulate` discover installed
+manifests. The `compile` command skips discovery unless you pass a QDMI option
+or an LLVM response file (`@file`). During discovery, an invalid manifest
+produces a warning and the remaining manifests are still processed, including
+those from the same package. Installed manifests form the lowest-precedence
+configuration layer.
 
 Applications can register a manifest explicitly when a missing or invalid file
 must stop startup:

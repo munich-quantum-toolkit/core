@@ -295,17 +295,17 @@ def test_run_installed_provider(script_runner: ScriptRunner, tmp_path: Path, mon
     assert output.read_bytes() == b"existing"
     source = tmp_path / "bell.qasm"
     source.write_text('OPENQASM 3; include "stdgates.inc"; qubit[2] q; bit[2] c; h q[0]; cx q[0],q[1]; c=measure q;')
-    compiled = tmp_path / "bell.bc"
-    result = script_runner.run([
-        "mqt-core",
-        "compile",
-        str(source),
-        "--qdmi-device=cli.test.device",
-        "-o",
-        str(compiled),
-    ])
+    result = script_runner.run(["mqt-core", "compile", str(source), "--emit=openqasm3"])
     assert result.success
-    assert compiled.read_bytes().startswith(b"BC\xc0\xde")
+    assert "Skipping QDMI manifest" not in result.stderr
+
+    compiled = tmp_path / "bell.bc"
+    options = tmp_path / "target.args"
+    options.write_text("--qdmi-device=cli.test.device")
+    for option in ("-qdmi-device=cli.test.device", f"@{options}"):
+        result = script_runner.run(["mqt-core", "compile", str(source), option, "-o", str(compiled)])
+        assert result.success
+        assert compiled.read_bytes().startswith(b"BC\xc0\xde")
     qpy_output = tmp_path / "bell.qpy"
     config = tmp_path / "registry.json"
     config.write_text(json.dumps({"schema-version": 1, "qdmi": {"devices": [{**device, "id": "cli.config.device"}]}}))

@@ -10,16 +10,13 @@
 
 from __future__ import annotations
 
-__lazy_modules__ = {"importlib.metadata", "mqt.core._qdmi_discovery", "pathlib", "subprocess", "typing"}
+# Load only the dependencies of the selected command.
+# ruff: file-ignore[import-outside-top-level]
+__lazy_modules__ = {"typing"}
 
 import os
-import subprocess
 import sys
-from importlib.metadata import distribution
-from pathlib import Path
 from typing import NoReturn
-
-from mqt.core._qdmi_discovery import discover_qdmi_manifests
 
 
 def main() -> NoReturn:
@@ -27,11 +24,19 @@ def main() -> NoReturn:
     command = sys.argv[1] if len(sys.argv) > 1 else None
     native = {None, "bench", "run", "simulate", "--help", "--version", "--include-dir", "--cmake-dir"}
     if command not in native:
-        # Importing the compiler registers installed QDMI manifests in this process.
-        from mqt.core.mlir import _run_compiler  # ruff: ignore[import-outside-top-level] - Only compiler commands load bindings.
-
         arguments = sys.argv[1:]
-        sys.exit(_run_compiler(arguments if command == "compile" else ["compile", *arguments]))
+        # The public module registers providers. LLVM also accepts -qdmi-* and response files.
+        if any(arg.startswith(("-qdmi-", "--qdmi-", "@")) for arg in arguments):
+            from mqt.core import mlir
+        else:
+            from mqt.core._core import mlir
+
+        if command != "compile":
+            arguments.insert(0, "compile")
+        sys.exit(mlir._run_compiler(arguments))  # ruff: ignore[private-member-access] - Internal CLI entry point.
+
+    from importlib.metadata import distribution
+    from pathlib import Path
 
     package = distribution("mqt-core")
     if sys.argv[1:] == ["--version"]:
@@ -42,10 +47,14 @@ def main() -> NoReturn:
     executable = Path(str(package.locate_file(f"mqt/core/bin/mqt-core{suffix}")))
     arguments = [str(executable), *sys.argv[1:]]
     if command in {"run", "simulate"}:
+        from mqt.core._qdmi_discovery import discover_qdmi_manifests
+
         manifests: list[str] = []
         discover_qdmi_manifests(lambda path: manifests.append(f"--qdmi-discovered-manifest={path}"))
         arguments[2:2] = manifests
     if sys.platform == "win32":
+        import subprocess
+
         # Windows exec exits the launcher without waiting for the native tool.
         sys.exit(subprocess.run(arguments, check=False).returncode)  # ruff: ignore[subprocess-without-shell-equals-true]
     os.execv(executable, arguments)  # ruff: ignore[start-process-with-no-shell]
