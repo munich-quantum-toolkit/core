@@ -1140,17 +1140,24 @@ device's optional `dt` field. If neither supplies a sample period, use SI units.
 Calibration durations have a separate unit. Reset and delay must be available on
 the selected sites, including in preplaced circuits.
 
-For real-time feedback, a single measurement can control several PRX rotations.
-Each rotation runs when the measured bit is one. The exporter uses the
-measurement key and source qubit to identify the feedback signal. An else
-branch, a condition on zero or a combination of bits fails native serialization.
+For real-time feedback, use `compile_program` with a target that reports
+feedback routes and supports single-bit branches. A measurement can control
+several rotations. IQM applies `cc_prx` when the measured bit is one. For a
+condition on zero or an else branch, MQT Core applies the zero arm and then
+conditionally corrects it to the one arm. For rotations about the same axis, the
+correction needs only the angle difference. Both arms must synthesize to
+constant PRX rotations. Combining measured bits is unsupported.
+
+Use `serialize_program` for preplaced native rotations that already trigger on
+one. The exporter identifies the signal by measurement key and source qubit.
 
 When the device reports
 [feedback routes](#temporary-qdmi-execution-capabilities), MQT Core checks every
 drive against the site where the measurement occurred. A CZ coupling does not
 establish a feedback route. When submitting a prepared program to a different
 snapshot, MQT Core rechecks the pairs the program uses. If routes are unknown,
-the IQM compiler checks the preplaced circuit.
+the IQM compiler checks the preplaced circuit. IQM checks timing and
+simultaneous use of feedback signals.
 
 QDMI-on-IQM returns one bit per measurement in circuit order. For example, if a
 circuit measures twice into the same bit, only the second result belongs in the
@@ -1307,6 +1314,10 @@ site IDs. For example, `[[2, 2], [2, 3]]` allows a measurement on site 2 to
 drive site 2 or 3. An empty array rules out all routes. Omitting the field
 leaves them unknown. For an offline target, pass the same pairs to
 `CompilerTarget(..., feedback_routes=[(2, 2), (2, 3)])`.
+
+For IQM JSON, automatic feedback requires both a nonempty route table and
+`forward-branching`. Other formats can support branching without physical
+routes.
 
 For example, a device supporting only unnested register comparisons can report:
 

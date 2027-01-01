@@ -145,7 +145,23 @@ PayloadSpecification::forProgramFormat(ProgramFormat format,
         },
         controlFlowCapabilities());
   case ProgramFormat::IQMJSON:
-    return create({.id = mqt::IQM_JSON_FORMAT_ID.str(), .encoding = encoding});
+    return create(
+        {.id = mqt::IQM_JSON_FORMAT_ID.str(), .encoding = encoding},
+        {
+            {
+                .id = ProgramCapability::FORWARD_BRANCHING.str(),
+                .constraints =
+                    {
+                        {ProgramConstraint::MAX_NESTING_DEPTH.str(), 1},
+                        {ProgramConstraint::MAX_CONDITION_WIDTH.str(), 1},
+                        {
+                            ProgramConstraint::REQUIRES_REGISTER_EQUALITY.str(),
+                            1,
+                        },
+                        {ProgramConstraint::UNITARY_ONLY_BRANCHES.str(), 1},
+                    },
+            },
+        });
   case ProgramFormat::QIRBase:
     return PayloadSpecification::create({
         .id = mqt::QIR_FORMAT_ID.str(),

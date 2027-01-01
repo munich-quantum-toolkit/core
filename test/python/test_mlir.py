@@ -641,6 +641,30 @@ def test_iqm_feedback(garnet_target: CompilerTarget) -> None:
     assert program.result_layout.bits == [1]
 
 
+def test_iqm_feedback_correction(garnet_target: CompilerTarget) -> None:
+    """Fuse the relative rotation and check both measurement outcomes independently."""
+    iqm = TargetEnvironment(garnet_target, PayloadSpecification.from_program_format(ProgramFormat.IQM_JSON))
+    circuit = QCProgram.from_openqasm_str("""
+        OPENQASM 3.0;
+        bit[2] b;
+        b[0] = measure $0;
+        if (!b[0]) { r(1,0) $1; r(0.5,0.3) $1; }
+        else { r(0.2,0) $1; r(0.8,0.6) $1; }
+        b[1] = measure $1;
+    """)
+    program = compile_program(circuit, target=iqm)
+    assert isinstance(program, CompiledProgram)
+    gates = json.loads(program.payload)["instructions"][1:-1]
+    assert [op["name"] for op in gates] == ["prx", "prx", "cc_prx", "cc_prx"]
+    for bit, (first, second, phase) in enumerate([(1.0, 0.5, 0.3), (0.2, 0.8, 0.6)]):
+        expected = library.RGate(second, phase).to_matrix() @ library.RGate(first, 0).to_matrix()
+        actual = np.eye(2, dtype=complex)
+        for op in gates:
+            if bit or op["name"] == "prx":
+                actual = library.RGate(op["args"]["angle"], op["args"]["phase"]).to_matrix() @ actual
+        assert Operator(actual).equiv(Operator(expected), atol=1e-12, rtol=1e-12)
+
+
 @pytest.mark.parametrize("frontend", ["openqasm", "qiskit", "native"])
 def test_iqm_json_program(frontend: str, tmp_path: Path) -> None:
     """Preserve the PRX/CZ unitary and permuted readout across both frontends."""

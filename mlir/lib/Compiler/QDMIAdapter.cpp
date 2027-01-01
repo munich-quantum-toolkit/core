@@ -870,6 +870,11 @@ applyPayloadCapabilities(const CapabilityMetadata& metadata,
         capability.constraints.push_back({.id = name.str(), .value = *integer});
       }
     }
+    if (baseline.requiresFeedbackRoutes() &&
+        capability.id == ProgramCapability::FORWARD_BRANCHING &&
+        (!metadata.routes || metadata.routes->empty())) {
+      continue;
+    }
     capabilities.push_back(std::move(capability));
   }
   auto reported = PayloadSpecification::create(baseline.format(),

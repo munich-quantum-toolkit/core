@@ -681,6 +681,13 @@ private:
         return signalPassFailure();
       }
     }
+    if (!hasStatic &&
+        environment.payloadSpecification().requiresFeedbackRoutes() &&
+        !target.feedbackRoutes() && entry &&
+        !entry.getOps<qco::IfOp>().empty()) {
+      entry.emitError("automatic placement requires known feedback routes");
+      return signalPassFailure();
+    }
     if (hasScratch && entry && entry.getBody().hasOneBlock()) {
       const auto firstAncilla = roots.size();
       const auto format = environment.payloadSpecification().compilerOutput();
