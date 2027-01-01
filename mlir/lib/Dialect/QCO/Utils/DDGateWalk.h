@@ -101,7 +101,7 @@ struct GateWalk {
   function_ref<LogicalResult(DDGate)> visit;
   const VerificationLimits& options;
   function_ref<LogicalResult(ArrayRef<DDWireRoot>)> initialize;
-  /// Reuse one zero-initialized wire per clean nested allocation.
+  /// Assign clean nested allocations to zero-initialized wires.
   const DenseMap<Value, dd::Qubit>* scratch = nullptr;
   /// An empty selection observes all returned bits.
   ReadoutSelection observed;

@@ -612,19 +612,24 @@ TEST(CompilerVerification, ChecksScratchAtEachLoopIteration) {
         }
       })");
   };
+  // Three scratch lifetimes overlap at most two at a time.
   auto clean = loop(R"(
     %x, %y = qco.ctrl(%u) targets(%arg = %v) {
       %not = qco.x %arg : !qco.qubit
       qco.yield %not : !qco.qubit
     } : ({!qco.qubit}, {!qco.qubit})
+    %tmp = qco.alloc : !qco.qubit
     qco.sink %y : !qco.qubit
+    %next = qco.alloc : !qco.qubit
+    qco.sink %tmp : !qco.qubit
+    qco.sink %next : !qco.qubit
     scf.yield %x : !qco.qubit)");
   MQT_ASSERT_SUCCESS(clean);
   EXPECT_EQ(
-      value(verify(*clean, *identity, {.limits = {.maxQubits = 2}})).verdict,
+      value(verify(*clean, *identity, {.limits = {.maxQubits = 3}})).verdict,
       Verdict::Equivalent);
   EXPECT_EQ(
-      value(verify(*clean, *identity, {.limits = {.maxQubits = 1}})).verdict,
+      value(verify(*clean, *identity, {.limits = {.maxQubits = 2}})).verdict,
       Verdict::Inconclusive);
 
   // Reusing a dirty wire would let the two flips cancel across iterations.

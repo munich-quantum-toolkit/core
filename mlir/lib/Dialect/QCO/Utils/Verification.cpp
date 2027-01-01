@@ -352,18 +352,35 @@ struct Comparison {
       // Each iteration must restore its scratch before the next allocation.
       const auto limit =
           std::min(options.limits.maxQubits, dd::Package::MAX_POSSIBLE_QUBITS);
-      auto planned = func.walk([&](AllocOp alloc) {
-        if (alloc->getBlock() == &func.front() ||
-            !findScratchSink(alloc).second) {
+      SmallVector<dd::Qubit> available;
+      auto planned = func.walk([&](Operation* op) {
+        if (auto sink = dyn_cast<SinkOp>(op)) {
+          if (auto it = scratch.find(sink.getQubit()); it != scratch.end()) {
+            available.push_back(it->second);
+          }
           return WalkResult::advance();
         }
-        if (layout->inputWires.size() >= limit) {
-          return WalkResult::interrupt();
+        auto alloc = dyn_cast<AllocOp>(op);
+        if (!alloc || alloc->getBlock() == &func.front()) {
+          return WalkResult::advance();
         }
-        const auto wire = static_cast<dd::Qubit>(layout->inputWires.size());
+        auto [sink, clean] = findScratchSink(alloc);
+        if (!clean) {
+          return WalkResult::advance();
+        }
+        if (available.empty()) {
+          if (layout->inputWires.size() >= limit) {
+            return WalkResult::interrupt();
+          }
+          const auto wire = static_cast<dd::Qubit>(layout->inputWires.size());
+          layout->inputWires.push_back(wire);
+          layout->outputWires.push_back(wire);
+          available.push_back(wire);
+        }
+        // Record both ends so the wire stays reserved until the sink.
+        const auto wire = available.pop_back_val();
         scratch.try_emplace(alloc.getResult(), wire);
-        layout->inputWires.push_back(wire);
-        layout->outputWires.push_back(wire);
+        scratch.try_emplace(sink.getQubit(), wire);
         return WalkResult::advance();
       });
       const auto width = layout->inputWires.size();
