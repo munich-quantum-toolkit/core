@@ -22,7 +22,7 @@ jobs:
           ]
     runs-on: ${{ matrix.runner }}
     env:
-      REVISION: 3e2c8d79bb4f0d485d153e09649196fa8e692b77
+      REVISION: f0aeca2d6bd4d35d56721fe621171fa68e2e9a2b
       SCCACHE_GHA_ENABLED: "true"
       SCCACHE_IDLE_TIMEOUT: 0
       SCCACHE_SKIP_CACHE_CHECK: "true"
