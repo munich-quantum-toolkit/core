@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from fractions import Fraction
 from importlib.util import find_spec
@@ -153,6 +154,13 @@ def verify_benchmarks() -> None:
 
 
 if __name__ == "__main__":
-    compile_benchmarks()
-    simulate_benchmarks()
-    verify_benchmarks()
+    # Train against the bundled devices even when a host configuration hides them.
+    with TemporaryDirectory() as directory:
+        config = Path(directory) / "qdmi.json"
+        config.write_text('{"schema-version": 1, "qdmi": {"devices": []}}', encoding="utf-8")
+        os.environ["MQT_CORE_QDMI_CONFIG_FILE"] = str(config)
+        os.environ.pop("MQT_CORE_QDMI_MANIFEST_DIRS", None)
+        os.environ.pop("MQT_CORE_QDMI_CONFIG_JSON", None)
+        compile_benchmarks()
+        simulate_benchmarks()
+        verify_benchmarks()
