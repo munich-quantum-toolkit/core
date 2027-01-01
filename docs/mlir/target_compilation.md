@@ -1148,6 +1148,12 @@ conditionally corrects it to the one arm. For rotations about the same axis, the
 correction needs only the angle difference. Both arms must synthesize to
 constant PRX rotations. Combining measured bits is unsupported.
 
+For targets with explicit connectivity, the mapper checks each candidate against
+the routes from the measurement site to the sites driven later. A SWAP moves the
+quantum state while the signal stays at the readout site. One trial starts with
+the sites that reach the most drives. The search can miss a feasible layout
+within its trial budget. Explicit placements stay fixed.
+
 Use `serialize_program` for preplaced native rotations that already trigger on
 one. The exporter identifies the signal by measurement key and source qubit.
 
