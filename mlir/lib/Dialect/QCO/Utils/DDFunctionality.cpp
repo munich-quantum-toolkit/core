@@ -2502,14 +2502,10 @@ FailureOr<GateResources> inspectGates(func::FuncOp func,
     }
     ++result.numMultiQubitGates;
     auto wires = llvm::concat<const dd::Qubit>(gate.targets, gate.controls);
-    size_t layer = 0;
-    for (auto wire : wires) {
-      layer = std::max(layer, depth[wire]);
-    }
-    ++layer;
-    for (auto wire : wires) {
-      depth[wire] = layer;
-    }
+    auto layers = llvm::map_range(
+        wires, [&](dd::Qubit wire) -> size_t& { return depth[wire]; });
+    const auto layer = *llvm::max_element(layers) + 1;
+    std::ranges::fill(layers, layer);
     result.multiQubitDepth = std::max(result.multiQubitDepth, layer);
     return success();
   };

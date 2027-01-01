@@ -101,7 +101,7 @@ struct GateWalk {
   const VerificationLimits& options;
   function_ref<LogicalResult(ArrayRef<DDWireRoot>)> initialize;
   /// An empty selection observes all returned bits.
-  ReadoutSelection observed = {};
+  ReadoutSelection observed;
   /// Receive the returned classical bits when verifying terminal readout.
   SmallVectorImpl<DDReadoutBit>* readout = nullptr;
   size_t steps = 0;
