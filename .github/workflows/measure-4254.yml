@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   build:
-    name: ${{ matrix.policy }} on ${{ matrix.runner }}
+    name: thin on ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
@@ -20,15 +20,9 @@ jobs:
             windows-2025,
             windows-11-arm,
           ]
-        policy: [staging, thin]
-        include:
-          - policy: staging
-            revision: e30891e56e85c0a29a129ea1b5053c1643d49079
-          - policy: thin
-            revision: 1fcb78cf07324810e8484f7fcbad905175dd7ccd
     runs-on: ${{ matrix.runner }}
     env:
-      REVISION: ${{ matrix.revision }}
+      REVISION: 3e2c8d79bb4f0d485d153e09649196fa8e692b77
       SCCACHE_GHA_ENABLED: "true"
       SCCACHE_IDLE_TIMEOUT: 0
       SCCACHE_SKIP_CACHE_CHECK: "true"
@@ -98,16 +92,15 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: metrics-${{ matrix.runner }}-${{ matrix.policy }}
+          name: metrics-${{ matrix.runner }}-thin
           path: |
             ${{ runner.temp }}/measure/*.csv
             ${{ runner.temp }}/measure/*.json
             ${{ runner.temp }}/measure/*.log
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
         with:
-          name: wheels-${{ matrix.runner }}-${{ matrix.policy }}
+          name: wheels-${{ matrix.runner }}-thin
           path: wheelhouse/*.whl
           if-no-files-found: error
 
@@ -120,6 +113,9 @@ jobs:
 
   compare:
     name: Compare on ${{ matrix.runner }}
+    permissions:
+      contents: read
+      actions: read
     needs: build
     if: ${{ !cancelled() }}
     strategy:
@@ -143,7 +139,14 @@ jobs:
           enable-cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          pattern: "*-${{ matrix.runner }}-{staging,thin}"
+          pattern: "*-${{ matrix.runner }}-thin"
+          path: results
+      # Reuse the unchanged staging builds from the first experiment.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: 53146614516
+          pattern: "*-${{ matrix.runner }}-staging"
           path: results
       - name: Install both wheels and alternate workloads
         shell: bash
