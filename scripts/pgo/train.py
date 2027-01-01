@@ -17,6 +17,7 @@ from __future__ import annotations
 import subprocess
 from fractions import Fraction
 from importlib.util import find_spec
+from json import loads
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -75,7 +76,6 @@ def compile_benchmarks() -> None:
     counts = mlir.sample(adder.generate(), target=qdmi.open_ddsim_device(sites), shots=1024, seed=42)
     assert counts == {adder.expected_result: 1024}
 
-    # The console script compiles in the extension and simulates in the native executable.
     with TemporaryDirectory() as output:
         source = Path(output) / "adder.qasm"
         adder.generate().to_openqasm2().write(source)
@@ -84,10 +84,11 @@ def compile_benchmarks() -> None:
         adaptive = Path(output) / "phase.bc"
         jeff = compile_program(phase.generate(), output=OutputFormat.JEFF).to_bytes()
         compile_program(mlir.JeffProgram.from_bytes(jeff), output=OutputFormat.QIR_ADAPTIVE).write_bitcode(adaptive)
-        for path in (static, adaptive):
-            subprocess.run(
-                ["mqt-core", "simulate", path, "--shots=1024", "--seed=42"], check=True, stdout=subprocess.DEVNULL
-            )
+        # simulate compiles source in the native tool, while compile uses the extension.
+        for path in (source, static, adaptive):
+            result = subprocess.check_output(["mqt-core", "simulate", path, "--shots=1024", "--seed=42"])
+            if path != adaptive:
+                assert loads(result)["counts"] == counts
 
 
 def simulate_benchmarks() -> None:
