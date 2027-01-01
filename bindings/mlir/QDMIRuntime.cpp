@@ -116,44 +116,39 @@ void registerQDMIRuntime(nb::module_& module) {
           "Target environment used to compile programs for this context.")
       .def(
           "batch",
-          [](const runtime::Context& context, const nb::iterable& programs,
+          [](const runtime::Context& context, const nb::tuple& programs,
              const std::variant<size_t, std::vector<size_t>>& shots,
              std::optional<uint32_t> seed, size_t retries) {
-            // The batch borrows payloads. Pin their owners across retries,
-            // even if a caller clears the original list.
-            const nb::tuple owners(programs);
             if (const auto* counts = std::get_if<std::vector<size_t>>(&shots);
-                counts && counts->size() != owners.size()) {
+                counts && counts->size() != programs.size()) {
               throw nb::value_error("Expected one shot count per program");
             }
             llvm::SmallVector<const mlir::CompiledProgram*> inputs;
-            inputs.reserve(owners.size());
-            for (const auto program : owners) {
+            inputs.reserve(programs.size());
+            for (const auto program : programs) {
               if (!nb::isinstance<mlir::CompiledProgram>(program)) {
                 throw nb::type_error("Expected a compiled program");
               }
               inputs.push_back(nb::inst_ptr<mlir::CompiledProgram>(program));
             }
-            auto batch = nb::cast(std::visit(
+            const nb::gil_scoped_release release;
+            return std::visit(
                 [&](const auto& counts) {
-                  const nb::gil_scoped_release release;
                   return unwrap(context.batch(
                       inputs, llvm::ArrayRef<size_t>(counts), seed, retries));
                 },
-                shots));
-            nb::keep_alive_obj(batch, owners);
-            return batch;
+                shots);
           },
           "programs"_a, "shots"_a, nb::kw_only(), "seed"_a = nb::none(),
-          "max_retries"_a = 0, nb::keep_alive<0, 1>(),
+          "max_retries"_a = 0, nb::keep_alive<0, 1>(), nb::keep_alive<0, 2>(),
           nb::sig("def batch(self, programs: "
-                  "collections.abc.Iterable[mqt.core.mlir.CompiledProgram], "
+                  "tuple[mqt.core.mlir.CompiledProgram, ...], "
                   "shots: int | collections.abc.Sequence[int], *, seed: int | "
                   "None = None, max_retries: int = 0) -> mqt.core.qdmi.Batch"),
           R"doc(Prepare an unsubmitted native batch and retain its payloads.
 
 Args:
-    programs: Compiled programs consumed once in submission order.
+    programs: Immutable tuple of compiled programs retained for retries.
     shots: A common shot count or one count per input.
     seed: Base seed, offset by the original input index on every submission.
     max_retries: Maximum automatic replacements per failed input.

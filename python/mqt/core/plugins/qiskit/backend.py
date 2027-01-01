@@ -92,12 +92,6 @@ class QDMIBackend(BackendV2):
         >>> backend = QDMIBackend.from_device_id("mqt.ddsim.default")
     """
 
-    min_shots: ClassVar[int] = 0
-    """Minimum shot count accepted by this provider."""
-
-    requires_output: ClassVar[bool] = False
-    """Whether every program must have at least one classical output bit."""
-
     _options: Options
     _job_options: ClassVar[Mapping[str, object]] = {"job_parameters": None}
     _job_parameters: ClassVar[Callable[..., QDMIJobParameters] | None] = None
@@ -307,9 +301,9 @@ class QDMIBackend(BackendV2):
             parameter_values: Optional parameter values to bind to the circuits. If provided, must be a sequence
                 with one entry per circuit or compiled program. For a circuit, supply a mapping from parameters to
                 values or a sequence of values in circuit parameter order. Use ``None`` for a compiled program.
-            **options: Execution options: nonnegative integer ``shots`` and ``max_retries``,
-                positive integer ``collection_threads``, and boolean ``memory``.
-                Some devices require positive shots or at least one classical output bit.
+            **options: Positive integers ``shots`` and ``collection_threads``,
+                nonnegative integer ``max_retries``, and boolean ``memory``.
+                Each program requires at least one classical output bit.
                 Memory requires genuine QDMI SHOTS results. Supporting devices accept
                 ``seed_simulator`` for reproducible sampling.
                 Devices with reservation support accept ``reservation_id`` for the whole run.
@@ -361,7 +355,7 @@ class QDMIBackend(BackendV2):
             msg = f"Unsupported execution options: {', '.join(sorted(unsupported))}"
             raise CircuitValidationError(msg)
 
-        shots = validate_limit("shots", options.pop("shots"), self.min_shots, CircuitValidationError)
+        shots = validate_limit("shots", options.pop("shots"), 1, CircuitValidationError)
         memory = options.pop("memory")
         if not isinstance(memory, bool):
             msg = f"Invalid 'memory' value: {memory!r}"

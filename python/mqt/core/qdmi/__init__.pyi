@@ -247,7 +247,7 @@ class JobAttempt:
 
     @property
     def job_index(self) -> int | None:
-        """Accepted job index, or None for a local result or uncertain admission."""
+        """Accepted job index, or None for an uncertain submission."""
 
     @property
     def program_index(self) -> int:

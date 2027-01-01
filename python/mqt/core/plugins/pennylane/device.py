@@ -322,7 +322,7 @@ class QDMIDevice(Device):
         prepared: list[PreparedTape] = []
         for tape in tapes:
             _require_finite_shots(tape.shots)
-            entry = PreparedTape(self._tape_wires(tape), tuple(map(copy, tape.measurements)), tape.shots)
+            entry = PreparedTape(self._tape_wires(tape), tuple(map(copy, tape.measurements)), tuple(tape.shots))
             if entry.measurements:
                 try:
                     entry.program = self._context.compile(tape, entry.wires)
@@ -338,9 +338,8 @@ class QDMIDevice(Device):
         from the input iterable propagate unchanged.
 
         Returns:
-            An unsubmitted job. Its ``programs`` property lists the compiled
-            programs before shot copies are expanded. Preparing a job reserves
-            its simulator seeds.
+            An unsubmitted job with one compiled program per device execution.
+            Preparing a job reserves its simulator seeds.
 
         Raises:
             PennyLaneValidationError: If a tape lacks finite shots or tracing covers multiple tapes.

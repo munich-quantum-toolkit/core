@@ -921,6 +921,10 @@ TEST(CompilerQDMIAdapterTest,
       mlir::prepareProgramBatch(device, {&compiled, &compiled, &changed},
                                 {.shots = 1}, &destination)
           .takeError()));
+  EXPECT_TRUE(
+      llvm::errorToBool(mlir::prepareProgramBatch(device, {&compiled, nullptr},
+                                                  {.shots = 1}, &destination)
+                            .takeError()));
   auto batch = llvm::cantFail(mlir::prepareProgramBatch(
       device, {&compiled, &compiled}, {.shots = 1, .seed = 19}, &destination));
   EXPECT_EQ(creations, 2);

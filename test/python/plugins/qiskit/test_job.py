@@ -354,7 +354,7 @@ def test_compile_retains_source_header(ddsim_backend: QDMIBackend, *, sequence: 
     assert isinstance(prepared, list if sequence else CompiledProgram)
     circuit.name = "mutated"
     circuit.metadata["nested"]["value"] = 2
-    result = backend.run(prepared, shots=0).result()
+    result = backend.run(prepared, shots=1).result()
     assert result.results is not None
     assert result.results[0].header == {
         "name": "original",
@@ -386,15 +386,19 @@ def test_compiled_environment_preflight(monkeypatch: pytest.MonkeyPatch) -> None
 
 @pytest.mark.parametrize("width", [0, 3])
 def test_generic_compiled_header(ddsim_backend: QDMIBackend, width: int) -> None:
-    """Text inputs retain their logical result width even with zero shots."""
+    """Text inputs require a classical output and preserve its logical width."""
     backend = ddsim_backend
     source = "OPENQASM 3; qubit q;" + (f"bit[{width}] c = 0; c[0] = measure q;" if width else "")
     program = compile_program(source, target=TargetEnvironment.from_device(backend.device))
     assert isinstance(program, CompiledProgram)
-    result = backend.run(program, shots=0).result()
+    if not width:
+        with pytest.raises(CircuitValidationError, match="classical bit"):
+            backend.run(program, shots=1)
+        return
+    result = backend.run(program, shots=1).result()
     assert result.results is not None
     assert result.results[0].header["memory_slots"] == width
-    assert result.results[0].header["creg_sizes"] == ([["c", width]] if width else [])
+    assert result.results[0].header["creg_sizes"] == [["c", width]]
 
 
 def test_compiled_alternative_format_runs_on_ddsim(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -41,9 +41,8 @@ public:
   /// Build a submission's parameters. Byte spans borrow this context's storage.
   [[nodiscard]] qdmi::JobParameters
   jobParameters(size_t shots, std::optional<uint32_t> seed) const;
-  /// Validate every format before submission. A null program marks a local
-  /// result. Supply either one shot count or one per input. The batch borrows
-  /// payloads and parameter bytes from the programs and context.
+  /// Supply one shot count or one per input. The batch borrows payloads and
+  /// parameter bytes from the programs and context.
   [[nodiscard]] llvm::Expected<qdmi::Batch>
   batch(llvm::ArrayRef<const mlir::CompiledProgram*> programs,
         llvm::ArrayRef<size_t> shots, std::optional<uint32_t> seed,

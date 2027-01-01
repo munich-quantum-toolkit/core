@@ -45,9 +45,7 @@ else:
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from pennylane2.core.measurements import SampleMeasurement
-    from pennylane2.core.shots import Shots
-    from pennylane2.measurements import MeasurementProcess
+    from pennylane2.core.measurements import MeasurementProcess, SampleMeasurement
     from pennylane2.typing import Result, ResultBatch
     from pennylane2.wires import Wires
 
@@ -55,7 +53,7 @@ if TYPE_CHECKING:
     from mqt.core.plugins.pennylane.device import QDMIDevice
     from mqt.core.qdmi import Job
 
-__all__ = ["PennyLaneJob"]
+__all__ = ["PennyLaneJob", "PreparedTape"]
 
 
 @dataclass(slots=True)
@@ -64,7 +62,7 @@ class PreparedTape:
 
     wires: Wires
     measurements: tuple[MeasurementProcess, ...]
-    shots: Shots
+    shots: tuple[int, ...]
     program: CompiledProgram | None = None
 
 
@@ -76,6 +74,10 @@ class PennyLaneJob(BatchJob[object]):
     do not reconstruct an interrupted QNode or gradient calculation. Automatic
     retries use the device's setting at creation, applied over each entry's
     lifetime. Cancelled or uncertain jobs are never retried automatically.
+
+    The indices for submission, attempts and collection refer to ``programs``,
+    one per device execution after shot expansion. Only ``result()`` restores
+    locally computed measurements and the original tape structure.
     """
 
     def __init__(
@@ -91,20 +93,24 @@ class PennyLaneJob(BatchJob[object]):
         self._tapes = tapes
         self._new_batch = bool(tapes)
         self._single = single
-        self._copies = [(tape, shots) for tape in tapes for shots in tape.shots]
-        batch = context.tape_batch(
-            ((tape.program, shots) for tape, shots in self._copies),
+        self._copies: list[tuple[PreparedTape, int]] = []
+        self._local: list[object] = []
+        programs: list[CompiledProgram] = []
+        for tape in tapes:
+            if tape.program is None:
+                self._local.extend(self._local_result(tape, shots) for shots in tape.shots)
+                continue
+            for shots in tape.shots:
+                self._copies.append((tape, shots))
+                programs.append(tape.program)
+        self.programs = tuple(programs)
+        batch = context.batch(
+            self.programs,
+            [shots for _, shots in self._copies],
+            seed=context.reserve_seeds(len(self._copies)),
             max_retries=device._max_retries,  # ruff:ignore[private-member-access] Validated by the device.
         )
         super().__init__(batch, device._collection_threads)  # ruff:ignore[private-member-access] Validated by the device.
-        for i, (tape, shots) in enumerate(self._copies):
-            if tape.program is None:
-                self._results[i] = self._local_result(tape, shots)
-
-    @property
-    def programs(self) -> tuple[CompiledProgram | None, ...]:
-        """One program per tape before shot expansion, or None for a local result."""
-        return tuple(tape.program for tape in self._tapes)
 
     @override
     def _error(self, message: str, *, submission: bool) -> PennyLaneExecutionError:
@@ -153,9 +159,7 @@ class PennyLaneJob(BatchJob[object]):
         measurements = tape.measurements
         wires = tape.wires
         width = len(wires)
-        program = tape.program
-        assert program is not None
-        layout = program.result_layout
+        layout = self.programs[index].result_layout
         if not all(
             type(m) in {CountsMP, ProbabilityMP} or (type(m) in {ExpectationMP, VarianceMP} and bool(m.wires))
             for m in measurements
@@ -213,11 +217,13 @@ class PennyLaneJob(BatchJob[object]):
             Measurement results for the preprocessed input tapes.
         """
         self._collect()
-        copies = iter(self._results)
-        results = tuple(
-            tuple(islice(copies, tape.shots.num_copies)) if tape.shots.has_partitioned_shots else next(copies)
-            for tape in self._tapes
-        )
+        device = iter(self._results)
+        local = iter(self._local)
+        results = []
+        for tape in self._tapes:
+            copies = local if tape.program is None else device
+            count = len(tape.shots)
+            results.append(next(copies) if count == 1 else tuple(islice(copies, count)))
         if self._single:
             return cast("Result", results[0])
-        return results
+        return tuple(results)

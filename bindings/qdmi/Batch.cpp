@@ -50,10 +50,11 @@ void checkBatch(llvm::Error error) {
   throw std::runtime_error(llvm::toString(std::move(error)));
 }
 
-// The device calls run without the GIL. Only SDK result conversion needs
-// Python. Never unwind a Python exception through the native job workers.
-void collect(Batch& batch, nb::callable read, size_t workers, bool complete) {
+void collect(Batch& batch, const nb::callable& read, size_t workers,
+             bool complete) {
   const auto parent = nb::find(&batch);
+  // Workers cannot unwind through LLVM. Propagate the first exception after
+  // joining.
   std::exception_ptr exception;
   std::atomic_flag interrupted;
   const auto decode = [&](size_t index, const qdmi::Job& job,
@@ -77,11 +78,9 @@ void collect(Batch& batch, nb::callable read, size_t workers, bool complete) {
     }
     return llvm::createStringError("Failed to decode a QDMI result");
   };
-  auto error = [&] {
-    const nb::gil_scoped_release release;
-    return complete ? batch.collect(decode, workers)
-                    : batch.collectAvailable(decode, workers);
-  }();
+  const nb::gil_scoped_release release;
+  auto error = complete ? batch.collect(decode, workers)
+                        : batch.collectAvailable(decode, workers);
   if (exception) {
     consumeFailure(std::move(error));
     std::rethrow_exception(exception);
@@ -100,8 +99,7 @@ void registerQDMIBatch(const nb::module_& module) {
   nb::class_<Batch::Attempt>(module, "JobAttempt",
                              "One attempt to execute a batch input.")
       .def_ro("job_index", &Batch::Attempt::jobIndex,
-              "Accepted job index, or None for a local result or uncertain "
-              "admission.")
+              "Accepted job index, or None for an uncertain submission.")
       .def_ro("program_index", &Batch::Attempt::program,
               "Position within the job.")
       .def_ro("program_count", &Batch::Attempt::programCount,

@@ -162,10 +162,11 @@ their values. Some services require a provider-specific backend.
 
 All parameters must be bound before submission. `parameter_values` can bind
 already-native parameterized circuits; it cannot make a non-native angle legal.
-`shots` and `max_retries` must be nonnegative integers, `collection_threads` a
-positive integer, and `memory` a boolean. The backend exposes `seed_simulator`
-in `backend.options` when the device supports the QDMI seed parameter. Passing
-`None` clears a seed configured with `set_options` for that run.
+`shots` and `collection_threads` must be positive integers, `max_retries` a
+nonnegative integer, and `memory` a boolean. The backend exposes
+`seed_simulator` in `backend.options` when the device supports the QDMI seed
+parameter. Passing `None` clears a seed configured with `set_options` for that
+run.
 
 On devices with reservation support, use
 `backend.run(circuit, reservation_id=...)` or set a default with
@@ -189,10 +190,12 @@ and primitives.
 
 `job.status()` returns Qiskit's job status. `job.result()` waits and returns
 counts, optional shot memory, and the circuit's name and metadata. The adapter
-checks widths, binary digits, and shot totals. When shot memory is requested for
-a circuit with classical bits, the adapter derives counts from the individual
-samples. A circuit with no classical bits returns empty counts and, when
-requested, an empty memory list.
+checks widths, binary digits, and shot totals. When you request memory, it
+derives counts from individual samples.
+
+Sampling requires a positive shot count and at least one classical output bit
+per program. To request a statevector with zero shots, use the
+[DDSIM device](ddsim_device.md) directly.
 
 For batches split across several jobs, set `collection_threads` to
 [collect results concurrently](driver.md#concurrent-result-collection).
@@ -357,12 +360,6 @@ without reserialization. Persist all three for cross-process recovery; a remote
 job ID alone cannot recover frontend outputs.
 
 ### Device-specific execution options
-
-Provider backends can set `min_shots` and `requires_output` to enforce their
-sampling requirements. `run` checks the shot count before consuming input and
-checks the output of each program before submitting its batch. The generic
-backend allows zero shots and programs without classical output bits. The device
-may still reject them.
 
 For a generic `QDMIBackend`, including one returned by discovery, pass a slot
 mapping with `backend.run(circuit, job_parameters=parameters)` or set the

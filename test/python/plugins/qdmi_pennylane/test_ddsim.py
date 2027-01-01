@@ -90,10 +90,12 @@ def test_seeded_shot_copies_keep_streams_in_subsets() -> None:
     reference = DDSIMDevice(wires=1, seed=17)
     expected = reference.execute(tape)
     device = DDSIMDevice(wires=1, seed=17)
-    batch = device.prepare(tape)
+    local = QuantumScript([], [qp.sample(wires=0)], shots=2)
+    batch = device.prepare((local, tape))
+    assert len(batch.programs) == 3
     batch.submit([2, 0])
     batch.submit()
-    np.testing.assert_array_equal(batch.result(), expected)
+    np.testing.assert_array_equal(batch.result()[1], expected)
     np.testing.assert_array_equal(device.execute(tape), reference.execute(tape))
 
 

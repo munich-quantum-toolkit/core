@@ -33,10 +33,14 @@ def prepare() -> tuple[Context, CompiledProgram]:
 
 
 def test_native_batch_lifetime() -> None:
-    """The batch snapshots a mutable input and a borrowed job keeps the batch alive."""
+    """The batch retains immutable inputs and a borrowed job keeps the batch alive."""
     context, program = prepare()
     programs = [program, program]
-    batch = context.batch(iter(programs), 3)
+    with pytest.raises(TypeError):
+        context.batch(programs, 3)  # ty: ignore[invalid-argument-type] Mutable owners cannot ensure lifetime.
+    with pytest.raises(TypeError, match="compiled program"):
+        context.batch((None,), 3)  # ty: ignore[invalid-argument-type] Local results have no device input.
+    batch = context.batch(tuple(programs), 3)
     programs.clear()
     del program, context
     gc.collect()

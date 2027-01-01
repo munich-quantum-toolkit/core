@@ -149,12 +149,6 @@ struct Batch::Impl {
     programs.reserve(count);
   }
 
-  void localResult(size_t i) {
-    entries[i].attempts.push_back(
-        {0, QDMI_JOB_STATUS_DONE, std::nullopt, 1, std::nullopt, {}});
-    entries[i].complete = true;
-  }
-
   [[nodiscard]] Selection untouched() const {
     Selection selected;
     for (const auto& [i, entry] : llvm::enumerate(entries)) {
@@ -539,28 +533,22 @@ Batch::Batch(const Device& device,
   impl_->groups.push_back({format, parameters.shots});
 }
 
-Batch::Batch(const Device& device,
-             std::span<const std::optional<Program>> programs,
+Batch::Batch(const Device& device, std::span<const Program> programs,
              const JobParameters& parameters, size_t maxRetries)
     : impl_(std::make_unique<Impl>(device, programs.size(), parameters,
                                    maxRetries)) {
   llvm::SmallDenseMap<std::pair<QDMI_Program_Format, std::optional<size_t>>,
                       size_t, 4>
       keys;
-  for (const auto [i, program] : llvm::enumerate(programs)) {
-    if (!program) {
-      impl_->localResult(i);
-      impl_->programs.emplace_back();
-      continue;
-    }
-    const auto shots = program->shots ? program->shots : parameters.shots;
+  for (const auto& [i, program] : llvm::enumerate(programs)) {
+    const auto shots = program.shots ? program.shots : parameters.shots;
     const auto [it, inserted] =
-        keys.try_emplace(std::pair{program->format, shots}, keys.size());
+        keys.try_emplace(std::pair{program.format, shots}, keys.size());
     if (inserted) {
-      impl_->groups.push_back({program->format, shots});
+      impl_->groups.push_back({program.format, shots});
     }
     impl_->entries[i].group = it->second;
-    impl_->programs.push_back(program->payload);
+    impl_->programs.push_back(program.payload);
   }
 }
 
@@ -613,7 +601,7 @@ Expected<std::optional<QDMI_Job_Status>> Batch::check() {
       }
       status = last.status ? *last.status : *last.jobStatus;
     }
-    best = std::min(best, llvm::find(priority, status));
+    best = std::min(best, std::to_address(llvm::find(priority, status)));
   }
   return *best;
 }

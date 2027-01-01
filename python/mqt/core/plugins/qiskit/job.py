@@ -164,7 +164,7 @@ class QDMIJob(BatchJob["ExperimentResult"], JobV1):
 
         Raises:
             ValueError: If programs are empty or incompatible with the backend, or a limit is invalid.
-            CircuitValidationError: If the shot count or program output violates backend requirements.
+            CircuitValidationError: If the shot count or classical output width is zero.
             JobError: If outputs cannot form Qiskit results or have inconsistent widths.
         """
         if not programs:
@@ -176,7 +176,7 @@ class QDMIJob(BatchJob["ExperimentResult"], JobV1):
         context = backend._context  # ruff:ignore[private-member-access] Shared native execution context.
         if job_parameters is not None or reservation_id is not None:
             context = context.with_parameters(job_parameters, reservation_id=reservation_id)
-        self._shots = validate_limit("shots", shots, backend.min_shots, CircuitValidationError)
+        self._shots = validate_limit("shots", shots, 1, CircuitValidationError)
         self._memory = memory
         self._result: Result | None = None
         self._headers: list[dict[str, Any]] = []
@@ -186,7 +186,7 @@ class QDMIJob(BatchJob["ExperimentResult"], JobV1):
             if width is None:
                 msg = "Qiskit results require Boolean or classical-bit outputs."
                 raise JobError(msg)
-            if width == 0 and backend.requires_output:
+            if width == 0:
                 msg = "The program needs at least one classical bit for measured output."
                 raise CircuitValidationError(msg)
             header = getattr(program, "_qiskit_header", None)
@@ -194,7 +194,7 @@ class QDMIJob(BatchJob["ExperimentResult"], JobV1):
                 header = {
                     "name": f"circuit-{index}",
                     "memory_slots": width,
-                    "creg_sizes": [["c", width]] if width else [],
+                    "creg_sizes": [["c", width]],
                     "metadata": {},
                 }
             layout = program.result_layout

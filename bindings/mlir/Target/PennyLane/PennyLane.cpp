@@ -423,46 +423,8 @@ Args:
 Returns:
     The compiled program, or None if no operation touches a wire.
 )doc")
-      .def(
-          "tape_batch",
-          [](catalyst::Context& context, const nb::iterable& copies,
-             size_t retries) {
-            llvm::SmallVector<const mlir::CompiledProgram*> programs;
-            llvm::SmallVector<size_t> shots;
-            nb::list owners;
-            for (const auto copy : copies) {
-              const auto [program, count] =
-                  nb::cast<std::pair<nb::object, size_t>>(copy);
-              if (program.is_none()) {
-                programs.push_back(nullptr);
-              } else {
-                programs.push_back(
-                    &nb::cast<const mlir::CompiledProgram&>(program));
-                owners.append(program);
-              }
-              shots.push_back(count);
-            }
-            const auto seed = context.reserveSeeds(programs.size());
-            auto batch = nb::cast([&] {
-              const nb::gil_scoped_release release;
-              return unwrap(context.batch(programs, shots, seed, retries));
-            }());
-            nb::keep_alive_obj(batch, owners);
-            return batch;
-          },
-          "copies"_a, nb::kw_only(), "max_retries"_a = 0,
-          nb::keep_alive<0, 1>(),
-          nb::sig("def tape_batch(self, copies: collections.abc.Iterable["
-                  "tuple[mqt.core.mlir.CompiledProgram | None, int]], *, "
-                  "max_retries: int = 0) -> mqt.core.qdmi.Batch"),
-          R"doc(Prepare one batch in tape and shot-vector order.
-
-Args:
-    copies: Program and shot count for each copy. Use None when the
-        measurement is known locally. Such copies retain their result
-        positions and seed offsets without occupying a device job.
-    max_retries: Maximum automatic replacements per failed copy.
-)doc")
+      .def("reserve_seeds", &catalyst::Context::reserveSeeds, "count"_a,
+           "Reserve a seed for each program on a seeded device.")
       .def_prop_ro(
           "id", &catalyst::Context::id,
           "Identifier used by Catalyst to retrieve this retained context.");

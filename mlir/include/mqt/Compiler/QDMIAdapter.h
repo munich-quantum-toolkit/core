@@ -220,8 +220,8 @@ trySubmitPrograms(const qdmi::Device& device,
 
 /// Validate all programs and prepare a batch without submitting any jobs.
 ///
-/// Group programs by payload format and shot count. A null program represents
-/// a local result. Pass one shot count per input to override parameters.shots.
+/// Group programs by payload format and shot count. Programs must be non-null.
+/// Pass one shot count per input to override parameters.shots.
 /// Keep the programs and custom parameter bytes alive through the last retry.
 [[nodiscard]] llvm::Expected<qdmi::Batch> prepareProgramBatch(
     const qdmi::Device& device, llvm::ArrayRef<const CompiledProgram*> programs,

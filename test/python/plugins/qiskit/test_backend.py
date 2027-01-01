@@ -24,7 +24,6 @@ from qiskit import QuantumCircuit, transpile
 from qiskit.circuit import ClassicalRegister, Clbit, Parameter, QuantumRegister
 from qiskit.circuit.classical import expr, types
 from qiskit.circuit.library import UnitaryGate
-from qiskit.providers import JobStatus
 from test_mock_backend import CZ, MEASURE, MockQDMIDevice, Op
 
 from mqt.core import ddsim
@@ -192,19 +191,13 @@ def test_result_header_is_independent_of_compiled_program(ddsim_backend: QDMIBac
     assert second.results[0].header["creg_sizes"] == [["c", 1]]
 
 
-def test_backend_runs_circuit_without_classical_outputs(ddsim_backend: QDMIBackend) -> None:
-    """Execute a circuit without classical outputs."""
-    circuit = QuantumCircuit(2)
+def test_backend_preserves_unmeasured_classical_outputs(ddsim_backend: QDMIBackend) -> None:
+    """An allocated classical bit retains its initial value without a measurement."""
+    circuit = QuantumCircuit(2, 1)
     circuit.cz(0, 1)
-    job = ddsim_backend.run(circuit, shots=100, memory=True)
-    result = job.result()
-    assert result.success
-    assert job.status() == JobStatus.DONE
-    assert result.results is not None
-    assert result.results[0].success
-    assert result.results[0].shots == 100
-    assert result.get_counts() == {}
-    assert result.get_memory() == []
+    result = ddsim_backend.run(circuit, shots=3, memory=True).result()
+    assert result.get_counts() == {"0": 3}
+    assert result.get_memory() == ["0"] * 3
 
 
 @pytest.mark.parametrize("widths", [(2,), (2, 2, 2), (1, 2)])
@@ -335,14 +328,9 @@ def test_run_snapshots_iterable_inputs() -> None:
         backend.run(inputs(), parameter_values=[{}])
 
 
-def test_provider_requirements_apply_before_submission() -> None:
-    """Validate device constraints consistently in eager and direct jobs."""
-
-    class SamplingBackend(DDSIMBackend):
-        min_shots = 1
-        requires_output = True
-
-    backend = SamplingBackend(num_qubits=1)
+def test_sampling_requires_shots_and_output() -> None:
+    """Reject invalid sampling inputs before submission in eager and direct jobs."""
+    backend = DDSIMBackend(num_qubits=1)
     source = iter([QuantumCircuit(1)])
     with pytest.raises(CircuitValidationError, match="shots"):
         backend.run(source, shots=0)
@@ -742,7 +730,7 @@ def test_resonator_compilation_uses_native_device_snapshot(monkeypatch: pytest.M
 def test_invalid_sampling_seeds(seed: object) -> None:
     """Reject seeds outside the device integer range."""
     with pytest.raises(ValueError, match="seed"):
-        DDSIMBackend(num_qubits=1).run(QuantumCircuit(1), seed_simulator=seed)
+        DDSIMBackend(num_qubits=1).run(QuantumCircuit(1, 1), seed_simulator=seed)
 
 
 def test_seeded_subset_keeps_circuit_streams() -> None:

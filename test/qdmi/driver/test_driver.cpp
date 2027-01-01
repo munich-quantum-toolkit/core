@@ -1454,8 +1454,7 @@ TEST(DeviceRegistrationTest, RejectedJobParametersLeaveInputsUnsubmitted) {
 
 TEST(DeviceRegistrationTest, KeepsAcceptedJobsAcrossAnUncertainSubmission) {
   constexpr auto source = std::to_array("OPENQASM 3.0;");
-  const auto program =
-      [&](size_t shots) -> std::optional<qdmi::Batch::Program> {
+  const auto program = [&](size_t shots) {
     return qdmi::Batch::Program{
         std::as_bytes(std::span(source)),
         QDMI_PROGRAM_FORMAT_QASM3,

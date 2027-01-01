@@ -42,7 +42,7 @@ def readout(
 
     Args:
         job: Completed provider job whose results are read.
-        width: Number of classical output bits. Zero yields empty counts and memory.
+        width: Positive number of classical output bits.
         shots: Expected number of shots.
         program_index: Program within a multi-program job.
         layout: Projection from provider output to logical classical bits.

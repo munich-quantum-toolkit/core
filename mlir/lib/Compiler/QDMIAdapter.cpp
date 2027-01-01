@@ -1431,27 +1431,28 @@ llvm::Expected<qdmi::Batch> prepareProgramBatch(
   const bool shared =
       destination != nullptr &&
       llvm::all_of(programs, [&](const auto* program) {
-        return !program || program->environment().sharesSnapshot(*destination);
+        return program && program->environment().sharesSnapshot(*destination);
       });
   llvm::SmallMapVector<QDMI_Program_Format,
                        llvm::SmallVector<const CompiledProgram*>, 4>
       groups;
-  llvm::SmallVector<std::optional<qdmi::Batch::Program>> inputs(
-      programs.size());
+  llvm::SmallVector<qdmi::Batch::Program> inputs;
+  inputs.reserve(programs.size());
   for (const auto [i, program] : llvm::enumerate(programs)) {
     if (program == nullptr) {
-      continue;
+      return llvm::createStringError(std::errc::invalid_argument,
+                                     "Expected a compiled program");
     }
     const auto format = program->programFormat();
     auto payload = qdmi::detail::programBytes(program->payload(), format);
     if (!payload) {
       return payload.takeError();
     }
-    inputs[i] = qdmi::Batch::Program{
+    inputs.push_back({
         *payload,
         format,
         shotCounts.empty() ? parameters.shots : shotCounts[i],
-    };
+    });
     if (!shared) {
       groups[format].push_back(program);
     }

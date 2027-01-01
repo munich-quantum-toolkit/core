@@ -8,7 +8,7 @@
 
 """Shared native QDMI execution support."""
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from typing import Annotated, overload
 
 import numpy as np
@@ -68,7 +68,7 @@ class Context:
 
     def batch(
         self,
-        programs: Iterable[mqt.core.mlir.CompiledProgram],
+        programs: tuple[mqt.core.mlir.CompiledProgram, ...],
         shots: int | Sequence[int],
         *,
         seed: int | None = None,
@@ -77,7 +77,7 @@ class Context:
         """Prepare an unsubmitted native batch and retain its payloads.
 
         Args:
-            programs: Compiled programs consumed once in submission order.
+            programs: Immutable tuple of compiled programs retained for retries.
             shots: A common shot count or one count per input.
             seed: Base seed, offset by the original input index on every submission.
             max_retries: Maximum automatic replacements per failed input.

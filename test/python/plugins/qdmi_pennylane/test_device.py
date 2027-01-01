@@ -14,6 +14,7 @@ import warnings
 from functools import partial
 from importlib.util import find_spec
 from typing import TYPE_CHECKING, Any, cast
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -262,7 +263,7 @@ def test_openqasm2_execution(
 
 
 def test_prepared_job_exposes_compiled_programs(ddsim_device: partial[QDMIDevice]) -> None:
-    """Inspect one program per tape before any provider jobs are created."""
+    """Inspect device programs before submission and restore local results in tape order."""
     from .sdk import QuantumScript, ops, qp
 
     device = ddsim_device(wires=2)
@@ -273,8 +274,8 @@ def test_prepared_job_exposes_compiled_programs(ddsim_device: partial[QDMIDevice
     )
     job = device.prepare(tapes)
     assert not job.submissions
-    assert [program and program.result_width for program in job.programs] == [2, None, 1]
-    assert all(program.payload for program in job.programs if program)
+    assert [program.result_width for program in job.programs] == [2, 1]
+    assert all(program.payload for program in job.programs)
     with qp.Tracker(device) as tracker:
         job.submit([0])
         job.submit()
@@ -359,7 +360,21 @@ def test_local_results_need_no_provider_job(ddsim_device: partial[QDMIDevice]) -
     assert device.submitted_jobs == 0
     assert device.last_job is not None
     assert not device.last_job.submissions
-    assert all(result is not None for result in device.last_job.collect())
+    assert device.last_job.programs == device.last_job.collect() == ()
+
+
+def test_local_error_precedes_submission(ddsim_device: partial[QDMIDevice], monkeypatch: pytest.MonkeyPatch) -> None:
+    """A local measurement failure must not submit the other tapes."""
+    from .sdk import QuantumScript, ops, qp
+
+    device = ddsim_device(wires=1)
+    active = QuantumScript([ops.X(0)], [qp.counts(wires=[0])], shots=2)
+    sample = qp.sample(wires=0)
+    local = QuantumScript([], [sample], shots=2)
+    monkeypatch.setattr(type(sample), "process_samples", Mock(side_effect=ValueError("Invalid local measurement")))
+    with pytest.raises(ValueError, match="Invalid local measurement"):
+        device.submit((active, local))
+    assert device.submitted_jobs == 0
 
 
 def test_aggregate_readout_preserves_wires_and_shot_partitions(ddsim_device: partial[QDMIDevice]) -> None:

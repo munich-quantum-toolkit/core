@@ -896,7 +896,7 @@ public:
 
   /// One submission of an input, with its index inside the shared job.
   ///
-  /// A missing job index denotes a local result or uncertain admission. No
+  /// A missing job index denotes uncertain admission. No
   /// status means the program's outcome is unknown, even if its job has
   /// finished.
   struct Attempt {
@@ -918,9 +918,9 @@ public:
         std::span<const std::span<const std::byte>> programs,
         QDMI_Program_Format format, const JobParameters& parameters = {},
         size_t maxRetries = 0);
-  /// Group inputs by format and shots. Empty slots already have local results.
+  /// Group inputs by format and shots.
   /// Payloads and parameter bytes follow the same lifetime rules as above.
-  Batch(const Device& device, std::span<const std::optional<Program>> programs,
+  Batch(const Device& device, std::span<const Program> programs,
         const JobParameters& parameters = {}, size_t maxRetries = 0);
   ~Batch();
   Batch(Batch&&) noexcept;
@@ -963,7 +963,7 @@ public:
       llvm::function_ref<llvm::Error(size_t, const Job&, size_t)> read,
       size_t maxWorkers = 1);
 
-  /// Number of inputs, including local results.
+  /// Number of input programs.
   [[nodiscard]] size_t size() const;
 
   /// Number of accepted jobs, including replacements.
