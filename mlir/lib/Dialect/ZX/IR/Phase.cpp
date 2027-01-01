@@ -52,14 +52,19 @@ static llvm::APInt expand(double literal) {
 }
 
 // Offsets count units of 2^-1074. Keep the leading binary64 significand.
-static double truncateOffset(const llvm::APInt& offset) {
-  const auto magnitude = offset.abs();
-  const unsigned length = magnitude.getActiveBits();
+static double truncateOffset(const llvm::APInt& magnitude, unsigned length,
+                             bool negative) {
   const unsigned shift = length > 53 ? length - 53 : 0;
   const double value = std::ldexp(
       static_cast<double>(magnitude.extractBitsAsZExtValue(53, shift)),
       static_cast<int>(shift) - 1074);
-  return offset.isNegative() ? -value : value;
+  return negative ? -value : value;
+}
+
+static double truncateOffset(const llvm::APInt& offset) {
+  const auto magnitude = offset.abs();
+  return truncateOffset(magnitude, magnitude.getActiveBits(),
+                        offset.isNegative());
 }
 
 static Attribute compact(Builder& builder, const llvm::APInt& offset) {
@@ -73,7 +78,8 @@ static Attribute compact(Builder& builder, const llvm::APInt& offset) {
     return builder.getIntegerAttr(builder.getIntegerType(OFFSET_BITS),
                                   offset.trunc(OFFSET_BITS));
   }
-  return builder.getF64FloatAttr(truncateOffset(offset));
+  return builder.getF64FloatAttr(
+      truncateOffset(magnitude, length, offset.isNegative()));
 }
 
 LogicalResult AngleSum::add(Angle angle, int64_t factor) {
