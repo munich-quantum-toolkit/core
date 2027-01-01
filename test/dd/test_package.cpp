@@ -1772,6 +1772,25 @@ TEST(DDPackageTest, ArithmeticAcrossSkippedMatrixLevels) {
   for (size_t row = 0; row < dimension; ++row) {
     EXPECT_NEAR(std::abs(vector[row] - matrix[row * dimension]), 0., 1e-12);
   }
+
+  // X changes both children without changing the branch weights. A projector
+  // removes one branch and must preserve the scale of the other.
+  CVec input(dimension);
+  input.front() = 0.6;
+  input.back() = {0., 0.8};
+  const auto state = value(makeStateFromVector(input, package));
+  const auto apply = [&](const GateMatrix& gate) {
+    return value(dd::getVector(
+        package.multiply(value(makeGate(package, gate, {0})), state)));
+  };
+  auto expected = input;
+  expected.back() = 0.;
+  EXPECT_EQ(apply(ZERO_PROJECTOR), expected);
+  expected[1] = input.front();
+  expected.front() = 0.;
+  expected[dimension - 2] = input.back();
+  EXPECT_EQ(apply(X_MAT), expected);
+  package.decRef(state);
   for (const auto& operand : operands) {
     package.decRef(operand);
   }
