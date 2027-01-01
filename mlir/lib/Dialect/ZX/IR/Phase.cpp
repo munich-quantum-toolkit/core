@@ -52,13 +52,18 @@ static llvm::APInt expand(double literal) {
 }
 
 // Offsets count units of 2^-1074. Keep the leading binary64 significand.
-static double truncateOffset(const llvm::APInt& offset) {
+static double offsetValue(const llvm::APInt& offset, bool round = false) {
   const auto magnitude = offset.abs();
   const unsigned length = magnitude.getActiveBits();
   const unsigned shift = length > 53 ? length - 53 : 0;
-  const double value = std::ldexp(
-      static_cast<double>(magnitude.extractBitsAsZExtValue(53, shift)),
-      static_cast<int>(shift) - 1074);
+  auto bits = magnitude.extractBitsAsZExtValue(53, shift);
+  // A discarded half rounds up for a nonzero tail or an odd significand.
+  if (round && shift != 0 && magnitude[shift - 1] &&
+      (magnitude[shift] || magnitude.countr_zero() < shift - 1)) {
+    ++bits;
+  }
+  const double value =
+      std::ldexp(static_cast<double>(bits), static_cast<int>(shift) - 1074);
   return offset.isNegative() ? -value : value;
 }
 
@@ -73,7 +78,18 @@ static Attribute compact(Builder& builder, const llvm::APInt& offset) {
     return builder.getIntegerAttr(builder.getIntegerType(OFFSET_BITS),
                                   offset.trunc(OFFSET_BITS));
   }
-  return builder.getF64FloatAttr(truncateOffset(offset));
+  return builder.getF64FloatAttr(offsetValue(offset));
+}
+
+FloatAttr Angle::literal(Builder& builder) const {
+  if (!terms.empty()) {
+    return {};
+  }
+  if (auto wide = dyn_cast_if_present<IntegerAttr>(radians)) {
+    const double value = offsetValue(wide.getValue(), /*round=*/true);
+    return std::isfinite(value) ? builder.getF64FloatAttr(value) : FloatAttr{};
+  }
+  return radians ? cast<FloatAttr>(radians) : builder.getF64FloatAttr(0.);
 }
 
 bool Angle::divideOffset(Builder& builder, int64_t divisor) {
@@ -168,12 +184,12 @@ double AngleSum::magnitudeBound(int64_t eighths) const {
   // exactly. Account for both the binary64 π constant and its product.
   constexpr double unit = std::numbers::pi / 4;
   const auto phase = static_cast<double>(eighths);
-  const double angle = truncateOffset(radians_);
+  const double angle = offsetValue(radians_);
   const double periods = std::nearbyint((angle / unit + phase) / PHASE_PERIOD);
   const double k = periods * PHASE_PERIOD - phase;
   const auto residual = radians_ - expand(k * unit);
   const double bound =
-      std::nextafter(std::abs(truncateOffset(residual)), infinity);
+      std::nextafter(std::abs(offsetValue(residual)), infinity);
   return std::nextafter(bound + std::abs(k) * 0x1p-52, infinity);
 }
 

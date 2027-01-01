@@ -309,6 +309,14 @@ TEST(QCOToZX, FusesNamedPhasesWithoutRounding) {
       %t = qco.t %q : !qco.qubit
       %r = qco.rz(%angle) %t : !qco.qubit
       %sum = arith.addf %one, %tiny : f64
+      // Division by one folds the exact sum just above a binary64 midpoint.
+      %min = arith.constant 0x0000000000000001 : f64
+      %mid = arith.addf %sum, %tiny : f64
+      %above = arith.addf %mid, %min : f64
+      %rounded = arith.divf %above, %one : f64
+      %expected = arith.constant 0x3FF0000000000001 : f64
+      %error = arith.subf %rounded, %expected : f64
+      qco.gphase(%error)
       %offset = arith.mulf %sum, %half : f64
       %s = qco.rz(%offset) %r : !qco.qubit
       %z = qco.rz(%offset) %s : !qco.qubit

@@ -44,9 +44,9 @@ parameters.
 The bounds and positive step of an `scf.for` loop must be known when the
 conversion reaches it. An inner bound can depend on an outer induction variable.
 Pass qubits as iteration arguments. The loop can also carry and yield integers,
-indices and angles. A `qco.if` with only quantum results can select a branch
-using a known condition, such as a bit from a constant table. Measurement
-feedback remains unsupported.
+indices and angles. A `qco.if` can yield the same types when its condition is
+known, for example from a constant table. Measurement feedback remains
+unsupported.
 
 The conversion visits the body once per iteration and builds the graph without
 unrolling the source IR. Each block entry and non-terminator operation costs one
@@ -91,9 +91,11 @@ phase can use half units because its period is $2\pi$.
 Read dense tables only at known, in-bounds indices. For concrete computations
 such as integer-to-float casts, square roots, cosines, inverse tangents and
 products or quotients outside the exact rules above, the conversion uses MLIR's
-folded constants. Each resulting finite `f64` becomes a literal angle.
-Unresolved expressions, violations of integer no-wrap assumptions and values
-outside the [dialect's bounds](ZX.md) fail conversion.
+folded constants. Each concrete angle rounds once on entry to such a
+computation, to the nearest `f64` with ties to even. Inputs and results must be
+finite. Each `f64` result becomes a literal angle. Unresolved expressions,
+violations of integer no-wrap assumptions and values outside the
+[dialect's bounds](ZX.md) fail conversion.
 
 ## `jeff` Conversions
 

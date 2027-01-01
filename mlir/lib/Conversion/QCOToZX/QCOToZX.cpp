@@ -142,12 +142,12 @@ static LogicalResult lowerScalar(Operation& op, Builder& builder,
     return op.emitError("expected a single scalar result");
   }
   Value result = op.getResult(0);
-  // The same SSA result can have different operands on the next visit.
-  constants.erase(result);
   const auto fold = [&](Attribute attr = {}) -> LogicalResult {
     if (attr) {
       constants[result] = attr;
     } else {
+      // The same result can have different operands on the next visit.
+      constants.erase(result);
       attr = mqt::valueToConstantAttr(result, constants);
     }
     if (!attr) {
@@ -284,13 +284,10 @@ static LogicalResult lowerScalar(Operation& op, Builder& builder,
     }
     angle.numerator = sum.get(builder);
   }
-  // Reuse an exact literal across iterations. A wider offset still needs
-  // MLIR's f64 evaluation if it feeds a nonlinear operation.
-  if (!angle.wrapped && angle.denominator == 1 &&
-      angle.numerator.terms.empty() &&
-      isa_and_present<FloatAttr>(angle.numerator.radians)) {
-    constants[result] = angle.numerator.radians;
-  }
+  // Concrete consumers round the exact sum once. Never replay its operands.
+  constants[result] = !angle.wrapped && angle.denominator == 1
+                          ? angle.numerator.literal(builder)
+                          : FloatAttr{};
   angles[result] = angle;
   return success();
 }
@@ -983,7 +980,7 @@ struct Circuit {
           layout.positions[output] = position(input);
         }
       } else {
-        constants[output] = mqt::valueToConstantAttr(input, constants);
+        constants[output] = constants.lookup(input);
         if (output.getType().isF64()) {
           angles[output] = angles.lookup(input);
         }
@@ -1005,13 +1002,18 @@ struct Circuit {
     if (calls.size() >= budget.limits.maxCallDepth) {
       return interrupt(op, "ZX expansion exceeded the call-depth limit");
     }
-    bind(op.getArgOperands(), callee.getArguments());
     calls.push_back(callee);
-    if (failed(block(callee.front()))) {
+    auto result = visit(callee.front(), op.getArgOperands(), op->getResults());
+    calls.pop_back();
+    return result;
+  }
+
+  LogicalResult visit(Block& body, ValueRange inputs, ValueRange outputs) {
+    bind(inputs, body.getArguments());
+    if (failed(block(body))) {
       return failure();
     }
-    calls.pop_back();
-    bind(callee.front().back().getOperands(), op->getResults());
+    bind(body.back().getOperands(), outputs);
     return success();
   }
 
@@ -1142,14 +1144,13 @@ struct Circuit {
     }
     if (auto branch = dyn_cast<qco::IfOp>(op)) {
       auto cond = integer(branch.getCondition());
-      if (!cond || !branch.getClassicalResults().empty()) {
-        return op.emitError(
-            "expected a concrete condition and only quantum results");
+      if (!cond || !llvm::all_of(branch.getResultTypes(), supported)) {
+        return op.emitError("expected a concrete condition and qubit, register "
+                            "or scalar results");
       }
       auto* arm =
           cond.getValue().isZero() ? branch.elseBlock() : branch.thenBlock();
-      bind(branch.getQubits(), arm->getArguments());
-      return block(*arm);
+      return visit(*arm, branch.getQubits(), branch.getResults());
     }
     builder.setLoc(op.getLoc());
     if (readout) {

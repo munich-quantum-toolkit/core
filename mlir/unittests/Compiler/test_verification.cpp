@@ -448,17 +448,18 @@ TEST(CompilerVerification, ResolvesLoopCarriedBoundsAndPhaseTables) {
         %r:3 = scf.for %i = %zero to %three step %one
             iter_args(%p = %q, %n = %one, %a = %start) -> (!qco.qubit, index, f64) {
           %active = tensor.extract %mask[%i] : tensor<3xi1>
-          %next = qco.if %active args(%t = %p) -> (!qco.qubit) {
+          %count, %next = qco.if %active args(%t = %p) -> (index, !qco.qubit) {
             %out = scf.for %j = %zero to %n step %one iter_args(%u = %t) -> !qco.qubit {
               %root = math.sqrt %a : f64
               %v = qco.p(%root) %u : !qco.qubit
               scf.yield %v : !qco.qubit
             }
-            qco.yield %out : !qco.qubit
+            %inc = arith.addi %n, %one : index
+            qco.yield %inc, %out : index, !qco.qubit
           } else args(%t = %p) {
-            qco.yield %t : !qco.qubit
+            %inc = arith.addi %n, %n : index
+            qco.yield %inc, %t : index, !qco.qubit
           }
-          %count = arith.addi %n, %one : index
           %angle = arith.mulf %a, %half : f64
           scf.yield %next, %count, %angle : !qco.qubit, index, f64
         }
@@ -467,8 +468,8 @@ TEST(CompilerVerification, ResolvesLoopCarriedBoundsAndPhaseTables) {
       }
     })");
   MQT_ASSERT_SUCCESS(program);
-  // One phase of 1, skip the second iteration, then three times sqrt(1/4).
-  auto flat = value(fromQASM("qubit q; p(2.5) q;"));
+  // One phase of 1, skip the second iteration, then four times sqrt(1/4).
+  auto flat = value(fromQASM("qubit q; p(3.0) q;"));
   const auto before = program->str();
   qco::VerificationOptions options{.tolerance = 0., .method = Method::ZX};
   EXPECT_EQ(value(verify(*program, flat, options)).verdict,

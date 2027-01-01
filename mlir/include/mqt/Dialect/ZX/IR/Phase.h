@@ -32,6 +32,9 @@ struct Angle {
   DictionaryAttr terms;
   Attribute radians;
 
+  /// Round a constant to the nearest finite f64 for a nonlinear operation.
+  [[nodiscard]] FloatAttr literal(Builder& builder) const;
+
   /// Divide a constant exactly by two or four if the result is representable.
   [[nodiscard]] bool divideOffset(Builder& builder, int64_t divisor);
 };
