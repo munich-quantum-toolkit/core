@@ -828,7 +828,8 @@ Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
   llvm::SmallVector<SymbolAddress, 16> runtimeSymbols;
   bool hasAggregateLoads = false;
   bool allowTerminalSampling = false;
-  bool hasLoops = false;
+  llvm::SmallVector<std::pair<const llvm::BasicBlock*, const llvm::BasicBlock*>>
+      backEdges;
   bool closedModule = false;
   auto setup = loadedModule.withModuleDo([&](llvm::Module& module) -> Error {
     if (auto error = normalizeNativeQISNames(module)) {
@@ -838,12 +839,8 @@ Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
       return error;
     }
     for (const auto& function : module) {
-      if (!hasLoops && function.size() > 1) {
-        llvm::SmallVector<
-            std::pair<const llvm::BasicBlock*, const llvm::BasicBlock*>>
-            backEdges;
+      if (function.size() > 1) {
         llvm::FindFunctionBackedges(function, backEdges);
-        hasLoops = !backEdges.empty();
       }
       for (const auto& block : function) {
         for (const auto& instruction : block) {
@@ -941,6 +938,18 @@ Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
         module.getNamedGlobal("llvm.global_dtors") == nullptr;
     if (allowTerminalSampling) {
       staticReadout_ = hasStaticReadout(entryPoint);
+      // Keep optimizing classical loops. Gate sweeps spend their time in
+      // runtime calls and may need just one execution for all shots.
+      const auto gateLatch = [](const auto& edge) {
+        return llvm::any_of(*edge.first, [](const auto& inst) {
+          return nativeCallName(inst).starts_with(QIR_QIS_PREFIX);
+        });
+      };
+      if (!staticReadout_ && runtime_->os == nullptr && !hasAggregateLoads &&
+          !backEdges.empty() && llvm::all_of(backEdges, gateLatch) &&
+          classifyBranchSampling(entryPoint) == BranchSampling::TerminalTrial) {
+        branchSampling_ = BranchSampling::TerminalTrial;
+      }
     }
     return Error::success();
   });
@@ -979,10 +988,9 @@ Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
     }
     host->getTargetTriple() = *tt;
   }
-  // Loop-free code runs at most once per shot, mostly as runtime calls:
-  // optimized instruction selection and register allocation cost more than
-  // they save. Classical loops still benefit from them.
-  if (!hasLoops) {
+  // Optimizing instruction selection for runtime calls rarely pays off.
+  const bool terminalTrial = branchSampling_ == BranchSampling::TerminalTrial;
+  if (backEdges.empty() || terminalTrial) {
     host->setCodeGenOptLevel(llvm::CodeGenOptLevel::None);
   }
   builder.setJITTargetMachineBuilder(*host);
@@ -1017,7 +1025,7 @@ Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
   }
 
   // Avoid optimizer startup for programs eligible for terminal sampling.
-  if (!staticReadout_ &&
+  if (!staticReadout_ && !terminalTrial &&
       (execution == Execution::Sampling || hasAggregateLoads)) {
     loadedModule.withModuleDo([&](llvm::Module& module) {
       module.setDataLayout(jit_->getDataLayout());

@@ -840,9 +840,17 @@ TEST(QIRBatchSampling, DeferralFallsBackForMeasuredGatesAndQubitReuse) {
     const std::string ir =
         R"(
 define i64 @main() #0 {
+entry:
   call void @__quantum__rt__initialize(ptr null)
   %q = call ptr @__quantum__rt__qubit_allocate(ptr null)
+  br label %loop
+loop:
+  %i = phi i32 [0, %entry], [%inc, %loop]
   call void @__quantum__qis__h__body(ptr %q)
+  %inc = add i32 %i, 1
+  %done = icmp eq i32 %inc, 3
+  br i1 %done, label %readout, label %loop
+readout:
   call void @__quantum__qis__mz__body(ptr %q, ptr null)
   call void @__quantum__rt__result_record_output(ptr null, ptr null)
 )" +
