@@ -11,12 +11,14 @@
 #pragma once
 
 #include "mqt/Compiler/Programs.h"
+#include "mqt/Compiler/Target.h"
 
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Support/LogicalResult.h"
 #include "mlir/Support/WalkResult.h"
 
 #include <cstddef>
+#include <vector>
 
 namespace llvm {
 class ThreadPoolTaskGroup;
@@ -61,7 +63,8 @@ void populateExportPreparationPipeline(OpPassManager& pm, ProgramFormat output,
 /// produce the requested bits in order.
 [[nodiscard]] FailureOr<IQMJSONProgram>
 exportIQMJSON(ModuleOp moduleOp, const CompilerTarget& target,
-              ResultLayout* layout = nullptr);
+              ResultLayout* layout = nullptr,
+              std::vector<CompilerTarget::Coupling>* requiredRoutes = nullptr);
 
 /// Lower prepared native QC and wrap or emit it in the selected format.
 /// Binary sampling may use an implicit readout with extra temporary bits.

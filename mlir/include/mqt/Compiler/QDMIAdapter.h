@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace qdmi {
 class Device;
@@ -147,6 +148,11 @@ public:
   [[nodiscard]] const TargetEnvironment& environment() const noexcept {
     return environment_;
   }
+  /// Physical measurement-to-drive pairs used by this program.
+  [[nodiscard]] llvm::ArrayRef<CompilerTarget::Coupling>
+  requiredFeedbackRoutes() const noexcept {
+    return requiredFeedbackRoutes_;
+  }
   /// Serialized program contents.
   [[nodiscard]] const std::string& payload() const noexcept { return payload_; }
   [[nodiscard]] QDMI_Program_Format programFormat() const noexcept {
@@ -168,6 +174,7 @@ private:
   QDMI_Program_Format format_;
   std::optional<ResultLayout> resultLayout_;
   std::optional<size_t> resultWidth_;
+  std::vector<CompilerTarget::Coupling> requiredFeedbackRoutes_;
 };
 
 /// Detect the QDMI format of a QIR payload from its single entry point.
