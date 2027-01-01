@@ -44,6 +44,7 @@
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/Location.h"
+#include "mlir/IR/OperationSupport.h"
 #include "mlir/IR/OwningOpRef.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Region.h"
@@ -639,6 +640,7 @@ private:
       size_t end;
     };
     SmallVector<Range> ranges;
+    SmallVector<QubitIndex, 0> drives;
     Operation* control = nullptr;
     QubitIndex firstWire = 0;
     std::vector<BlockPlan> regions;
@@ -683,6 +685,7 @@ private:
     unsigned frontStride = 0;
     Streams streams;
     BlockPlan plan;
+    bool feedback = false;
     std::deque<Matrix2x2> singles;
 
     [[nodiscard]] bool areAdjacent(size_t a, size_t b) const {
@@ -795,7 +798,26 @@ private:
       return {std::numeric_limits<size_t>::max(), swaps};
     }
 
+    // A SWAP moves quantum state, but the signal stays at the readout site.
+    [[nodiscard]] bool canDrive(const Section& section,
+                                const CompilerTarget& target) const {
+      auto bit = cast<IfOp>(section.control).getCondition();
+      const auto source = measured.find(bit.getDefiningOp());
+      return source != measured.end() &&
+             llvm::all_of(section.drives, [&](auto q) {
+               return target.hasFeedbackRoute(
+                   source->second,
+                   target.siteForVertex(layout.getHardwareIndex(q)));
+             });
+    }
+
+    static constexpr Score INVALID_ROUTE{std::numeric_limits<size_t>::max(),
+                                         std::numeric_limits<size_t>::max()};
+
     Score score(size_t swaps) {
+      if (!validFeedback) {
+        return INVALID_ROUTE;
+      }
       return (costs ? costs->score() : std::nullopt).value_or(swapScore(swaps));
     }
 
@@ -807,6 +829,8 @@ private:
 
     Wires wires;
     Layout<QubitIndex> layout;
+    DenseMap<Operation*, CompilerTarget::SiteId> measured;
+    bool validFeedback = true;
     std::optional<NativeCostTracker> costs;
     std::optional<Score> limit;
     Focus focus = Focus::Pair;
@@ -1262,6 +1286,12 @@ private:
               if (Direction == WireDirection::Forward && terminal) {
                 continue;
               }
+              if constexpr (Direction == WireDirection::Forward &&
+                            Mode == RoutingMode::Cold) {
+                if (env.feedback && isa<MeasureOp>(op)) {
+                  state.measured[op] = env.target.siteForVertex(site);
+                }
+              }
               if (state.costs) {
                 if (const auto* single =
                         dyn_cast_if_present<const Matrix2x2*>(cost)) {
@@ -1522,6 +1552,7 @@ protected:
       return;
     }
 
+    const auto& payload = targetAnalysis.environment().payloadSpecification();
     Environment env{
         .target = target,
         .seed = compilationSeed(moduleOp, seed),
@@ -1529,6 +1560,8 @@ protected:
         .neighbors = llvm::map_to_vector<0>(
             llvm::seq(target.numSites()),
             [&](size_t site) { return target.explicitNeighbours(site); }),
+        .feedback = payload.requiresFeedbackRoutes() &&
+                    target.feedbackRoutes() && !func.getOps<IfOp>().empty(),
     };
     auto starts = prepareRouting(func, computation->wires, env);
     if (failed(starts)) {
@@ -1536,6 +1569,11 @@ protected:
     }
     SmallVector<Trial, 0> runners;
     auto winner = generateLayout(std::move(*starts), func, env, runners);
+    if (env.feedback && winner.score == RoutingState::INVALID_ROUTE) {
+      func.emitError("no placement found for the required feedback routes "
+                     "within the trial budget");
+      return signalPassFailure();
+    }
     if (estimate_ != nullptr && winner.score &&
         winner.score->first != std::numeric_limits<size_t>::max()) {
       auto& result = estimate_->emplace(RouteEstimate{
@@ -1629,10 +1667,35 @@ private:
   struct Recorder {
     Streams& streams;
     const size_t maximumWeight;
+    bool feedback;
     bool canSkipRanking;
     bool requiresIdentity = false;
     DenseSet<Operation*> routingMeasurements;
     DenseMap<QubitIndexPair, size_t> weights;
+
+    // Identical single-qubit runs need no conditional correction. Compare
+    // them once while recording the wires, before the layout trials.
+    static bool needsDrive(Value lhs, Value rhs) {
+      for (;;) {
+        auto* a = *lhs.user_begin();
+        auto* b = *rhs.user_begin();
+        if (isa<YieldOp>(a)) {
+          return !isa<YieldOp>(b);
+        }
+        auto gate = dyn_cast<UnitaryOpInterface>(a);
+        if (!gate || !gate.isSingleQubit() ||
+            !OperationEquivalence::isEquivalentTo(
+                a, b,
+                [&](Value x, Value y) {
+                  return success(x == y || (x == lhs && y == rhs));
+                },
+                nullptr, OperationEquivalence::IgnoreLocations)) {
+          return true;
+        }
+        lhs = gate.getOutputQubit(0);
+        rhs = cast<UnitaryOpInterface>(b).getOutputQubit(0);
+      }
+    }
 
     LogicalResult record(Block& block, BlockPlan& plan,
                          DenseMap<Value, QubitIndex> labels,
@@ -1693,6 +1756,15 @@ private:
           auto& section = sections.back();
           section.control = &op;
           section.firstWire = wires.front();
+          if (auto branch = dyn_cast<IfOp>(op); feedback && branch) {
+            for (auto [q, lhs, rhs] :
+                 llvm::zip_equal(wires, branch.thenBlock()->getArguments(),
+                                 branch.elseBlock()->getArguments())) {
+              if (needsDrive(lhs, rhs)) {
+                section.drives.push_back(q);
+              }
+            }
+          }
           for (auto& region : op.getRegions()) {
             DenseMap<Value, QubitIndex> arguments;
             for (auto [arg, q] : zip_equal(
@@ -1936,6 +2008,7 @@ private:
     Recorder recorder{
         .streams = env.streams,
         .maximumWeight = maximumWeight,
+        .feedback = env.feedback,
         .canSkipRanking = canSkipRanking,
         .routingMeasurements = findRoutingMeasurements(func),
         .weights{},
@@ -2150,6 +2223,21 @@ private:
     };
   }
 
+  /// Start one trial with the readout sites that reach the most drives.
+  static Layout<QubitIndex> feedbackStart(const CompilerTarget& target) {
+    SmallVector<size_t> fanout(target.numSites());
+    for (const auto& route : *target.feedbackRoutes()) {
+      ++fanout[*target.vertexForSite(route.first)];
+    }
+    auto order = llvm::to_vector(llvm::seq<QubitIndex>(target.numSites()));
+    llvm::sort(order, [&](auto a, auto b) {
+      return fanout[a] == fanout[b]
+                 ? target.siteForVertex(a) < target.siteForVertex(b)
+                 : fanout[a] > fanout[b];
+    });
+    return Layout<QubitIndex>::fromMapping(order);
+  }
+
   /// Refine greedy, identity, and random starts with forward/backward routing.
   ///
   /// Score each candidate with a forward traversal, preserving its start
@@ -2158,7 +2246,7 @@ private:
                        Environment& env, SmallVectorImpl<Trial>& runners) {
     auto [primary, alternative, rankAdjacent, graph] =
         std::move(initialLayouts);
-    if (primary && primary->adjacent && !rankAdjacent) {
+    if (primary && primary->adjacent && !rankAdjacent && !env.feedback) {
       return std::move(*primary);
     }
     // Avoid embedding a layout in the vector object.
@@ -2174,7 +2262,10 @@ private:
           trials.pop_back();
         }
       };
-      if (primary) {
+      if (env.feedback) {
+        addStart({feedbackStart(env.target)});
+      }
+      if (primary && trials.size() < ntrials) {
         addStart(std::move(*primary));
       }
       if (trials.size() < ntrials) {
@@ -2197,11 +2288,11 @@ private:
     }
 
     // A sole complete embedding needs neither ranking nor SWAP guidance.
-    if (trials.size() == 1 && trials.front().adjacent) {
+    if (!env.feedback && trials.size() == 1 && trials.front().adjacent) {
       return std::move(trials.front());
     }
     env.prepareNativeCosts(func, trials.size() > 1 || niterations != 0);
-    if (trials.size() == 1 && niterations == 0) {
+    if (!env.feedback && trials.size() == 1 && niterations == 0) {
       return std::move(trials.front());
     }
 
@@ -2236,6 +2327,8 @@ private:
           state.limit = t.score;
         }
         arena.swaps = 0;
+        state.measured.clear();
+        state.validFeedback = true;
         route<WireDirection::Forward>(env.plan, state, arena, env);
         if (state.exceedsLimit(arena.swaps)) {
           return;
@@ -3204,6 +3297,12 @@ private:
     };
     const auto visitControl = [&](const Section& section) {
       if (section.control) {
+        if constexpr (Direction == WireDirection::Forward &&
+                      Mode == RoutingMode::Cold) {
+          if (state.validFeedback && !section.drives.empty()) {
+            state.validFeedback = state.canDrive(section, env.target);
+          }
+        }
         routeComposite<Direction, Mode>(section, state, arena, env, rewriter);
       }
     };

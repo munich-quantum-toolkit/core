@@ -12,6 +12,7 @@
 #include "mqt/Compiler/QDMIAdapter.h"
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetEnvironment.h"
+#include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
 #include "mqt/Dialect/QIR/Utils/QIRNames.h"
 
@@ -556,6 +557,100 @@ TEST(IQMJSONPipelineTest, ChecksOnlyTheRemainingConditionalDrives) {
   ASSERT_FALSE(static_cast<bool>(rejected));
   EXPECT_NE(llvm::toString(rejected.takeError()).find("feedback route"),
             std::string::npos);
+}
+
+static std::vector<CompilerTarget::Coupling> garnetRoutes() {
+  std::vector<CompilerTarget::Coupling> routes;
+  for (const auto& group : {std::vector{3, 4, 5, 9}, std::vector{8, 13}}) {
+    for (const int src : group) {
+      for (const int dst : group) {
+        routes.emplace_back(src - 1, dst - 1);
+      }
+    }
+  }
+  return routes;
+}
+
+TEST(IQMJSONPipelineTest, PlacesMultipleDrivesTogetherWithQuantumGates) {
+  // The first four sites span two signal groups. Only one can drive three
+  // other qubits. Exercise the deterministic start with a single trial.
+  const auto env = garnetSubset(garnetRoutes());
+  auto circuit = llvm::cantFail(QCProgram::fromOpenQASMString(R"qasm(
+    OPENQASM 3.0;
+    include "stdgates.inc";
+    qubit[4] q;
+    bit[4] b;
+    r(1,0) q[0]; r(1,0) q[1];
+    cz q[0], q[1];
+    b[0] = measure q[0];
+    if (!b[0]) { r(1,0) q[1]; r(1,0) q[2]; r(1,0) q[3]; }
+    b[1] = measure q[1]; b[2] = measure q[2]; b[3] = measure q[3];
+  )qasm"));
+  auto compiled = CompiledProgram::compile(std::move(circuit), env,
+                                           {.mapping = {.trials = 1}});
+  MQT_ASSERT_SUCCESS(compiled);
+  const llvm::StringRef json = compiled->payload();
+  EXPECT_EQ(json.count("\"cc_prx\""), 3U);
+  EXPECT_EQ(json.count("\"cz\""), 1U);
+  EXPECT_FALSE(json.contains("\"QB8\""));
+  EXPECT_FALSE(json.contains("\"QB13\""));
+}
+
+TEST(IQMJSONPipelineTest, PlacesOnlyMeasurementDependentDrives) {
+  // The second rotation is unconditional. Only one drive needs a route.
+  const auto env = garnetSubset(std::vector<CompilerTarget::Coupling>{{2, 3}});
+  auto circuit = llvm::cantFail(QCProgram::fromOpenQASMString(R"qasm(
+    OPENQASM 3.0;
+    qubit[3] q;
+    bit[3] b;
+    r(1,0) q[0];
+    b[0] = measure q[0];
+    if (b[0]) { r(1,0) q[1]; r(2,0) q[2]; } else { r(2,0) q[2]; }
+    b[1] = measure q[1]; b[2] = measure q[2];
+  )qasm"));
+  auto compiled = CompiledProgram::compile(std::move(circuit), env,
+                                           {.mapping = {.trials = 1}});
+  MQT_ASSERT_SUCCESS(compiled);
+  EXPECT_EQ(compiled->requiredFeedbackRoutes().size(), 1U);
+}
+
+TEST(IQMJSONPipelineTest, CompilesFeedbackWithCalibratedRoutes) {
+  using Route = CompilerTarget::Coupling;
+  const auto routes = garnetRoutes();
+  const auto logical = llvm::cantFail(QCProgram::fromOpenQASMString(R"qasm(
+    OPENQASM 3.0;
+    qubit[2] q;
+    bit[2] b;
+    r(1, 0) q[0];
+    b[0] = measure q[0];
+    if (b[0]) { r(2, 0) q[1]; }
+    b[1] = measure q[1];
+  )qasm"));
+  auto unknown = garnetSubset(std::nullopt);
+  auto empty = garnetSubset(std::vector<Route>{});
+  EXPECT_TRUE(llvm::errorToBool(
+      CompiledProgram::compile(logical.copy(), unknown).takeError()));
+  auto rejected = CompiledProgram::compile(logical.copy(), empty);
+  ASSERT_FALSE(static_cast<bool>(rejected));
+  EXPECT_NE(llvm::toString(rejected.takeError()).find("trial budget"),
+            std::string::npos);
+  const auto calibrated = garnetSubset(routes);
+  // The first adjacent pair (QB3, QB8) has no feedback route. The
+  // optimized QCO layout must resolve this before serialization.
+  auto optimized = runDefaultPipeline(logical.copy(),
+                                      ProgramFormat::QCOOptimized, calibrated);
+  MQT_ASSERT_SUCCESS(optimized);
+  auto placed = std::get<QCOProgram>(*optimized).module();
+  const auto layout =
+      mlir::mqt::QubitLayout::fromAttr(placed->getAttr(mlir::mqt::kLayoutAttr),
+                                       [&] { return placed.emitError(); });
+  ASSERT_TRUE(succeeded(layout));
+  ASSERT_TRUE(layout->sites);
+  ASSERT_GE(layout->initial.size(), 2);
+  const Route assigned{layout->sites->at(layout->initial[0]),
+                       layout->sites->at(layout->initial[1])};
+  EXPECT_TRUE(llvm::is_contained(routes, assigned));
+  EXPECT_NE(assigned.first, assigned.second);
 }
 
 TEST(IQMJSONPipelineTest, ConvertsDeviceTicksWithExplicitSamplePeriod) {
