@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Munich Quantum Software Company GmbH
+// Copyright (c) 2026 - 2027 Munich Quantum Software Company GmbH
 // All rights reserved.
 //
 // SPDX-License-Identifier: MIT

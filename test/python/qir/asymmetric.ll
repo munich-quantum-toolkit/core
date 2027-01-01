@@ -1,5 +1,5 @@
-; Copyright (c) 2023 - 2026 Chair for Design Automation, TUM
-; Copyright (c) 2025 - 2026 Munich Quantum Software Company GmbH
+; Copyright (c) 2023 - 2027 Chair for Design Automation, TUM
+; Copyright (c) 2025 - 2027 Munich Quantum Software Company GmbH
 ; SPDX-License-Identifier: MIT
 ;
 ; ModuleID = 'LLVMDialectModule'
