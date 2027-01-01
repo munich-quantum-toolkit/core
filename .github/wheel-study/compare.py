@@ -13,7 +13,6 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
-import math
 import os
 import statistics
 import subprocess
@@ -28,61 +27,24 @@ if TYPE_CHECKING:
 
 # Only the worker environments have the wheel installed.
 # ruff: file-ignore[import-outside-top-level]
-def _workloads() -> dict[str, Callable[[], bytes | str | dict[str, int]]]:
-    from mqt.core import bench, mlir, qdmi
-    from mqt.core.mlir import CompilerTarget as Target
+def _workloads() -> dict[str, Callable[[], dict[str, int]]]:
+    from mqt.core import bench, mlir
     from mqt.core.mlir import OutputFormat as Output
     from mqt.core.mlir import compile_program
 
     seed = 91827
-    opts = mlir.CompilationOptions(seed=seed)
-    heron = Target.from_device(qdmi.Session().get_device("mqt.sc.ibm.heron"))
-    gate = Target.OperationCapability
-    ion = Target(
-        100,
-        connectivity=Target.Connectivity.all_to_all(),
-        native_operations=Target.NativeOperations([
-            gate("gpi", 1, 1),
-            gate("gpi2", 1, 1),
-            gate("zz", 2, 1, parameter_bounds=[(0.0, math.pi / 2)]),
-            gate("measure", 1, 0),
-            gate("reset", 1, 0),
-        ]),
-    )
-    qft = bench.qft.QFT(bench.qft.Options(qubits=20, period_exponent=6)).generate()
-    bits = "1011001" * 6
-    ripple = bench.ripple_carry_adder.RippleCarryAdder(
-        bench.ripple_carry_adder.Options(addend=bits, accumulator=bits[::-1])
-    ).generate()
-    qaoa = (
-        bench.qaoa
-        .QAOA(bench.qaoa.Options(qubits=100, depth=4))
-        .generate()
-        .bind_parameters({"gammas": [0.45 / (j + 1) for j in range(4)], "betas": [0.27 * (j + 1) for j in range(4)]})
-    )
-    tree = bench.hopping.Hopping([((i - 1) // 2, i) for i in range(1, 12)], seed=seed).generate()
-    before = compile_program(tree, output=Output.QCO)
-    after = compile_program(before, copy=True, target=heron, output=Output.QCO_OPTIMIZED, options=opts)
-    source = 'OPENQASM 3; include "stdgates.inc"; input float[64] theta; qubit[144] q; ' + "".join(
-        f"h q[{i}];rz(theta) q[{i}];h q[{i}];cx q[{i}],q[{i + 1}];" for i in range(143)
-    )
-    zx = compile_program(source, output=Output.QCO)
-    optimized = compile_program(zx, copy=True, output=Output.QCO_OPTIMIZED, options=opts)
     simon = bench.simon.Simon(bench.simon.Options(hidden_bitstring="1101011010001111")).generate()
     circuit = compile_program(simon, output=Output.QCO_OPTIMIZED)
+    ghz = compile_program(bench.ghz.GHZ(bench.ghz.Options(qubits=128)).generate(), output=Output.QCO_OPTIMIZED)
+    qft = compile_program(
+        bench.qft.QFT(bench.qft.Options(qubits=64, period_exponent=18)).generate(), output=Output.QCO_OPTIMIZED
+    )
     return {
-        "QFT 20 / Heron / QIR": lambda: compile_program(
-            qft, target=heron, output=Output.QIR_BASE, copy=True, options=opts
-        ).to_bitcode(),
-        "Ripple 42 / ZZ / QASM3": lambda: (
-            compile_program(ripple, target=ion, output=Output.OPENQASM3, copy=True, options=opts).source
-        ),
-        "QAOA 100 / Heron / QIR": lambda: compile_program(
-            qaoa, target=heron, output=Output.QIR_BASE, copy=True, options=opts
-        ).to_bitcode(),
-        "ZX / symbolic 144": lambda: mlir.verify(zx, optimized, method=mlir.VerificationMethod.ZX).verdict.name,
-        "DD / tree 12": lambda: mlir.verify(before, after, method=mlir.VerificationMethod.CONSTRUCTION).verdict.name,
-        "DD / Simon 16": lambda: mlir.sample(circuit, shots=1024, seed=seed),
+        "Simon 16 / 1024": lambda: mlir.sample(circuit, shots=1024, seed=seed),
+        "Simon 16 / 1": lambda: mlir.sample(circuit, shots=1, seed=seed),
+        "Simon 16 / 16384": lambda: mlir.sample(circuit, shots=16384, seed=seed),
+        "GHZ 128 / 1024": lambda: mlir.sample(ghz, shots=1024, seed=seed),
+        "QFT 64 / 1024": lambda: mlir.sample(qft, shots=1024, seed=seed),
     }
 
 
@@ -97,17 +59,11 @@ def run() -> None:
             count += 1
             output = task()
             elapsed = time.perf_counter_ns() - start
-            if elapsed >= 25_000_000 or count == 128:
+            if elapsed >= 200_000_000:
                 break
-        assert output
-        if isinstance(output, dict):
-            assert sum(output.values()) == 1024
-            output = json.dumps(output, sort_keys=True)
-        if isinstance(output, str):
-            if case.startswith(("ZX /", "DD / tree")):
-                assert output in {"EQUIVALENT", "EQUIVALENT_UP_TO_GLOBAL_PHASE"}, output
-            output = output.encode()
-        data[case] = [elapsed / count, hashlib.sha256(output).hexdigest()]
+        assert sum(output.values()) == int(case.split()[-1])
+        digest = hashlib.sha256(json.dumps(output, sort_keys=True).encode()).hexdigest()
+        data[case] = [elapsed / count, digest]
     json.dump(data, sys.stdout)
 
 
@@ -140,12 +96,12 @@ def compare() -> None:
             "\nSampled once per second. Tool RSS includes shared pages. Host use includes runner overhead.",
             file=summary,
         )
-        print("\nMedian paired wall times on CPython 3.13, 12 alternating rounds after warmup.", file=summary)
+        print("\nMedian paired wall times on CPython 3.13, 24 alternating rounds after warmup.", file=summary)
     results = {}
     with Path("results/runtime.csv").open("w", encoding="utf-8", newline="") as stream:
         writer = csv.writer(stream)
         writer.writerow(["round", "case", "policy", "ns", "digest"])
-        for rep in range(-2, 12):
+        for rep in range(-2, 24):
             pair = {}
             for policy in policies if rep % 2 == 0 else reversed(policies):
                 python = Path(policy) / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
