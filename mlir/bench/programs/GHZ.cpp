@@ -53,8 +53,9 @@ static void prepareMeasurementBasedGHZ(qc::QCProgramBuilder& b, Value q,
     auto odd = b.loadQubit(q, i);
     auto right = b.loadQubit(q, arith::AddIOp::create(b, i, one));
     b.h(right);
-    b.cx(left, odd);
+    // The next pair uses our right neighbor last, keeping two CNOT layers.
     b.cx(right, odd);
+    b.cx(left, odd);
   });
 
   // The incoming parity aligns the left neighbor with qubit zero. The

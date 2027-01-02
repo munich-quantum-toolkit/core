@@ -432,10 +432,11 @@ states. Choose `linear` for a chain of CNOTs or `star` to connect the first
 qubit directly to all remaining qubits.
 
 The `measurement_based` option uses only nearest-neighbor gates on a line. Each
-interior odd qubit records whether its two even neighbors differ. The circuit
-measures these parities and uses their running XOR to align each even qubit with
-qubit zero. It then entangles each odd qubit with its left neighbor. Only the
-final measurements contribute to the score.
+interior odd qubit records whether its two even neighbors differ. Each check
+uses the right neighbor first and the left neighbor second, so all checks fit in
+two CNOT layers. The circuit measures these parities and uses their running XOR
+to align each even qubit with qubit zero. It then entangles each odd qubit with
+its left neighbor. Only the final measurements contribute to the score.
 
 In the Z basis, the all-zero and all-one strings each have probability one half.
 In the X basis, the outcomes are uniform over strings with even parity.
@@ -1059,11 +1060,12 @@ zero, the circuit flips each data qubit with probability $1/2$ until it has
 flipped $t$ qubits or visited all $n$.
 
 One round of ideal $ZZ$ measurements on adjacent pairs gives the syndrome
-{cite:p}`liepeltEnhancedRepetitionCodes2024`. Starting with zero, the cumulative
-parities of the syndrome bits form either the error pattern or its complement.
-The decoder counts ones as it computes each parity. If more than $t$ parities
-are one, it uses the complement. It applies $X$ to each qubit in the resulting
-error pattern.
+{cite:p}`liepeltEnhancedRepetitionCodes2024`. Each check touches the right data
+qubit before the left so the round needs only two CNOT layers. Starting with
+zero, the cumulative parities of the syndrome bits form either the error pattern
+or its complement. The decoder counts ones as it computes each parity. If more
+than $t$ parities are one, it uses the complement. It applies $X$ to each qubit
+in the resulting error pattern.
 
 The circuit undoes the encoding and Bell preparation. The one-bit `result` is
 `0` if the reference and all data qubits measure zero, as they do in ideal
