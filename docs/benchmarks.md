@@ -1094,11 +1094,16 @@ of disjoint triples of data qubits. The default is two.
 
 The benchmark uses Hadamard gates to prepare the data in a uniform
 superposition. Starting with a target in $|0\rangle$, the circuit flips it for
-each triple in $|111\rangle$. The one-bit `result` is the parity of the number
-of such triples.
+each triple in $|111\rangle$. The leading bit of `result` is the target,
+followed by the $3n$ data bits. A shot succeeds if the target equals the parity
+of the number of `111` triples in the data.
 
-Each triple flips the target independently with probability $1/8$, so each
-multiplies $P(0)-P(1)$ by $1-2/8=3/4$. Thus $P(1)=(1-(3/4)^n)/2$.
+The target alone approaches a fair coin as $n$ grows. Checking it against the
+data detects a missing triple on one eighth of ideal shots at any width. Each
+valid word has probability $2^{-3n}$. Check the data distribution as well as
+`success_probability`, since all-zero data also pass the parity check. For wide
+circuits, compare individual data-bit frequencies with $1/2$ when there are too
+few shots to cover the full distribution.
 
 Each loop iteration selects the next triple by index. For three controls and one
 clean {term}`ancilla`, the construction in Section 2.1 of
@@ -1115,7 +1120,8 @@ At most $3n+2$ qubits are live at once. The loop bound $3n$ must fit a signed
 from mqt.core.bench import toffoli_heavy
 
 oracle = toffoli_heavy.ToffoliHeavy(toffoli_heavy.Options(triples=3))
-print(oracle.probability("1"))
+assert oracle.probability("1111000000") == 1 / 512
+assert oracle.evaluate({"1111000000": 7, "0111000000": 1}).success_probability == 7 / 8
 ```
 
 ### VQE

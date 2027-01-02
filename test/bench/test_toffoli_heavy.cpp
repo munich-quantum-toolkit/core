@@ -31,30 +31,30 @@ TEST(ToffoliHeavy, ValidatesTripleCount) {
   const auto wide =
       llvm::cantFail(ToffoliHeavy::create({.triples = maxTriples}));
   EXPECT_EQ(wide.options().triples, maxTriples);
-  EXPECT_DOUBLE_EQ(wide.probability("1"), 0.5);
+  EXPECT_EQ(wide.output().width, (3 * maxTriples) + 1);
   for (const size_t triples : {size_t{0}, maxTriples + 1}) {
     test::expectError(ToffoliHeavy::create({.triples = triples}),
                       std::errc::invalid_argument);
   }
 }
 
-TEST(ToffoliHeavy, GivesTheParityDistribution) {
-  const auto single = llvm::cantFail(ToffoliHeavy::create({.triples = 1}));
-  EXPECT_DOUBLE_EQ(single.probability("1"), 0.125);
+TEST(ToffoliHeavy, ChecksParityAgainstTheMeasuredTriples) {
   const auto benchmark = llvm::cantFail(ToffoliHeavy::create());
-  EXPECT_EQ(benchmark.options().triples, 2U);
-  EXPECT_EQ(benchmark.output(), (Output{"result", 1}));
-  EXPECT_DOUBLE_EQ(benchmark.probability("0"), 25. / 32.);
-  EXPECT_DOUBLE_EQ(benchmark.probability("1"), 7. / 32.);
+  EXPECT_EQ(benchmark.output(), (Output{"result", 7}));
+  EXPECT_DOUBLE_EQ(benchmark.probability("0111111"), 1. / 64.);
+  EXPECT_DOUBLE_EQ(benchmark.probability("1011111"), 1. / 64.);
+  EXPECT_DOUBLE_EQ(benchmark.probability("1111111"), 0.);
+  const auto evaluation = llvm::cantFail(
+      benchmark.evaluate({{"0111111", 1}, {"1011111", 2}, {"1111111", 1}}));
+  EXPECT_EQ(evaluation.successProbability, 0.75);
 }
 
-TEST(ToffoliHeavy, EvaluatesTheReferenceWithoutASuccessOutcome) {
-  const auto benchmark = llvm::cantFail(ToffoliHeavy::create({.triples = 3}));
-  const auto evaluation =
-      llvm::cantFail(benchmark.evaluate({{"0", 91}, {"1", 37}}));
-  EXPECT_DOUBLE_EQ(evaluation.totalVariationDistance, 0.);
-  EXPECT_DOUBLE_EQ(evaluation.squaredHellingerFidelity, 1.);
-  EXPECT_FALSE(evaluation.successProbability);
+TEST(ToffoliHeavy, ScoresParityEvenWhenIndividualProbabilitiesUnderflow) {
+  const auto benchmark = llvm::cantFail(ToffoliHeavy::create({.triples = 400}));
+  const std::string zero(benchmark.output().width, '0');
+  EXPECT_EQ(benchmark.probability(zero), 0.);
+  EXPECT_EQ(llvm::cantFail(benchmark.evaluate({{zero, 1}})).successProbability,
+            1.);
 }
 
 TEST(ToffoliHeavy, RoundTripsJSON) {
