@@ -41,7 +41,7 @@ MQT_BENCHMARK_FAMILY(ModularMultiplier, modularMultiplier, "modular-multiplier",
 MQT_BENCHMARK_FAMILY(Multiplexer, multiplexer, "multiplexer", 1)
 MQT_BENCHMARK_FAMILY(QAE, qae, "qae", 1)
 MQT_BENCHMARK_FAMILY(QAOA, qaoa, "qaoa", 1)
-MQT_BENCHMARK_FAMILY(QFT, qft, "qft", 1)
+MQT_BENCHMARK_FAMILY(QFT, qft, "qft", 2)
 MQT_BENCHMARK_FAMILY(QFTAdder, qftAdder, "qft-adder", 1)
 MQT_BENCHMARK_FAMILY(QPE, qpe, "qpe", 1)
 MQT_BENCHMARK_FAMILY(RepeatUntilSuccess, repeatUntilSuccess,

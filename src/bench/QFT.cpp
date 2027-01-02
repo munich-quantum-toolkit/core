@@ -15,38 +15,43 @@
 #include "bench/Fields.hpp"
 
 #include "EvaluationUtils.hpp" // IWYU pragma: keep
+#include "FourierUtils.hpp"
 
 #include "llvm/Support/Error.h"
 
-#include <algorithm>
 #include <cassert>
-#include <cmath>
 #include <string_view>
-#include <system_error>
+#include <utility>
 
 namespace mqt::bench {
 
-QFT::QFT(QFTOptions options) : BenchmarkBase(options, options.qubits) {}
+QFT::QFT(QFTOptions options)
+    : BenchmarkBase(std::move(options)),
+      frequency_(detail::outcomeBits(options_.frequency)) {
+  output_.width = options_.frequency.size();
+}
 
 llvm::Expected<QFT> QFT::create(QFTOptions options) {
   if (auto error = validateFields(options, "QFT")) {
     return error;
   }
-  if (options.periodExponent > options.qubits) {
-    return llvm::createStringError(
-        std::errc::invalid_argument,
-        "QFT period exponent must be at most the qubit count");
+  if (auto error = validateOutcome(options.frequency, options.frequency.size(),
+                                   "frequency")) {
+    return error;
   }
-  return QFT(options);
+  return QFT(std::move(options));
 }
 
 double QFT::probability(const std::string_view outcome) const {
   assert(!validateOutcome(outcome, output_.width));
-  if (!std::ranges::all_of(outcome.substr(options_.periodExponent),
-                           [](const char bit) { return bit == '0'; })) {
-    return 0.;
+  // The half-length geometric sum vanishes at every other bin except the peak.
+  if (outcome.back() == options_.frequency.back()) {
+    return outcome == options_.frequency ? 0.5 : 0.;
   }
-  return std::ldexp(1., -static_cast<int>(options_.periodExponent));
+
+  const auto denominator =
+      detail::fourierDenominator(detail::outcomeBits(outcome) - frequency_, 0.);
+  return 2. / denominator / denominator;
 }
 
 template class BenchmarkBase<QFT, QFTOptions>;

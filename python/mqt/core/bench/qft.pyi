@@ -24,14 +24,10 @@ class Method(enum.Enum):
 class Options:
     """Parameters for a QFT benchmark."""
 
-    def __init__(self, *, qubits: int, period_exponent: int, method: Method = Method.STANDARD) -> None: ...
+    def __init__(self, *, frequency: str, method: Method = Method.STANDARD) -> None: ...
     @property
-    def qubits(self) -> int:
-        """The transform width and number of output bits, independent of qubit reuse."""
-
-    @property
-    def period_exponent(self) -> int:
-        """The exponent :math:`k` of the input period :math:`2^k`."""
+    def frequency(self) -> str:
+        """Big-endian frequency bin. Its length determines the transform width."""
 
     @property
     def method(self) -> Method:
@@ -40,12 +36,11 @@ class Options:
 class QFT:
     """A validated QFT benchmark.
 
-    The semiclassical method uses measurements and classical feedback in place of
-    controlled gates before readout. For this benchmark's input states, it also
-    prepares each input bit as needed and reuses one measured and reset qubit.
-    The standard method uses a full register. Both methods return the same number
-    of bits; qubit reuse is an implementation choice in addition to the
-    semiclassical transform.
+    Both methods sample the spectrum of a complex tone padded with an equal
+    number of zeros. The standard method uses a full register. The semiclassical
+    method replaces controlled gates before measurement with classical feedback.
+    For this input, the circuit also reuses one qubit, measuring and resetting
+    it between rounds. Both methods return the same number of bits.
     """
 
     def __init__(self, options: Options) -> None: ...

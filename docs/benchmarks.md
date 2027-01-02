@@ -49,9 +49,9 @@ print(json.dumps(json.loads(description.stdout), indent=2))
 ## Configure a typed instance
 
 Python exposes each benchmark through a family-specific type. Parameterized
-families also expose option types. The QFT input below is the uniform
-superposition of multiples of two. Both circuit methods use the same logical
-output and reference.
+families also expose option types. The QFT example analyzes a tone at frequency
+bin three. The three bits in `"011"` specify an eight-point transform. Both
+methods sample the same spectrum.
 
 ```{code-cell} ipython3
 from mqt.core.bench import qft
@@ -59,8 +59,7 @@ from mqt.core.bench import qft
 
 benchmark = qft.QFT(
     qft.Options(
-        qubits=3,
-        period_exponent=1,
+        frequency="011",
         method=qft.Method.SEMICLASSICAL,
     )
 )
@@ -110,18 +109,21 @@ print(
 
 ## Query and evaluate the reference
 
-For three output bits and period exponent one, QFT has two equal peaks.
+Half the probability lies in bin three. Its two neighbors have equal
+probability. Bin one is two bins from the peak and has zero probability.
 
 ```{code-cell} ipython3
 probabilities = {
-    outcome: benchmark.probability(outcome) for outcome in ("000", "100", "010")
+    outcome: benchmark.probability(outcome) for outcome in ("001", "010", "011", "100")
 }
-assert probabilities == {"000": 0.5, "100": 0.5, "010": 0.0}
+assert probabilities["011"] == 0.5
+assert probabilities["010"] == probabilities["100"] > 0
+assert probabilities["001"] == 0
 print(json.dumps(probabilities, indent=2))
 ```
 
 ```{code-cell} ipython3
-evaluation = benchmark.evaluate({"000": 500, "100": 500})
+evaluation = benchmark.evaluate({"000": 37, "010": 213, "011": 500, "100": 213, "110": 37})
 print(
     json.dumps(
         {
@@ -180,10 +182,11 @@ angles after modular reduction. Constant QFT addition and modular multiplication
 consume bits from least to most significant using
 $\theta \gets \theta/2 \pm \pi b$, with angles in $[-2\pi, 2\pi]$. Constant
 addition stores the input bits; Shor stores modular powers and their inverses.
-Iterative QPE, semiclassical QFT, and Shor carry one measurement correction:
-$c \gets c/2 \pm \pi b/2$. The correction stays in $[-\pi, \pi]$ and needs
-constant work per measurement. Measure compilation and sampling costs separately
-when comparing these programs.
+Iterative QPE and Shor update their measurement correction with
+$c \gets c/2 - \pi b/2$. Semiclassical QFT combines feedback from the previous
+measurement $b$ with the next frequency bit $k_i$ in a single angle,
+$\theta \gets \theta/2 + \pi b/2 - \pi k_i$. Each update takes constant work.
+Measure compilation and sampling costs separately when comparing these programs.
 
 ## Run the command-line workflow
 
@@ -824,18 +827,53 @@ total sum width, including an optional carry bit, is limited to 1024.
 
 ### Quantum Fourier transform
 
-The `qft` family applies a QFT to a uniform superposition of multiples of $2^k$,
-where `period_exponent` selects $k$. The opening example uses
-`Method.SEMICLASSICAL`; `Method.STANDARD` prepares the full input register
-before the transform and measurement.
+The `qft` family samples the spectrum of a complex tone. Supply the frequency
+bin $k$ as a big-endian bitstring `frequency` of length $n$ between 2 and
+1,000,000. Leading zeros count. The transform has $N=2^n$ points. The input
+contains $N/2$ samples of the tone followed by $N/2$ zeros,
 
-A {term}`semiclassical QFT` replaces controlled gates before measurement with
-single-qubit gates and classical feedback. This does not by itself require qubit
-reuse. MQT Core's benchmark also prepares its input one bit at a time, so its
-semiclassical implementation can measure, reset, and reuse a single qubit. Both
-methods produce `qubits` output bits and use the same reference distribution;
-`qubits` is the transform width, not necessarily the number of qubits needed by
-the implementation.
+$$
+\sqrt{2/N}\sum_{x=0}^{N/2-1} e^{-2\pi i k x/N}|x\rangle.
+$$
+
+The most significant input qubit stays in $|0\rangle$ during preparation. With
+`Method.STANDARD`, a Hadamard followed by a phase gate prepares each other qubit
+$j$ in $(|0\rangle+e^{-2\pi i k 2^j/N}|1\rangle)/\sqrt{2}$, where $j=0$ is the
+least significant bit. The circuit transforms all $n$ qubits before measurement.
+With `Method.SEMICLASSICAL`, it prepares one input bit at a time and reuses a
+single qubit. The {term}`semiclassical QFT` measures the result from the least
+significant bit up and adjusts each subsequent rotation using earlier results.
+The first measurement is equally likely to produce either bit.
+
+Zero padding spreads the spectrum beyond the peak. For $d=y-k$, the probability
+of measuring bin $y$ is
+
+$$
+P(y)=
+\begin{cases}
+1/2 & d=0,\\
+0 & d\ne 0 \text{ even},\\
+2/(N\sin(\pi d/N))^2 & d \text{ odd}.
+\end{cases}
+$$
+
+To test the sign of the transform, choose a frequency away from zero and $N/2$.
+For example, use `frequency="01010101"` at eight bits. Both methods should
+return `01010101` in about half the shots.
+
+For large standard circuits, the decision diagram for the final state can grow
+exponentially. To sample the spectrum, move each measurement just after the last
+Hadamard on its qubit. The remaining controlled phases commute with that
+measurement. The simulator can then share work among shots with the same
+outcomes so far. Unrolling exposes the gates and takes quadratic space.
+
+```{code-cell} ipython3
+tone = qft.QFT(qft.Options(frequency="01" * 16))
+program = tone.generate().to_qco()
+program.run_pass_pipeline("func.func(quantum-loop-unroll),canonicalize,measurement-lifting")
+counts = mlir.sample(program, shots=4096, seed=17)
+print(tone.evaluate(counts).total_variation_distance)
+```
 
 ### Quantum phase estimation
 

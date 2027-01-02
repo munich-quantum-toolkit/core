@@ -100,20 +100,24 @@ exactly but lies within the default tolerance.
 ZX and DD verification use the same distance tolerance. The separate DD weight
 tolerance has no effect on ZX verification.
 
-For a positive tolerance, ZX separates multiples of $\pi/4$ from literal angles
-and rounds the remainder on a grid with spacing $2^{-42}$ radians. It also
-recognizes odd multiples of $\pi/8$ when no further division is needed. For a
-controlled phase, ZX doubles both the angular step and the grid spacing. Its
-half-angles then agree with an explicit decomposition. This preserves the
-relative sign of a controlled full turn. Parameter coefficients stay exact.
+For a positive tolerance, ZX first reduces literal angles near multiples of
+$\pi/4$. It also recognizes odd multiples of $\pi/8$ when no further division is
+needed. Other offsets stay exact so inverse phases can cancel. Parameter
+coefficients always stay exact.
 
 Each circuit gets half the tolerance. If a reduction would exceed that share, ZX
-keeps the original angle. A phase change $d$ costs at most $|d|$ in operator
-norm. For joint readout, each map occurs twice in an effect, but global phase
-cancels. Centering the change on $\pm d/2$ bounds the cost per occurrence by
-$|d|/2$. A controlled X rotation already has changes $0$ and $\pm d/2$. Unitary
-composition and projection preserve these bounds. They cover ideal real
-parameter expressions and exclude rounding on a downstream device.
+keeps the original angle. If partial rounding prevents a proof, ZX can retry
+with the original literals. Otherwise, it can retry an inconclusive comparison
+by rounding offsets on a $2^{-42}$ radian grid. Controlled phases use twice the
+angular step and grid spacing so their half-angles lie on the same grid as an
+explicit decomposition. Both attempts share the rewrite budget.
+
+A phase change $d$ costs at most $|d|$ in operator norm. For joint readout, each
+map occurs twice in an effect, but global phase cancels. Centering the change on
+$\pm d/2$ bounds the cost per occurrence by $|d|/2$. A controlled X rotation
+already has changes $0$ and $\pm d/2$. Unitary composition and projection
+preserve these bounds. They cover ideal real parameter expressions and exclude
+rounding on a downstream device.
 
 A mismatch requires a lower bound beyond the tolerance. If neither bound decides
 the comparison, ZX returns `Inconclusive`. For an unsupported or inconclusive
@@ -163,8 +167,10 @@ has an offset, ZX can adjust it on that side. The stored offset is twice the
 angle, so half its absolute difference bounds the change even for joint readout.
 This check applies only to the original circuit diagrams.
 
-A difference in the scalar phase alone gives `EquivalentUpToGlobalPhase` for a
-coherent comparison. Projecting out ancillas requires a cleanup proof.
+For matching graphs, a scalar phase difference within the remaining tolerance
+gives `Equivalent`. A larger difference gives `EquivalentUpToGlobalPhase` for a
+coherent comparison. Joint readout ignores global phase. Projecting out ancillas
+requires a cleanup proof.
 
 Otherwise, the checker joins corresponding outputs to form the **miter**
 $L^\dagger R$ and simplifies it {cite:p}`pehamEquivalenceCheckingQuantum2022`.

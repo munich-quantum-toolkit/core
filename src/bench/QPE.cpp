@@ -14,6 +14,7 @@
 #include "bench/Evaluation.hpp"
 
 #include "EvaluationUtils.hpp" // IWYU pragma: keep
+#include "FourierUtils.hpp"
 
 #include "llvm/ADT/APInt.h"
 #include "llvm/Support/Error.h"
@@ -26,23 +27,9 @@
 #include <numeric>
 #include <string_view>
 #include <system_error>
+#include <utility>
 
 namespace mqt::bench {
-namespace {
-
-// Extended precision delays overflow and cancellation in the analytic model.
-// NOLINTBEGIN(google-runtime-float)
-[[nodiscard]] long double sinc(const long double value) {
-  if (value == 0.L) {
-    return 1.L;
-  }
-  const auto argument = std::numbers::pi_v<long double> * value;
-  return std::sin(argument) / argument;
-}
-// NOLINTEND(google-runtime-float)
-
-} // namespace
-
 Phase::Phase(uint64_t numerator, const uint64_t denominator) {
   numerator %= denominator;
   const auto divisor = std::gcd(numerator, denominator);
@@ -67,9 +54,20 @@ QPE::QPE(QPEOptions options) : BenchmarkBase(options, options.precision) {
   // Keep the entire numerator when scaling the phase by 2^precision.
   llvm::APInt scaled(bits + 64, options_.phase.numerator());
   scaled <<= bits;
-  llvm::APInt::udivrem(scaled, options_.phase.denominator(), lowerOutcome_,
-                       scaledRemainder_);
-  lowerOutcome_ = lowerOutcome_.trunc(bits);
+  const auto denominator = options_.phase.denominator();
+  uint64_t remainder = 0;
+  llvm::APInt::udivrem(scaled, denominator, nearestOutcome_, remainder);
+  nearestOutcome_ = nearestOutcome_.trunc(bits);
+  // Center the offset on the nearest bin to avoid subtracting nearly equal
+  // floating-point numbers when the phase lies just below a bin.
+  if (remainder > denominator / 2) {
+    ++nearestOutcome_;
+    offset_ = -static_cast<double>(denominator - remainder);
+  } else {
+    offset_ = static_cast<double>(remainder);
+  }
+  offset_ /= static_cast<double>(denominator);
+  sine_ = std::sin(std::numbers::pi * offset_);
 }
 
 llvm::Expected<QPE> QPE::create(QPEOptions options) {
@@ -89,57 +87,14 @@ llvm::Expected<QPE> QPE::create(QPEOptions options) {
 
 double QPE::probability(const std::string_view outcome) const {
   assert(!validateOutcome(outcome, output_.width));
-  const auto width = lowerOutcome_.getBitWidth();
-  // Set bits directly so parsing stays linear even for a million-bit outcome.
-  llvm::APInt observed(width, 0);
-  for (unsigned i = 0; i < width; ++i) {
-    if (outcome[i] == '1') {
-      observed.setBit(width - i - 1);
-    }
+  auto observed = detail::outcomeBits(outcome);
+  if (offset_ == 0.) {
+    return observed == nearestOutcome_ ? 1. : 0.;
   }
-
-  // Subtraction wraps at the output width, with half a turn negative.
-  const auto difference = lowerOutcome_ - observed;
-  const auto distance = difference.abs();
-  const auto bits = distance.getActiveBits();
-  if (bits > 600) {
-    return 0.;
-  }
-
-  const auto denominator = options_.phase.denominator();
-  // NOLINTBEGIN(google-runtime-float)
-  long double magnitude = 0.L;
-  for (unsigned i = bits; i > 0; --i) {
-    magnitude = (magnitude * 2.L) + static_cast<long double>(distance[i - 1]);
-  }
-  if (difference.isNegative()) {
-    magnitude = (magnitude - 1.L) +
-                (static_cast<long double>(denominator - scaledRemainder_) /
-                 static_cast<long double>(denominator));
-  } else {
-    magnitude += static_cast<long double>(scaledRemainder_) /
-                 static_cast<long double>(denominator);
-  }
-
-  if (magnitude == 0.L) {
-    return 1.;
-  }
-
-  const auto reflectedRemainder =
-      std::min(scaledRemainder_, denominator - scaledRemainder_);
-  const auto sine = std::sin(std::numbers::pi_v<long double> *
-                             static_cast<long double>(reflectedRemainder) /
-                             static_cast<long double>(denominator));
-  const auto numerator = sine / (std::numbers::pi_v<long double> * magnitude);
-
-  const auto scaledMagnitude =
-      std::ldexp(magnitude, -static_cast<int>(options_.precision));
-  const auto denominatorFactor = sinc(scaledMagnitude);
-  const auto ratio = numerator / denominatorFactor;
-  const auto probability =
-      static_cast<double>(std::clamp(ratio * ratio, 0.L, 1.L));
-  // NOLINTEND(google-runtime-float)
-  return probability;
+  const auto ratio =
+      sine_ / detail::fourierDenominator(std::move(observed) - nearestOutcome_,
+                                         -offset_);
+  return std::min(ratio * ratio, 1.);
 }
 
 template class BenchmarkBase<QPE, QPEOptions>;

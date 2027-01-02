@@ -178,6 +178,21 @@ TEST(CompilerVerification, CancelsNearbyPhasesAfterBasisChanges) {
             Verdict::Equivalent);
 }
 
+TEST(CompilerVerification, PreservesCancellationAtTheRoundingLimit) {
+  auto identity = fromQASM("qubit q;");
+  ASSERT_TRUE(succeeded(identity));
+  // Only the first phase fits in this circuit's half of the tolerance.
+  for (const auto* pair :
+       {"p(0.1) q; p(-0.1) q;", "p(1e-13) q; p(-1e-13) q;"}) {
+    auto source = fromQASM(std::string("qubit q; ") + pair);
+    ASSERT_TRUE(succeeded(source));
+    EXPECT_EQ(value(verify(*source, *identity,
+                           {.tolerance = 3e-13, .method = Method::ZX}))
+                  .verdict,
+              Verdict::Equivalent);
+  }
+}
+
 TEST(CompilerVerification, MatchesFusedPhasesModuloAFullTurn) {
   auto separate = fromQASM("qubit q; p(0.3) q; p(0.3) q; t q;");
   auto fused = fromQASM("qubit q; p(0.6 + pi/4 - 2*pi) q;");
@@ -195,8 +210,8 @@ TEST(CompilerVerification, AccumulatesDifferencesBetweenAlignedPhases) {
   auto b = repeated("0.12500000004");
   ASSERT_TRUE(succeeded(a) && succeeded(b));
   // The CZs commute and cancel. The accumulated phase is 3.2e-10 radians.
-  EXPECT_NE(value(verify(*a, *b, {.method = Method::ZX})).verdict,
-            Verdict::Equivalent);
+  EXPECT_EQ(value(verify(*a, *b, {.method = Method::ZX})).verdict,
+            Verdict::NotEquivalent);
 }
 
 TEST(CompilerVerification, MatchesControlledPhasesWithTheirHalfAngles) {
@@ -210,6 +225,10 @@ TEST(CompilerVerification, MatchesControlledPhasesWithTheirHalfAngles) {
   )");
   ASSERT_TRUE(succeeded(source) && succeeded(expanded));
   EXPECT_EQ(value(verify(*source, *expanded, {.method = Method::ZX})).verdict,
+            Verdict::Equivalent);
+  EXPECT_EQ(value(verify(*source, *expanded,
+                         {.tolerance = 2e-13, .method = Method::ZX}))
+                .verdict,
             Verdict::Equivalent);
 }
 
