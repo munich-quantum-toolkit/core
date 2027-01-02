@@ -14,7 +14,6 @@
 
 #include "Programs.h"
 #include "QFTUtils.h"
-#include "QPEUtils.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/IR/Value.h"
@@ -32,16 +31,6 @@ namespace mqt::bench {
 
 using namespace mlir;
 
-[[nodiscard]] static Value doubleResidue(qc::QCProgramBuilder& builder,
-                                         Value residue, Value denominator) {
-  auto complement = arith::SubIOp::create(builder, denominator, residue);
-  auto wraps = arith::CmpIOp::create(builder, arith::CmpIPredicate::uge,
-                                     residue, complement);
-  auto wrapped = arith::SubIOp::create(builder, residue, complement);
-  auto doubled = arith::AddIOp::create(builder, residue, residue);
-  return arith::SelectOp::create(builder, wraps, wrapped, doubled);
-}
-
 [[nodiscard]] static Value controlledPhaseAngle(qc::QCProgramBuilder& builder,
                                                 Value residue,
                                                 uint64_t denominator) {
@@ -54,11 +43,13 @@ using namespace mlir;
                                builder.floatConstant(2. * std::numbers::pi));
 }
 
-[[nodiscard]] static SmallVector<Value>
-iterativeQPE(qc::QCProgramBuilder& builder, const QPE& benchmark) {
+SmallVector<Value> qpe(qc::QCProgramBuilder& builder, const QPE& benchmark) {
   const auto precision = static_cast<int64_t>(benchmark.options().precision);
-  auto query = builder.allocQubit();
+  const bool iterative = benchmark.options().method == QPEMethod::Iterative;
   auto ancilla = builder.allocQubit();
+  auto query = iterative
+                   ? builder.allocQubit()
+                   : builder.allocQubitRegisterStorage(precision, "query");
   auto result =
       builder.allocClassicalBitRegister(precision, benchmark.output().name);
   builder.x(ancilla);
@@ -101,24 +92,19 @@ iterativeQPE(qc::QCProgramBuilder& builder, const QPE& benchmark) {
   auto integerZero = builder.intConstant(0);
   auto halfDenominator = builder.intConstant(
       static_cast<int64_t>((denominator >> 1U) + (denominator & 1U)));
-  auto firstCorrection = builder.floatConstant(-std::numbers::pi / 2.);
-  auto half = builder.floatConstant(0.5);
-  auto initialCorrection = builder.floatConstant(0.);
-
+  // Highest powers first let the inverse QFT start on the earliest
+  // available query wires. Iterative QPE uses the same order with feedback.
+  SmallVector<Value> initialArgs{initialResidue};
+  if (iterative) {
+    initialArgs.push_back(builder.floatConstant(0.));
+  }
   builder.scfFor(
-      0, precision, 1, {initialResidue, initialCorrection},
-      [&](Value index, ValueRange args) {
-        auto current = args[0];
+      0, precision, 1, initialArgs, [&](Value index, ValueRange args) {
+        auto current = args.front();
         auto angle = controlledPhaseAngle(builder, current, denominator);
-        builder.h(query);
-        builder.cp(angle, query, ancilla);
-
-        auto phaseCorrection = args[1];
-        builder.p(phaseCorrection, query);
-
-        builder.h(query);
-        auto measured = builder.measure(query, result, index);
-        builder.reset(query);
+        auto control = iterative ? query : builder.loadQubit(query, index);
+        builder.h(control);
+        builder.cp(angle, control, ancilla);
 
         Value wrap = current;
         if (shift != 0) {
@@ -144,40 +130,24 @@ iterativeQPE(qc::QCProgramBuilder& builder, const QPE& benchmark) {
                                                   halfDenominator, integerZero);
         auto halved = arith::ShRUIOp::create(builder, current, integerOne);
         auto next = arith::AddIOp::create(builder, halved, correction);
-        auto nextCorrection = detail::advancePhaseCorrection(
-            builder, phaseCorrection, measured, half, firstCorrection);
-        return SmallVector<Value>{next, nextCorrection};
+        SmallVector<Value> carriedArgs{next};
+        if (iterative) {
+          auto phaseCorrection = args.back();
+          builder.p(phaseCorrection, query);
+          builder.h(query);
+          auto measured = builder.measure(query, result, index);
+          builder.reset(query);
+          carriedArgs.push_back(detail::advancePhaseCorrection(
+              builder, phaseCorrection, measured, builder.floatConstant(0.5),
+              builder.floatConstant(-std::numbers::pi / 2.)));
+        }
+        return carriedArgs;
       });
+  if (!iterative) {
+    detail::qft(builder, query, precision, true);
+    builder.measureQubitRegister(query, result, precision);
+  }
   return {result};
-}
-
-[[nodiscard]] static SmallVector<Value>
-standardQPE(qc::QCProgramBuilder& builder, const QPE& benchmark) {
-  const auto precision = static_cast<int64_t>(benchmark.options().precision);
-  auto ancilla = builder.allocQubit();
-  auto result =
-      builder.allocClassicalBitRegister(precision, benchmark.output().name);
-  builder.x(ancilla);
-  const auto& phase = benchmark.options().phase;
-  auto denominator =
-      builder.intConstant(static_cast<int64_t>(phase.denominator()));
-  auto initialResidue =
-      builder.intConstant(static_cast<int64_t>(phase.numerator()));
-  detail::measureEigenphase(
-      builder, precision, result, initialResidue,
-      [&](Value control, Value residue) {
-        auto angle =
-            controlledPhaseAngle(builder, residue, phase.denominator());
-        builder.cp(angle, control, ancilla);
-        return doubleResidue(builder, residue, denominator);
-      });
-  return {result};
-}
-
-SmallVector<Value> qpe(qc::QCProgramBuilder& builder, const QPE& benchmark) {
-  return benchmark.options().method == QPEMethod::Standard
-             ? standardQPE(builder, benchmark)
-             : iterativeQPE(builder, benchmark);
 }
 
 } // namespace mqt::bench

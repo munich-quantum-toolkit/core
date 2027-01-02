@@ -99,23 +99,21 @@ void qft(qc::QCProgramBuilder& builder, Value qubitRegister, int64_t qubits,
   auto firstAngle =
       builder.floatConstant((inverse ? -1. : 1.) * std::numbers::pi / 2.);
   auto half = builder.floatConstant(0.5);
-  builder.scfFor(zero, upper, one, [&](Value target) {
+  // Emit each commuting phase as soon as the first of its two Hadamards
+  // has run. The inverse traverses the wires in the opposite direction.
+  const auto wire = [&](Value index) {
     if (!inverse) {
-      target = arith::SubIOp::create(builder, last, target);
-      builder.h(builder.loadQubit(qubitRegister, target));
+      index = arith::SubIOp::create(builder, last, index);
     }
-    auto previous = arith::SubIOp::create(builder, target, one).getResult();
+    return builder.loadQubit(qubitRegister, index);
+  };
+  builder.scfFor(zero, upper, one, [&](Value i) {
+    auto target = wire(i);
+    builder.h(target);
+    auto next = arith::AddIOp::create(builder, i, one);
     phaseRotationLoop(
-        builder, zero, target, one, firstAngle, half,
-        [&](Value angle, Value distance) {
-          auto control =
-              arith::SubIOp::create(builder, previous, distance).getResult();
-          builder.cp(angle, builder.loadQubit(qubitRegister, control),
-                     builder.loadQubit(qubitRegister, target));
-        });
-    if (inverse) {
-      builder.h(builder.loadQubit(qubitRegister, target));
-    }
+        builder, next, upper, one, firstAngle, half,
+        [&](Value angle, Value j) { builder.cp(angle, wire(j), target); });
   });
 }
 

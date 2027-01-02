@@ -797,7 +797,9 @@ print(f"Approximation ratio: {evaluation.approximation_ratio:.3f}")
 The `qft-adder` family adds two equal-width operands. `REGISTER` stores the
 addend in qubits and applies controlled phases; `CONSTANT` combines the known
 addend into one phase per accumulator qubit. Both use the same exact QFT and
-inverse QFT. `WRAP` keeps an $n$-bit sum, while `CARRY` keeps an extra sum bit.
+inverse QFT. The register method groups equal-angle phases on disjoint pairs so
+they can run in parallel. `WRAP` keeps an $n$-bit sum, while `CARRY` keeps an
+extra sum bit.
 
 ```{code-cell} ipython3
 from mqt.core import mlir
@@ -843,10 +845,11 @@ The `qpe` family estimates a supplied phase using a phase gate and a known
 eigenstate. Standard QPE uses a query register and inverse QFT; iterative QPE
 measures, resets, and reuses one query qubit with measurement feedback,
 following the construction of {cite:t}`dobsicekArbitraryAccuracyIterative2007`.
-The controlled unitary powers extract information about the eigenphase, while
-the feedback implements a semiclassical inverse QFT. At eight-bit precision MQT
-Core's two methods use nine and two qubits, respectively. `sample` returns the
-bits in program order even when the device measures them in a different order.
+Both methods apply the highest controlled power first. This order lets the
+standard inverse QFT start as query qubits become available. Iterative QPE uses
+feedback to implement the same inverse QFT. At eight-bit precision MQT Core's
+two methods use nine and two qubits, respectively. `sample` returns the bits in
+program order even when the device measures them in a different order.
 
 ```{code-cell} ipython3
 from fractions import Fraction

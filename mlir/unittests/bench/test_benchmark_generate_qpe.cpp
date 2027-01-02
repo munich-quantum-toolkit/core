@@ -84,6 +84,20 @@ static void evaluateResidueLoop(scf::ForOp loop,
   arguments[loop.getResult(0)] = carried;
 }
 
+TEST(GenerateProgramTest, SchedulesQPEInLinearDepth) {
+  constexpr size_t precision = 16;
+  auto program = test::generateQCO(llvm::cantFail(QPE::create({
+      .precision = precision,
+      .phase = llvm::cantFail(Phase::create(1, 3)),
+  })));
+  ASSERT_TRUE(mlir::succeeded(program));
+  ASSERT_TRUE(succeeded(program->runPassPipeline(
+      "func.func(quantum-loop-unroll),canonicalize,cse")));
+  const auto info = program->inspect();
+  ASSERT_TRUE(info.depth);
+  EXPECT_LE(*info.depth, (2 * precision) + 2);
+}
+
 TEST(GenerateProgramTest, BoundsQPEPayloadAtMaximumPrecision) {
   for (const auto method : {QPEMethod::Standard, QPEMethod::Iterative}) {
     SCOPED_TRACE(static_cast<int>(method));
@@ -136,8 +150,7 @@ TEST(GenerateProgramTest, ComputesExactQPEResiduesAtRuntime) {
       const llvm::APInt denominator(128, phase.denominator());
       auto remainder = phase.numerator();
       for (size_t power = 0; power < precision; ++power) {
-        const auto index =
-            method == QPEMethod::Standard ? power : precision - 1 - power;
+        const auto index = precision - 1 - power;
         EXPECT_EQ(residues[index], remainder);
         // Allow f64 conversion/division/multiplication rounding against the
         // long-double reference while keeping phase reduction exact.

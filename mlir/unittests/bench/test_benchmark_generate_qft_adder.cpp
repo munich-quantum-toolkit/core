@@ -14,6 +14,7 @@
 #include "dd/DDDefinitions.hpp"
 #include "dd/Edge.hpp"
 #include "dd/Package.hpp"
+#include "mqt/Compiler/Programs.h"
 #include "mqt/Dialect/QC/IR/QCOps.h"
 #include "mqt/bench/Generate.h"
 
@@ -47,6 +48,21 @@
 namespace mqt::bench {
 
 using namespace mlir;
+
+TEST(GenerateProgramTest, SchedulesRegisterAdditionInLinearDepth) {
+  constexpr size_t width = 16;
+  auto program = test::generateQCO(llvm::cantFail(QFTAdder::create({
+      .addend = std::string(width, '+'),
+      .accumulator = test::alternatingBits(width),
+      .overflow = QFTAdderOverflow::Carry,
+  })));
+  ASSERT_TRUE(mlir::succeeded(program));
+  ASSERT_TRUE(succeeded(program->runPassPipeline(
+      "func.func(quantum-loop-unroll),canonicalize,cse")));
+  const auto info = program->inspect();
+  ASSERT_TRUE(info.depth);
+  EXPECT_LE(*info.depth, (4 * width) + 4);
+}
 
 TEST(GenerateProgramTest, BoundsLargestQuantumQFTAdderPayload) {
   auto program = generate(llvm::cantFail(QFTAdder::create({

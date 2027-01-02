@@ -28,34 +28,24 @@ namespace mqt::bench {
 using namespace mlir;
 
 static void addQuantumRegister(qc::QCProgramBuilder& builder, Value addend,
-                               Value sum, int64_t qubits, bool carry) {
-  auto zero = builder.indexConstant(0);
+                               Value sum, int64_t qubits, int64_t sumQubits) {
+  // Equal-distance pairs are disjoint. Only the zero-distance layer
+  // excludes the optional carry wire.
+  builder.scfFor(0, qubits, 1, [&](Value i) {
+    builder.cp(std::numbers::pi, builder.loadQubit(addend, i),
+               builder.loadQubit(sum, i));
+  });
   auto one = builder.indexConstant(1);
-  auto last = builder.indexConstant(qubits - 1);
-  auto firstAngle = builder.floatConstant(std::numbers::pi);
-  auto half = builder.floatConstant(0.5);
-  builder.scfFor(0, qubits, 1, [&](Value step) {
-    auto target = arith::SubIOp::create(builder, last, step).getResult();
-    auto upper = arith::AddIOp::create(builder, target, one).getResult();
-    detail::phaseRotationLoop(
-        builder, zero, upper, one, firstAngle, half,
-        [&](Value angle, Value distance) {
-          auto control =
-              arith::SubIOp::create(builder, target, distance).getResult();
+  auto upper = builder.indexConstant(sumQubits);
+  detail::phaseRotationLoop(
+      builder, one, upper, one, builder.floatConstant(std::numbers::pi / 2.),
+      builder.floatConstant(0.5), [&](Value angle, Value distance) {
+        builder.scfFor(distance, upper, one, [&](Value target) {
+          auto control = arith::SubIOp::create(builder, target, distance);
           builder.cp(angle, builder.loadQubit(addend, control),
                      builder.loadQubit(sum, target));
         });
-  });
-  if (carry) {
-    auto target = builder.loadQubit(sum, builder.indexConstant(qubits));
-    detail::phaseRotationLoop(
-        builder, zero, builder.indexConstant(qubits), one,
-        builder.floatConstant(std::numbers::pi / 2.), half,
-        [&](Value angle, Value distance) {
-          auto control = arith::SubIOp::create(builder, last, distance);
-          builder.cp(angle, builder.loadQubit(addend, control), target);
-        });
-  }
+      });
 }
 
 SmallVector<Value> qftAdder(qc::QCProgramBuilder& builder,
@@ -76,7 +66,7 @@ SmallVector<Value> qftAdder(qc::QCProgramBuilder& builder,
 
   detail::qft(builder, sum, sumQubits);
   if (addend) {
-    addQuantumRegister(builder, addend, sum, qubits, carry);
+    addQuantumRegister(builder, addend, sum, qubits, sumQubits);
   } else {
     const detail::Bitstring bits(builder, options.addend, carry);
     detail::phaseAdditionLoop(

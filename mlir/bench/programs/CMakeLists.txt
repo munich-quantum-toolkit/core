@@ -34,7 +34,6 @@ add_library(
     QFTAdder.cpp
     QFTUtils.cpp
     QPE.cpp
-    QPEUtils.cpp
     RepeatUntilSuccess.cpp
     RippleCarryAdder.cpp
     Routing.cpp
