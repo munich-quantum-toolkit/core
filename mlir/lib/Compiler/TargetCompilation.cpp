@@ -19,6 +19,7 @@
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
+#include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
 #include "mqt/Dialect/QC/IR/QCOps.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
@@ -70,10 +71,12 @@
 
 #include <algorithm>
 #include <cinttypes>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
 #include <memory>
+#include <numbers>
 #include <numeric>
 #include <optional>
 #include <set>
@@ -922,13 +925,7 @@ static void removeReadoutPhases(Block& block, bool beforeSynthesis) {
       measured.insert(op.getOperand(0));
       continue;
     }
-    if (measured.empty() || op.getNumResults() == 0) {
-      continue;
-    }
-    const auto count = llvm::count_if(op.getResults(), [&](Value v) {
-      return measured.erase(v) && v.hasOneUse();
-    });
-    if (std::cmp_not_equal(count, op.getNumResults()) ||
+    if (measured.empty() || op.getNumResults() == 0 ||
         !op.getDiscardableAttrs().empty()) {
       continue;
     }
@@ -937,11 +934,30 @@ static void removeReadoutPhases(Block& block, bool beforeSynthesis) {
     if (body != nullptr && !body->getDiscardableAttrs().empty()) {
       continue;
     }
-    const bool diagonal = qco::isDiagonalSingleQubitGate(&op) ||
-                          isa<qco::RZZOp>(op) ||
-                          qco::isDiagonalSingleQubitGate(body);
-    if (!diagonal && !isa<qco::XOp, qco::YOp, qco::SWAPOp, qco::iSWAPOp>(op) &&
-        !isa_and_present<qco::XOp, qco::YOp>(body)) {
+    bool diagonal = qco::isDiagonalSingleQubitGate(&op) ||
+                    isa<qco::RZZOp>(op) || qco::isDiagonalSingleQubitGate(body);
+    const auto count = llvm::count_if(op.getResults(), [&](OpResult v) {
+      const bool read = measured.erase(v) && v.hasOneUse();
+      // A Z phase on a control commutes even with a coherent target.
+      if (read && !beforeSynthesis && ctrl &&
+          (diagonal || v.getResultNumber() < ctrl.getNumControls())) {
+        measured.insert(op.getOperand(v.getResultNumber()));
+      }
+      return read;
+    });
+    if (std::cmp_not_equal(count, op.getNumResults())) {
+      continue;
+    }
+    if (!beforeSynthesis && isa<qco::ROp, qco::RXOp, qco::RYOp, qco::UOp>(op)) {
+      auto pulse = cast<qco::UnitaryOpInterface>(op);
+      const auto theta = mqt::valueToDouble(pulse.getParameter(0));
+      diagonal = theta == 0.;
+      if (!diagonal && (!theta || std::abs(*theta) != std::numbers::pi)) {
+        continue;
+      }
+    } else if (!diagonal &&
+               !isa<qco::XOp, qco::YOp, qco::SWAPOp, qco::iSWAPOp>(op) &&
+               !isa_and_present<qco::XOp, qco::YOp>(body)) {
       continue;
     }
     auto inputs = cast<qco::UnitaryOpInterface>(op).getInputQubits();

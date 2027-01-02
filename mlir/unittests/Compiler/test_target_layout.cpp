@@ -514,6 +514,20 @@ static size_t nativeDepth(ModuleOp moduleOp, bool twoQubitOnly) {
   return depth;
 }
 
+TEST_F(CompilerPipelineTest, ReadoutThroughControlledPhasesAndHalfTurns) {
+  auto qc = llvm::cantFail(QCProgram::fromOpenQASMString(R"(
+    OPENQASM 3.0; include "stdgates.inc"; qubit[3] q; bit[3] c;
+    ry(0.37) q; cz q[0], q[1]; cz q[2], q[1];
+    rx(pi) q[0]; ry(0.41) q[2]; c = measure q;
+  )"));
+  auto program = std::move(qc).intoQCO();
+  MQT_ASSERT_SUCCESS(program);
+  const TargetEnvironment target(makeSparseUCZTarget(true),
+                                 makePayloadSpecification());
+  ASSERT_TRUE(succeeded(program->compileForTarget(target, {.verify = true})));
+  EXPECT_EQ(program->inspect().numTwoQubitGates, 1U);
+}
+
 TEST_F(CompilerPipelineTest, FuseControlPhaseBeforeReadout) {
   const TargetEnvironment environment(makeCZTarget({{"sx", 0}, {"rz", 1}}),
                                       makePayloadSpecification());
