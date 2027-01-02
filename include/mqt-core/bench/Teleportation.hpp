@@ -20,9 +20,8 @@ namespace mqt::bench {
 
 /// A validated quantum teleportation benchmark.
 ///
-/// The circuit teleports the fixed \f$|+\rangle\f$ state and measures Bob's
-/// qubit in the \f$X\f$ basis.
-/// The one-bit result is zero on success; Alice's measurements stay internal.
+/// The four-qubit circuit teleports half of a Bell pair. The result is zero
+/// if Bob's qubit and the reference pass the Bell check.
 class Teleportation final {
 public:
   Teleportation();

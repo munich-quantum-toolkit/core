@@ -59,7 +59,7 @@ TEST(Teleportation, RoundTripsJSON) {
 TEST(Teleportation, UsesSemanticCaseIds) {
   EXPECT_EQ(caseId(Teleportation{}),
             "sha256-"
-            "de1348477e2604539b963a28bc19f5d3ed27ed86fc6608366bbc6eb9b55855f6");
+            "81df65537302c035ffe9d6da255d570763a2d5cb0aa1967dc72a1d3ad2872e7c");
 }
 
 TEST(Teleportation, DescribesJSONSchema) {

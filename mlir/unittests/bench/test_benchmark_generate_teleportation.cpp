@@ -10,69 +10,66 @@
 
 #include "bench/Evaluation.hpp"
 #include "bench/Teleportation.hpp"
-#include "mqt/Dialect/CBit/IR/CBitOps.h"
+#include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/QC/IR/QCOps.h"
+#include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/bench/Generate.h"
 
 #include "TestUtils.h"
+#include "support/TestSupport.hpp"
 
 #include "gtest/gtest.h"
 
-#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
-#include "mlir/Support/LLVM.h"
+#include "mlir/IR/Block.h"
 
-#include "llvm/Support/LogicalResult.h"
+#include "llvm/ADT/SmallVector.h"
 
-#include <cstddef>
+#include <utility>
 
 namespace mqt::bench {
 
 using namespace mlir;
+using ::mqt::test::value;
 
-TEST(GenerateProgramTest, KeepsTeleportationFeedForwardAndReturnsOnlyBob) {
-  auto program = generate(Teleportation{});
-  ASSERT_TRUE(mlir::succeeded(program));
-  auto moduleOp = program->module();
-
-  SmallVector<qc::MeasureOp> measurements;
-  moduleOp.walk([&](qc::MeasureOp op) { measurements.push_back(op); });
-  ASSERT_EQ(measurements.size(), 3U);
-  size_t stores = 0;
-  moduleOp.walk([&](cbit::StoreOp store) {
-    auto index = store.getIndex().getDefiningOp<arith::ConstantIndexOp>();
-    ASSERT_TRUE(index);
-    EXPECT_EQ(index.value(), 0);
-    EXPECT_EQ(store.getValue(), measurements[2].getResult());
-    ++stores;
-  });
-  EXPECT_EQ(stores, 1U);
-
-  SmallVector<scf::IfOp> corrections;
-  moduleOp.walk([&](scf::IfOp op) { corrections.push_back(op); });
-  ASSERT_EQ(corrections.size(), 2U);
-  EXPECT_EQ(corrections[0].getCondition(), measurements[1].getResult());
-  EXPECT_EQ(corrections[1].getCondition(), measurements[0].getResult());
-
-  qc::XOp xCorrection;
-  qc::ZOp zCorrection;
-  corrections[0].walk([&](qc::XOp op) { xCorrection = op; });
-  corrections[1].walk([&](qc::ZOp op) { zCorrection = op; });
-  ASSERT_TRUE(xCorrection);
-  ASSERT_TRUE(zCorrection);
-  EXPECT_EQ(xCorrection.getQubit(0), measurements[2].getQubit());
-  EXPECT_EQ(zCorrection.getQubit(0), measurements[2].getQubit());
-  EXPECT_TRUE(corrections[0]->isBeforeInBlock(corrections[1]));
-  EXPECT_TRUE(corrections[1]->isBeforeInBlock(measurements[2]));
+TEST(GenerateProgramTest, PreservesEntanglementThroughTeleportation) {
+  auto program = value(test::generateQCO(Teleportation{}));
+  EXPECT_EQ(program.inspect().numQubits, 4U);
+  const auto counts =
+      value(qco::sample(mlir::mqt::getEntryPoint(program.module()), 128, 17));
+  EXPECT_EQ(counts, (Counts{{"0", 128}}));
 }
 
-TEST(GenerateProgramTest, SamplesTeleportedStateAtBob) {
-  auto program = test::generateQCO(Teleportation{});
-  ASSERT_TRUE(mlir::succeeded(program));
-  auto counts =
-      qco::sample(mlir::mqt::getEntryPoint(program->module()), 128, 17);
-  ASSERT_TRUE(succeeded(counts));
-  EXPECT_EQ(*counts, (Counts{{"0", 128}}));
+TEST(GenerateProgramTest, DetectsEitherMissingTeleportationCorrection) {
+  for (const bool omitX : {false, true}) {
+    SCOPED_TRACE(omitX);
+    auto program = value(generate(Teleportation{}));
+    auto& block = mlir::mqt::getEntryPoint(program.module()).front();
+    auto measurements = llvm::to_vector(block.getOps<qc::MeasureOp>());
+    auto corrections = llvm::to_vector(block.getOps<scf::IfOp>());
+    ASSERT_EQ(measurements.size(), 4U);
+    ASSERT_EQ(corrections.size(), 2U);
+
+    // Both corrections must act on Bob's qubit. Correcting the reference
+    // instead would also pass the Bell check.
+    qc::XOp x;
+    qc::ZOp z;
+    corrections[0].walk([&](qc::XOp op) { x = op; });
+    corrections[1].walk([&](qc::ZOp op) { z = op; });
+    ASSERT_TRUE(x);
+    ASSERT_TRUE(z);
+    EXPECT_EQ(x.getQubit(0), measurements.back().getQubit());
+    EXPECT_EQ(z.getQubit(0), measurements.back().getQubit());
+
+    // Without one correction the Bell check fails on half the branches.
+    corrections[omitX ? 0 : 1].erase();
+    auto qco = value(std::move(program).intoQCO());
+    const auto counts =
+        value(qco::sample(mlir::mqt::getEntryPoint(qco.module()), 256, 17));
+    ASSERT_TRUE(counts.contains("1"));
+    EXPECT_NEAR(counts.at("1"), 128., 48.);
+  }
 }
 
 } // namespace mqt::bench
