@@ -44,6 +44,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -358,6 +359,18 @@ CompilerTarget::OperationCapability::Arity::Arity(Kind kind,
                                                   size_t value) noexcept
     : kind_(kind), value_(value) {}
 
+// The index borrows from the same immutable rows on every capability copy.
+struct CompilerTarget::OperationCapability::Placements {
+  std::vector<SiteTuple> rows;
+  llvm::DenseSet<ArrayRef<SiteId>> index;
+  explicit Placements(std::vector<SiteTuple> sites) : rows(std::move(sites)) {
+    index.reserve(rows.size());
+    for (const auto& tuple : rows) {
+      index.insert(tuple.sites());
+    }
+  }
+};
+
 llvm::Expected<CompilerTarget::OperationCapability>
 CompilerTarget::OperationCapability::create(
     std::string name, size_t arity, size_t numParameters,
@@ -447,13 +460,16 @@ CompilerTarget::OperationCapability::create(
     parameterBounds.clear();
   }
 
-  llvm::SmallDenseSet<ArrayRef<SiteId>> uniqueSiteCombinations;
   for (const auto& siteTuple : siteTuples) {
     if (!arity.accepts(siteTuple.sites().size())) {
       return invalidTarget(
           "Compiler target operation site tuple does not match its arity");
     }
-    if (!uniqueSiteCombinations.insert(siteTuple.sites()).second) {
+  }
+  std::shared_ptr<const Placements> placements;
+  if (!siteTuples.empty()) {
+    placements = std::make_shared<const Placements>(std::move(siteTuples));
+    if (placements->rows.size() != placements->index.size()) {
       return invalidTarget(
           "Compiler target operation contains a duplicate site tuple");
     }
@@ -483,14 +499,14 @@ CompilerTarget::OperationCapability::create(
   }
 
   return OperationCapability(std::move(name), std::move(canonical), arity,
-                             numParameters, std::move(siteTuples), duration,
+                             numParameters, std::move(placements), duration,
                              fidelity, std::move(fixedParameters),
                              std::move(parameterBounds));
 }
 
 CompilerTarget::OperationCapability::OperationCapability(
     std::string name, std::string canonicalName, Arity arity,
-    size_t numParameters, std::vector<SiteTuple> siteTuples,
+    size_t numParameters, std::shared_ptr<const Placements> placements,
     std::optional<uint64_t> duration, std::optional<double> fidelity,
     std::vector<std::optional<double>> fixedParameters,
     std::vector<std::optional<ParameterBounds>> parameterBounds)
@@ -498,7 +514,7 @@ CompilerTarget::OperationCapability::OperationCapability(
       arity_(arity), numParameters_(numParameters),
       fixedParameters_(std::move(fixedParameters)),
       parameterBounds_(std::move(parameterBounds)),
-      siteTuples_(std::move(siteTuples)), duration_(duration),
+      placements_(std::move(placements)), duration_(duration),
       fidelity_(fidelity) {}
 
 ArrayRef<std::optional<CompilerTarget::OperationCapability::ParameterBounds>>
@@ -595,7 +611,7 @@ CompilerTarget::OperationCapability::fixedParameters() const noexcept {
 
 ArrayRef<CompilerTarget::SiteTuple>
 CompilerTarget::OperationCapability::siteTuples() const noexcept {
-  return siteTuples_;
+  return placements_ ? ArrayRef(placements_->rows) : ArrayRef<SiteTuple>{};
 }
 
 std::optional<uint64_t>
@@ -695,9 +711,6 @@ struct CompilerTarget::Storage {
   // Keys borrow the immutable strings owned by operations.
   llvm::DenseMap<StringRef, SmallVector<size_t, 1>> capabilities;
   llvm::DenseMap<StringRef, SmallVector<size_t, 1>> reportedCapabilities;
-  // Empty sets mean unrestricted placements or full one-qubit coverage.
-  // Nonempty keys borrow immutable site tuples owned by operations.
-  std::vector<llvm::DenseSet<ArrayRef<SiteId>>> operationSites;
   llvm::SmallBitVector allSiteCoverage;
   SmallVector<GateKind> supportedGates;
   // The prefix contains entanglers usable on every coupling.
@@ -835,17 +848,27 @@ llvm::Error CompilerTarget::Storage::initialize(bool deviceConstraints) {
     // Devices report broken placements with a fidelity of zero. An operation
     // without any placement left must go, since an empty list means every site.
     llvm::erase_if(operations, [](OperationCapability& operation) {
-      auto& placements = operation.siteTuples_;
-      if (placements.empty()) {
+      auto& placements = operation.placements_;
+      if (!placements) {
         return operation.fidelity() == 0.;
       }
-      llvm::erase_if(placements, [&](const SiteTuple& placement) {
+      const auto enabled = [&](const SiteTuple& placement) {
         return (placement.fidelity() ? placement.fidelity()
-                                     : operation.fidelity()) == 0.;
-      });
-      return placements.empty();
+                                     : operation.fidelity()) != 0.;
+      };
+      if (llvm::all_of(placements->rows, enabled)) {
+        return false;
+      }
+      std::vector<SiteTuple> active;
+      active.reserve(placements->rows.size());
+      llvm::copy_if(placements->rows, std::back_inserter(active), enabled);
+      if (active.empty()) {
+        return true;
+      }
+      placements = std::make_shared<const OperationCapability::Placements>(
+          std::move(active));
+      return false;
     });
-    operationSites.resize(operations.size());
     for (const auto& [index, operation] : llvm::enumerate(operations)) {
       if (!deviceConstraints && !operation.siteTuples().empty()) {
         return invalidTarget(
@@ -859,12 +882,6 @@ llvm::Error CompilerTarget::Storage::initialize(bool deviceConstraints) {
         }
         return invalidTarget(
             "Compiler target operation arity exceeds its site count");
-      }
-      auto& supportedSites = operationSites[index];
-      const bool everySite = operation.arity().value() == 1 &&
-                             operation.siteTuples().size() == sites.size();
-      if (!everySite) {
-        supportedSites.reserve(operation.siteTuples().size());
       }
       for (const auto& siteTuple : operation.siteTuples()) {
         auto tupleSites = siteTuple.sites();
@@ -880,9 +897,6 @@ llvm::Error CompilerTarget::Storage::initialize(bool deviceConstraints) {
           return invalidTarget(Twine("native operation '") + operation.name() +
                                "' on sites " + Twine(tupleSites[0]) + ", " +
                                Twine(tupleSites[1]) + " requires a coupling");
-        }
-        if (!everySite) {
-          supportedSites.insert(tupleSites);
         }
       }
       for (size_t i : llvm::seq(operation.parameterBounds().size())) {
@@ -1070,9 +1084,9 @@ CompilerTarget::Storage::findCapability(
         operation.arity().accepts(arity) &&
         (!numParameters || operation.numParameters() == *numParameters) &&
         (!orderedSites ||
-         (operationSites[index].empty()
-              ? permitsPlacement(*orderedSites)
-              : operationSites[index].contains(*orderedSites))) &&
+         (operation.placements_
+              ? operation.placements_->index.contains(*orderedSites)
+              : permitsPlacement(*orderedSites))) &&
         accepts(operation)) {
       return &operation;
     }
