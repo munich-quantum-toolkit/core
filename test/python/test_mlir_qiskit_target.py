@@ -1486,7 +1486,7 @@ def test_device_executes_controlled_qir_with_exact_phase() -> None:
 
 
 def test_compile_program_sequence_qiskit_target_snapshot() -> None:
-    """Resolve a target once and retain batch members across Python callbacks."""
+    """Resolve the target once before reading the iterable."""
 
     class Circuit(QuantumCircuit):
         pass
@@ -1516,12 +1516,12 @@ def test_compile_program_sequence_qiskit_target_snapshot() -> None:
     assert backend.target_reads == 1
     backend.target_reads = 0
     pending.extend(circuits)
-    inputs: Sequence[QuantumCircuit] = pending
+    inputs: Sequence[QuantumCircuit] = tuple(pending)
     compiled = compile_program(inputs, target=backend)
+    assert not pending
     assert isinstance(compiled, list)
     assert all(isinstance(circuit, QuantumCircuit) for circuit in compiled)
     assert backend.target_reads == 1
-    assert pending == []
     assert circuits == originals
     assert [sample(circuit, shots=1) for circuit in compiled] == [{"0": 1}, {"1": 1}]
     programs: Sequence[QCProgram] = [QCProgram.from_qiskit(circuit) for circuit in circuits]

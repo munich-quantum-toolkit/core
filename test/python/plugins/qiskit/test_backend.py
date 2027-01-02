@@ -329,17 +329,21 @@ def test_run_snapshots_iterable_inputs() -> None:
 
 
 def test_sampling_requires_shots_and_output() -> None:
-    """Reject invalid sampling inputs before submission in eager and direct jobs."""
+    """Reject invalid sampling inputs before submitting eager, streamed or direct jobs."""
     backend = DDSIMBackend(num_qubits=1)
     source = iter([QuantumCircuit(1)])
     with pytest.raises(CircuitValidationError, match="shots"):
         backend.run(source, shots=0)
+    with pytest.raises(CircuitValidationError, match="shots"):
+        next(backend.submit_batches(source, batch_size=1, shots=0))
     circuit = next(source)
     circuit.x(0)
     with pytest.raises(CircuitValidationError, match="shots"):
         QDMIJob(backend, [backend.compile(circuit)], shots=0, memory=False)
     with pytest.raises(CircuitValidationError, match="measured output"):
         backend.run(circuit)
+    with pytest.raises(CircuitValidationError, match="measured output"):
+        next(backend.submit_batches([circuit], batch_size=1))
     assert backend.last_job is None
 
 
@@ -753,6 +757,11 @@ def test_seeded_subset_keeps_circuit_streams() -> None:
     result = job.result()
     assert [s.inputs for s in job.submissions] == [[2], [0], [1]]
     assert [result.get_memory(index) for index in range(3)] == expected
+    stream = backend.submit_batches(
+        iter([circuit] * 3), batch_size=2, shots=64, memory=True, seed_simulator=np.uint32(2**32 - 1)
+    )
+    first, last = stream
+    assert [first.result().get_memory(0), first.result().get_memory(1), last.result().get_memory(0)] == expected
 
 
 def test_explicit_none_clears_backend_seed() -> None:

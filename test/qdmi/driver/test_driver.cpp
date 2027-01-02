@@ -1370,6 +1370,10 @@ TEST(DeviceRegistrationTest, JudgesProgramListsWithRequestedShots) {
   EXPECT_TRUE(value(device.supportsJob(format, 3U)));
   EXPECT_TRUE(value(device.supportsJob(format, 2U, {.shots = 4U})));
   EXPECT_FALSE(value(device.supportsJob(format, 3U, {.shots = 4U})));
+  EXPECT_EQ(value(device.suggestBatchSize(format, 0U)), 0U);
+  EXPECT_EQ(value(device.suggestBatchSize(format, 2U, {.shots = 4U})), 2U);
+  EXPECT_EQ(value(device.suggestBatchSize(format, 2000U, {.shots = 4U})), 2U);
+  EXPECT_EQ(value(device.suggestBatchSize(format, 100U, {.shots = 8U})), 1U);
 
   const std::array<std::string, 3> programs{
       "OPENQASM 3.0;",

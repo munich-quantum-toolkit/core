@@ -20,6 +20,8 @@
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
 
@@ -67,6 +69,10 @@ void setQPYExporter(QPYExporter exporter, bool (*available)() = nullptr);
 /// required synthesis basis and every emitted operation at its assigned sites.
 [[nodiscard]] llvm::Expected<CompilerTarget>
 compilerTargetFromDevice(const qdmi::Device& device);
+
+/// QDMI format emitted for a target payload, including its encoding.
+[[nodiscard]] llvm::Expected<QDMI_Program_Format>
+qdmiFormatForPayload(const PayloadSpecification& payload);
 
 /// Compiler-supported capabilities of a QDMI program format.
 [[nodiscard]] llvm::Expected<PayloadSpecification>
@@ -117,6 +123,29 @@ public:
   [[nodiscard]] static llvm::Expected<CompiledProgram>
   compile(CompilerInput program, const TargetEnvironment& environment,
           const CompilationOptions& options = {});
+
+  /// Consume a batch, compiling and serializing against one target snapshot.
+  /// Results and errors follow input order. Tracing requires a scalar input.
+  [[nodiscard]] static llvm::Expected<llvm::SmallVector<CompiledProgram, 0>>
+  compile(llvm::MutableArrayRef<CompilerInput> programs,
+          const TargetEnvironment& environment,
+          const CompilationOptions& options = {});
+
+  /// A single-pass source that returns an empty optional at end of input.
+  using Source =
+      llvm::function_ref<llvm::Expected<std::optional<CompilerInput>>()>;
+
+  /// Compile a stream with bounded read-ahead against one device snapshot.
+  ///
+  /// The calling thread loads each input and receives each compiled program
+  /// in order. Return an empty optional at end of input. The first error stops
+  /// delivery. Earlier outputs remain with the receiver, and some later inputs
+  /// may already have been consumed. Use the array overload for all-or-nothing
+  /// collection.
+  [[nodiscard]] static llvm::Error
+  compileEach(Source next, const TargetEnvironment& environment,
+              llvm::function_ref<llvm::Error(CompiledProgram)> emit,
+              const CompilationOptions& options = {});
 
   /// Serialize an already native program without routing or gate synthesis.
   ///

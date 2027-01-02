@@ -38,6 +38,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <numeric>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -1145,16 +1146,12 @@ Device::tryPrepareJobImpl(const QDMI_Program_Format format,
   return std::optional<Job>{std::move(*job)};
 }
 
-Expected<bool> Device::supportsJob(const QDMI_Program_Format format,
-                                   const size_t count,
-                                   const JobParameters& parameters) const {
-  auto job = createJob(parameters);
-  if (!job) {
-    return job.takeError();
-  }
+namespace {
+Expected<bool> supportsCount(const detail::DriverAPI& driver, QDMI_Job job,
+                             QDMI_Program_Format format, size_t count) {
   // Null programs check the format and count without changing the job.
   const auto result =
-      api().job_set_programs(*job, format, count, nullptr, nullptr);
+      driver.job_set_programs(job, format, count, nullptr, nullptr);
   if (result == QDMI_ERROR_NOTSUPPORTED) {
     return false;
   }
@@ -1162,6 +1159,46 @@ Expected<bool> Device::supportsJob(const QDMI_Program_Format format,
     return error;
   }
   return true;
+}
+
+} // namespace
+
+Expected<bool> Device::supportsJob(const QDMI_Program_Format format,
+                                   const size_t count,
+                                   const JobParameters& parameters) const {
+  auto job = createJob(parameters);
+  if (!job) {
+    return job.takeError();
+  }
+  return supportsCount(api(), *job, format, count);
+}
+
+Expected<size_t>
+Device::suggestBatchSize(QDMI_Program_Format format, size_t limit,
+                         const JobParameters& parameters) const {
+  if (limit <= 1) {
+    return limit;
+  }
+  auto job = createJob(parameters);
+  if (!job) {
+    return job.takeError();
+  }
+  // Try the requested size first. Unbounded devices need only one probe.
+  size_t low = 0;
+  auto high = limit;
+  for (auto count = limit; low < high; count = std::midpoint(high, low)) {
+    auto supported = supportsCount(api(), *job, format, count);
+    if (!supported) {
+      return supported.takeError();
+    }
+    if (*supported) {
+      low = count;
+    } else {
+      high = count - 1;
+    }
+  }
+  // With no positive hint, let actual admission decide, as for eager jobs.
+  return low != 0 ? low : limit;
 }
 
 Expected<JobParameterSupport> Device::getJobParameterSupport() const {

@@ -42,7 +42,7 @@ import warnings
 from copy import copy
 from dataclasses import replace
 from importlib.metadata import version
-from itertools import islice
+from itertools import chain, islice
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -51,13 +51,13 @@ from packaging.version import Version
 from typing_extensions import override
 
 from mqt.core import UntestedVersionWarning, ddsim, mlir
-from mqt.core.mlir._pennylane import Context
+from mqt.core.mlir._pennylane import Context, record_for_execution
 from mqt.core.plugins.pennylane import _USE_PENNYLANE2
 from mqt.core.plugins.pennylane.exceptions import PennyLaneConfigurationError as ConfigurationError
 from mqt.core.plugins.pennylane.exceptions import PennyLaneTranslationError as TranslationError
 from mqt.core.plugins.pennylane.exceptions import PennyLaneValidationError as ValidationError
 from mqt.core.plugins.pennylane.job import PennyLaneJob, PreparedTape
-from mqt.core.plugins.qdmi_batch import validate_limit
+from mqt.core.plugins.qdmi_batch import submit_batches, validate_limit
 from mqt.core.qdmi import Device as QDMIDeviceHandle
 from mqt.core.qdmi.builtin_driver import open_device
 
@@ -78,7 +78,7 @@ else:
     from pennylane.wires import Wires
 
 if TYPE_CHECKING:
-    from collections.abc import Hashable, Iterable, Sequence
+    from collections.abc import Generator, Hashable, Iterable, Iterator, Sequence
 
     from pennylane2.core.qscript import QuantumScriptOrBatch
     from pennylane2.core.shots import Shots
@@ -92,15 +92,20 @@ if TYPE_CHECKING:
 __all__ = ["DDSIMDevice", "QDMIDevice"]
 
 
-def _require_finite_shots(shots: Shots) -> None:
-    """Reject analytic execution.
+def _finite_shots(tape: QuantumScript) -> Shots:
+    """Return the finite shots of a tape.
 
     Raises:
-        PennyLaneValidationError: If the tape requests analytic execution.
+        PennyLaneValidationError: If the input is not a tape or requests analytic execution.
     """
+    if not isinstance(tape, QuantumScript):
+        msg = "Expected a PennyLane QuantumScript."
+        raise ValidationError(msg)
+    shots = tape.shots
     if not shots:
         msg = "QDMI devices require a finite number of shots."
         raise ValidationError(msg)
+    return shots
 
 
 @Transform
@@ -115,7 +120,7 @@ def _preprocess_tape(
     Raises:
         PennyLaneValidationError: For analytic tapes or insufficient wires for deferral.
     """
-    _require_finite_shots(tape.shots)
+    _finite_shots(tape)
     mid_measurements = sum(isinstance(op, qp.ops.MidMeasure) for op in tape.operations)
     if not mid_measurements:
         return (tape,), operator.itemgetter(0)
@@ -320,15 +325,43 @@ class QDMIDevice(Device):
 
     def _compile(self, tapes: Iterable[QuantumScript]) -> list[PreparedTape]:
         prepared: list[PreparedTape] = []
-        for tape in tapes:
-            _require_finite_shots(tape.shots)
-            entry = PreparedTape(self._tape_wires(tape), tuple(map(copy, tape.measurements)), tuple(tape.shots))
-            if entry.measurements:
-                try:
-                    entry.program = self._context.compile(tape, entry.wires)
-                except (KeyError, RuntimeError, TypeError, ValueError) as exc:
-                    raise TranslationError(str(exc)) from exc
-            prepared.append(entry)
+        active: list[PreparedTape] = []
+
+        # Let the compiler finish earlier tapes before surfacing a producer
+        # failure. Only errors from recording or compilation need translation.
+        source_error: Exception | None = None
+
+        def source() -> Iterator[QuantumScript]:
+            nonlocal source_error
+            try:
+                yield from tapes
+            except (KeyError, RuntimeError, TypeError, ValueError) as exc:
+                source_error = exc
+
+        def programs() -> Iterator[mlir.QCProgram]:
+            for tape in source():
+                shots = _finite_shots(tape)
+                entry = PreparedTape(self._tape_wires(tape), tuple(map(copy, tape.measurements)), tuple(shots))
+                prepared.append(entry)
+                if entry.measurements and (program := record_for_execution(tape, entry.wires)) is not None:
+                    active.append(entry)
+                    yield program
+
+        target = self._context.environment
+        options = self._context.options
+        try:
+            if options.trace_file is None:
+                compiled = mlir.compile_program(programs(), target=target, options=options)
+            else:
+                compiled = [mlir.compile_program(p, target=target, options=options) for p in programs()]
+        except ValidationError:
+            raise
+        except (KeyError, RuntimeError, TypeError, ValueError) as exc:
+            raise TranslationError(str(exc)) from exc
+        if source_error is not None:
+            raise source_error
+        for entry, result in zip(active, compiled, strict=True):
+            entry.program = result
         return prepared
 
     def prepare(self, circuits: QuantumScript | Iterable[QuantumScript]) -> PennyLaneJob:
@@ -342,7 +375,7 @@ class QDMIDevice(Device):
             Preparing a job reserves its simulator seeds.
 
         Raises:
-            PennyLaneValidationError: If a tape lacks finite shots or tracing covers multiple tapes.
+            PennyLaneValidationError: For invalid tapes, analytic shots or tracing multiple tapes.
         """
         single = isinstance(circuits, QuantumScript)
         tapes = (circuits,) if single else circuits
@@ -352,6 +385,43 @@ class QDMIDevice(Device):
                 msg = "trace_file requires a single tape."
                 raise ValidationError(msg)
         return PennyLaneJob(self, self._compile(tapes), single=single)
+
+    def submit_batches(self, tapes: Iterable[QuantumScript], *, batch_size: int) -> Generator[PennyLaneJob, None, None]:
+        """Compile and submit preprocessed tapes in order.
+
+        Args:
+            tapes: Finite-shot tapes consumed once.
+            batch_size: Maximum tapes per SDK job before shot expansion. The first
+                tape's shot count guides sizing. Mixed counts may split further.
+
+        Yields:
+            Submitted jobs. Advancing it may prepare one batch
+            ahead. Keep each job as it arrives. Later failures leave earlier
+            jobs running, and a submission error retains its job on ``last_job``.
+
+        Raises:
+            PennyLaneValidationError: For invalid tapes, analytic shots or a single trace file for the stream.
+        """
+        if self._context.options.trace_file is not None:
+            msg = "trace_file requires a single tape. Use prepare() to trace it."
+            raise ValidationError(msg)
+        batch_size = validate_limit("batch_size", batch_size, 1)
+        self.last_job = None
+        source = iter(tapes)
+        try:
+            first = next(source)
+        except StopIteration:
+            return
+        shots = _finite_shots(first)
+        if batch_size > 1 and not shots.has_partitioned_shots:
+            batch_size = self._context.suggest_batch_size(batch_size, shots.total_shots)
+        yield from submit_batches(
+            self,
+            chain((first,), source),
+            batch_size,
+            self._compile,
+            lambda prepared: PennyLaneJob(self, prepared, single=False),
+        )
 
     def submit(
         self,

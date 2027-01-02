@@ -34,7 +34,6 @@
 #include <deque>
 #include <memory>
 #include <mutex>
-#include <numeric>
 #include <optional>
 #include <span>
 #include <string>
@@ -49,29 +48,9 @@ using llvm::Expected;
 namespace {
 using Indices = llvm::ArrayRef<size_t>;
 
-// A minimum shot count can make support nonmonotone. The result is a
-// hint. The device may still refuse a proposed group.
-llvm::Expected<size_t> probeLimit(size_t count, auto supports) {
-  size_t low = 0;
-  size_t high = count;
-  while (low < high) {
-    const auto middle = std::midpoint(high, low);
-    llvm::Expected<bool> supported = supports(middle);
-    if (!supported) {
-      return supported.takeError();
-    }
-    if (*supported) {
-      low = middle;
-    } else {
-      high = middle - 1;
-    }
-  }
-  return low;
-}
-
 // Balance consecutive parts. Only a definite refusal allows a split.
 llvm::Error splitBatch(Indices group, size_t& limit, auto submit,
-                       auto supports) {
+                       auto suggest) {
   const auto admit = [&](auto& self, Indices remaining,
                          size_t parts) -> llvm::Error {
     for (; parts; --parts) {
@@ -92,11 +71,11 @@ llvm::Error splitBatch(Indices group, size_t& limit, auto submit,
       // Probe on the initial refusal. Halve any part still declined.
       size_t split = 2;
       if (count == group.size()) {
-        auto hint = probeLimit(count, supports);
+        auto hint = suggest(count);
         if (!hint) {
           return hint.takeError();
         }
-        if (*hint && *hint < count) {
+        if (*hint < count) {
           limit = *hint;
           split = llvm::divideCeil(count, limit);
         }
@@ -269,8 +248,8 @@ struct Batch::Impl {
       retain(part, jobs.size() - 1, automatic);
       return true;
     };
-    const auto supports = [&](size_t count) {
-      return device.supportsJob(group.format, count, settings);
+    const auto suggest = [&](size_t count) {
+      return device.suggestBatchSize(group.format, count, settings);
     };
     while (!remaining.empty()) {
       size_t count = remaining.size();
@@ -283,7 +262,7 @@ struct Batch::Impl {
       }
       const auto part = remaining.take_front(count);
       remaining = remaining.drop_front(count);
-      if (auto error = splitBatch(part, group.limit, submit, supports)) {
+      if (auto error = splitBatch(part, group.limit, submit, suggest)) {
         return error;
       }
     }

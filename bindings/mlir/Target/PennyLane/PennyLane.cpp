@@ -20,6 +20,7 @@
 
 #include "Array.hpp"
 #include "CircuitRecorder.h"
+#include "Compiler/ProgramAccess.h"
 #include "QDMIContext.h"
 #include "QDMIDevice.h"
 #include "QDMIReadout.h"
@@ -41,7 +42,6 @@
 #include "mlir/IR/Value.h"
 #include "mlir/Target/ClassicalExpression.h"
 
-#include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringRef.h"
@@ -337,38 +337,23 @@ static void recordCircuit(mqt::pennylane::CircuitRecorder& recorder,
   }
 }
 
-mlir::QCProgram importCircuit(const nb::object& tape, const nb::object& wires) {
-  mqt::pennylane::CircuitRecorder recorder;
+static std::optional<mlir::QCProgram> recordProgram(const nb::object& tape,
+                                                    const nb::object& wires,
+                                                    bool skipUntouched) {
+  auto slot = mlir::ImportContext::acquire();
+  mqt::pennylane::CircuitRecorder recorder(slot.context);
   recordCircuit(recorder, tape, wires);
-  const nb::gil_scoped_release release;
-  return recorder.takeProgram();
-}
-
-/// Compile a tape for the context's target, or return nothing if no wire is
-/// touched and the readout is known.
-static std::optional<mlir::CompiledProgram>
-compileCircuit(const catalyst::Context& context, const nb::object& tape,
-               const nb::object& wires) {
-  // A fresh dialect context costs more than recording a small tape. The IR
-  // never leaves this thread, so its recorder can reuse one. The recorder is
-  // not re-entrant; operator attributes must not compile another tape.
-  thread_local mqt::pennylane::CircuitRecorder recorder;
-  if (!recorder.wires().empty()) {
-    throw nb::value_error("Cannot record a nested PennyLane tape");
-  }
-  // Release the wires after every tape, including a rejected one.
-  const auto release = llvm::scope_exit([] {
-    if (!recorder.wires().empty()) {
-      recorder.release(recorder.wires());
-    }
-  });
-  recordCircuit(recorder, tape, wires);
-  if (!recorder.hasTouchedWires()) {
+  if (skipUntouched && !recorder.hasTouchedWires()) {
     return std::nullopt;
   }
-  const nb::gil_scoped_release unlocked;
-  return unwrap(mlir::CompiledProgram::compile(
-      recorder.takeProgram(), context.environment(), context.options()));
+  const nb::gil_scoped_release release;
+  auto program = recorder.takeProgram();
+  slot.retain(program, recorder.wires().size());
+  return program;
+}
+
+mlir::QCProgram importCircuit(const nb::object& tape, const nb::object& wires) {
+  return *recordProgram(tape, wires, false);
 }
 
 void registerBindings(nb::module_& m) {
@@ -409,25 +394,33 @@ Byte parameters are copied so later submissions do not borrow Python storage.
 )doc")
       .def_prop_ro("options", &catalyst::Context::options,
                    "Compiler options of this device.")
-      .def("compile", &compileCircuit, "tape"_a, "wires"_a,
-           nb::sig("def compile(self, tape: pennylane.tape.QuantumScript | "
-                   "pennylane2.core.qscript.QuantumScript, "
-                   "wires: collections.abc.Sequence[collections.abc.Hashable]"
-                   ") -> mqt.core.mlir.CompiledProgram | None"),
-           R"doc(Compile a preprocessed tape for this context's target.
-
-Args:
-    tape: Tape with supported gates and measurement conditions.
-    wires: Program wires in output order; touched wires are measured.
-
-Returns:
-    The compiled program, or None if no operation touches a wire.
-)doc")
       .def("reserve_seeds", &catalyst::Context::reserveSeeds, "count"_a,
            "Reserve a seed for each program on a seeded device.")
       .def_prop_ro(
           "id", &catalyst::Context::id,
           "Identifier used by Catalyst to retrieve this retained context.");
+
+  pennylane.def(
+      "record_for_execution",
+      [](const nb::object& tape, const nb::object& wires) {
+        return recordProgram(tape, wires, true);
+      },
+      "tape"_a, "wires"_a,
+      nb::sig("def record_for_execution(tape: pennylane.tape.QuantumScript | "
+              "pennylane2.core.qscript.QuantumScript, "
+              "wires: collections.abc.Sequence[collections.abc.Hashable]"
+              ") -> mqt.core.mlir.QCProgram | None"),
+      R"doc(Build a compiler input from a preprocessed PennyLane tape.
+
+Args:
+    tape: Tape with supported operations and measurement conditions.
+    wires: Program wires in output order.
+
+Returns:
+    The recorded program. If no operation touches any wire, the device
+    can compute the measurements locally from the all-zero state.
+    In that case this function returns None and skips compilation.
+)doc");
 
   pennylane.def(
       "samples",

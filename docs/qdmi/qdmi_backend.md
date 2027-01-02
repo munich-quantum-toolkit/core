@@ -337,10 +337,12 @@ all program wires; the rightmost character acts on wire zero.
 ## Compiled programs
 
 The backend keeps one device environment and uses MQT Core's format selection.
-`backend.compile(circuit)` returns a {py:class}`~mqt.core.mlir.CompiledProgram`;
-`backend.run(backend.compile(circuit))` compiles and submits it. A sequence
-returns an ordered list of programs. The lower-level
-{py:func}`~mqt.core.mlir.compile_program` also accepts `target=backend`.
+`backend.compile(circuit)` returns a {py:class}`~mqt.core.mlir.CompiledProgram`.
+Use `backend.run(backend.compile(circuit))` to compile and submit it. An
+iterable returns an ordered list of programs. The lower-level
+{py:func}`~mqt.core.mlir.compile_program` also accepts `target=backend`. Both
+entry points apply provider preprocessing to bound Qiskit circuits when
+compiling for execution.
 
 `run()` also accepts native `QuantumCircuit` inputs. It serializes them with
 {py:func}`~mqt.core.mlir.serialize_program` without synthesis or routing.
@@ -359,7 +361,42 @@ Serialized programs, result layouts, and copied circuit headers survive retries
 without reserialization. Persist all three for cross-process recovery; a remote
 job ID alone cannot recover frontend outputs.
 
-### Device-specific execution options
+### Streaming submission
+
+Use `backend.submit_batches` to submit the first results of compilation while
+your application generates more circuits. Supply bound logical Qiskit circuits
+or other inputs accepted by {py:func}`~mqt.core.mlir.compile_program`. For
+example, an application that produces independent measurement circuits can
+submit up to 100 at a time.
+
+```python
+jobs = []
+for job in backend.submit_batches(circuits, batch_size=100, shots=100):
+    jobs.append(job)
+results = [job.result() for job in jobs]
+```
+
+`batch_size` bounds how many inputs MQT Core prepares together. It probes the
+device with the selected format and shot count before compiling a group. For a
+finite workload you can pass the total circuit count as the bound. Use a smaller
+bound to start earlier on devices that accept the entire workload. More jobs can
+incur additional fees.
+
+Each SDK job retains its ordered compiled inputs in `job.programs`. The actual
+payload can require further splitting into provider jobs. Simulator seeds
+advance across group boundaries.
+
+Generation and compilation can run one batch ahead of submission. Stopping
+iteration leaves the next batch unsubmitted. Typed compiler inputs in that batch
+may already have been consumed. Keep each job as it arrives so that a later
+generator or compilation error leaves the accepted jobs accessible. A submission
+error carries the affected job, including any accepted handles, on `error.job`
+and `backend.last_job`. Check its attempts before retrying.
+
+If every input must compile before any work starts, use
+`backend.run(backend.compile(circuits))` instead.
+
+## Device-specific execution options
 
 For a generic `QDMIBackend`, including one returned by discovery, pass a slot
 mapping with `backend.run(circuit, job_parameters=parameters)` or set the

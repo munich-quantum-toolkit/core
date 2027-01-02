@@ -66,6 +66,9 @@ class Context:
     def environment(self) -> mqt.core.mlir.TargetEnvironment[mqt.core.mlir.CompiledProgram]:
         """Target environment used to compile programs for this context."""
 
+    def suggest_batch_size(self, limit: int, shots: int, *, seed: int | None = None) -> int:
+        """Probe a batch size up to limit for this format and shot count without submitting."""
+
     def batch(
         self,
         programs: tuple[mqt.core.mlir.CompiledProgram, ...],

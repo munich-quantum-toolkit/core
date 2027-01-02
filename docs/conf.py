@@ -159,6 +159,8 @@ napoleon_numpy_docstring = False
 # are typing expressions, private types, or dependency types absent from their inventories.
 nitpick_ignore_regex = [
     ("py:(class|obj)", r"_Result"),
+    # AutoAPI qualifies the input alias in SDK signatures that import it.
+    ("py:class", r"mqt\.core\.mlir\._CompilerInput"),
     # Compiler signature aliases are private stub types, not runtime classes.
     ("py:class", r"_(CompilerInputT?|CompilerTarget|CompilerOutput|CompileOptions|VerifyOptions|ProgramT|SourceT)"),
     ("py:(class|obj)", r"_TargetResult(?:T_co)?"),

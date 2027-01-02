@@ -25,11 +25,12 @@ from mqt.core.mlir import CompilationOptions, QCProgram, TargetEnvironment, seri
 from mqt.core.qdmi import ProgramFormat, open_ddsim_device
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Sequence
     from pathlib import Path
 
     from pennylane2.measurements import SampleMP
 
+    from mqt.core.mlir import CompiledProgram
     from mqt.core.plugins.pennylane import QDMIDevice
     from mqt.core.typing import QDMISessionParameters
 
@@ -178,11 +179,16 @@ def test_tracker_cannot_reenter_submission(ddsim_device: partial[QDMIDevice]) ->
 
 def test_empty_batch_keeps_execution_state(ddsim_device: partial[QDMIDevice]) -> None:
     """Empty execution does not compile, submit, or record a batch."""
+    from mqt.core.plugins.pennylane import PennyLaneValidationError
+
     from .sdk import qp
 
     device = ddsim_device(wires=2)
     with qp.Tracker(device) as tracker:
         assert device.execute(()) == ()
+        assert list(device.submit_batches((), batch_size=2)) == []
+        with pytest.raises(PennyLaneValidationError, match="QuantumScript"):
+            next(device.submit_batches([cast("Any", None)], batch_size=2))
     assert device.last_job is None
     assert device.submitted_jobs == 0
     assert tracker.totals == {}
@@ -223,7 +229,10 @@ def test_shot_copies_preserve_order_and_tracking(
     assert program.result_layout is not None
     assert program.result_layout.bits == [2, 1, 0]
 
-    monkeypatch.setattr("mqt.core.mlir._pennylane.Context.compile", lambda *_: program)
+    def permute(inputs: Iterable[QCProgram], **_kwargs: object) -> list[CompiledProgram]:
+        return [program for _ in inputs]
+
+    monkeypatch.setattr("mqt.core.mlir.compile_program", permute)
     tape = QuantumScript([ops.X("right")], [qp.sample(wires=["right", "left", "idle"])], shots=[2, 3, 4])
 
     with qp.Tracker(device) as tracker:
@@ -300,6 +309,8 @@ def test_single_tape_trace(ddsim_device: partial[QDMIDevice], tmp_path: Path) ->
     assert trace
     with pytest.raises(PennyLaneValidationError, match="trace_file"):
         device.prepare([tape, tape])
+    with pytest.raises(PennyLaneValidationError, match="trace_file"):
+        next(device.submit_batches([tape, tape], batch_size=1))
     assert path.read_bytes() == trace
 
 

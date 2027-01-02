@@ -37,6 +37,7 @@ namespace mqt::pennylane {
 class CircuitRecorder {
 public:
   CircuitRecorder();
+  explicit CircuitRecorder(std::shared_ptr<mlir::MLIRContext> context);
   explicit CircuitRecorder(size_t count);
   ~CircuitRecorder();
   [[nodiscard]] std::vector<intptr_t> allocate(size_t count);

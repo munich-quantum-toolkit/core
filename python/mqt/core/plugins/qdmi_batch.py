@@ -10,15 +10,19 @@
 
 from __future__ import annotations
 
-__lazy_modules__ = {"numbers"}
+__lazy_modules__ = {"concurrent.futures", "itertools", "numbers", "threading"}
 
 from abc import ABC, abstractmethod
-from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, suppress
+from itertools import islice
 from numbers import Integral
-from typing import TYPE_CHECKING, Generic, NamedTuple, Self, TypeVar
+from threading import Lock
+from typing import TYPE_CHECKING, Generic, NamedTuple, Protocol, Self, TypeVar
 
 if TYPE_CHECKING:
-    from collections.abc import Generator, Sequence
+    from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
+    from typing import Any
 
     from mqt.core.qdmi import Batch, Job, JobAttempt
 
@@ -40,6 +44,15 @@ class Submission(NamedTuple):
 
     handle: Job
     inputs: list[int]
+
+
+_Input = TypeVar("_Input")
+_Prepared = TypeVar("_Prepared")
+_Job = TypeVar("_Job", bound="BatchJob[Any]")
+
+
+class _Device(Protocol[_Job]):
+    last_job: _Job | None
 
 
 class BatchJob(ABC, Generic[_Result]):
@@ -169,3 +182,64 @@ class BatchJob(ABC, Generic[_Result]):
         """
         with self._operation():
             return self._batch.cancel()
+
+    @contextmanager
+    def _submitting(self, device: _Device[Self], pool: ThreadPoolExecutor) -> Generator[None, None, None]:
+        """Run just the native call off-thread, publishing the job before SDK tracking."""
+        # An interrupt can land after enqueue but before submit returns the future.
+        gate = Lock()
+        pending = None
+
+        def submit() -> None:
+            with gate:
+                if pending is not None:
+                    self._batch.submit()
+
+        def publish() -> None:
+            if pending is None:
+                return
+            try:
+                pending.result()
+            finally:
+                # A second interrupt must not publish a batch still being changed.
+                while not pending.done():
+                    with suppress(KeyboardInterrupt):
+                        pending.exception()
+                device.last_job = self
+
+        with self._operation(submission=True):
+            try:
+                with gate:
+                    pending = pool.submit(submit)
+                yield
+            finally:
+                publish()
+
+
+def submit_batches(
+    device: _Device[_Job],
+    inputs: Iterable[_Input],
+    batch_size: int,
+    prepare: Callable[[Iterator[_Input]], list[_Prepared]],
+    make_job: Callable[[list[_Prepared]], _Job],
+) -> Generator[_Job, None, None]:
+    """Overlap one native submission with preparation of the next batch.
+
+    Yields:
+        Submitted SDK jobs. No submission is in flight while suspended.
+    """
+    device.last_job = None
+    source = iter(inputs)
+    prepared = prepare(islice(source, batch_size))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        while prepared:
+            job = make_job(prepared)
+            failure = None
+            with job._submitting(device, pool):  # ruff:ignore[private-member-access] The SDK adapters share this internal operation.
+                try:
+                    prepared = prepare(islice(source, batch_size)) if len(prepared) == batch_size else []
+                except Exception as exc:  # ruff:ignore[catch-exception-or-base-exception] Deliver the accepted job first.
+                    failure = exc
+            yield job
+            if failure is not None:
+                raise failure

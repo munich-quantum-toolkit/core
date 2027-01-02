@@ -114,6 +114,12 @@ void registerQDMIRuntime(nb::module_& module) {
       .def_prop_ro(
           "environment", &runtime::Context::environment,
           "Target environment used to compile programs for this context.")
+      .def("suggest_batch_size",
+           bindResult(&runtime::Context::suggestBatchSize), "limit"_a,
+           "shots"_a, nb::kw_only(), "seed"_a = nb::none(),
+           nb::call_guard<nb::gil_scoped_release>(),
+           "Probe a batch size up to limit for this format and shot count "
+           "without submitting.")
       .def(
           "batch",
           [](const runtime::Context& context, const nb::tuple& programs,
