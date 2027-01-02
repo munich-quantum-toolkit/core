@@ -47,6 +47,15 @@ unobservedH(mlir::qco::QCOProgramBuilder& builder) {
   return {};
 }
 
+static llvm::SmallVector<mlir::Value>
+discardedSwitch(mlir::qco::QCOProgramBuilder& builder) {
+  auto q = builder.qcoIndexSwitch(1, builder.allocQubit(), {1},
+                                  {[&](mlir::Value v) { return builder.h(v); }},
+                                  [](mlir::Value v) { return v; });
+  builder.sink(q);
+  return {};
+}
+
 namespace {
 
 using namespace mlir;
@@ -124,6 +133,9 @@ INSTANTIATE_TEST_SUITE_P(
                     RemoveDeadGatesTestCase{
                         "Reset", MQT_NAMED_BUILDER(deadGatesResetProgram),
                         MQT_NAMED_BUILDER(allocQubit)},
+                    RemoveDeadGatesTestCase{"IndexSwitch",
+                                            MQT_NAMED_BUILDER(discardedSwitch),
+                                            MQT_NAMED_BUILDER(allocSinkPair)},
                     RemoveDeadGatesTestCase{
                         "IfOp", MQT_NAMED_BUILDER(deadGatesWithIfOpProgram),
                         MQT_NAMED_BUILDER(deadGatesWithIfOpSimplified)}),
