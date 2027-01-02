@@ -1,5 +1,5 @@
-# Copyright (c) 2023 - 2026 Chair for Design Automation, TUM
-# Copyright (c) 2025 - 2026 Munich Quantum Software Company GmbH
+# Copyright (c) 2023 - 2027 Chair for Design Automation, TUM
+# Copyright (c) 2025 - 2027 Munich Quantum Software Company GmbH
 # All rights reserved.
 #
 # SPDX-License-Identifier: MIT
@@ -38,7 +38,7 @@ release = version.split("+")[0]
 
 project = "MQT Core"
 author = "MQSC & Chair for Design Automation, TUM"
-project_copyright = "2023 - 2026 Chair for Design Automation, TUM & 2025 - 2026 Munich Quantum Software Company GmbH"
+project_copyright = "2023 - 2027 Chair for Design Automation, TUM & 2025 - 2027 Munich Quantum Software Company GmbH"
 
 templates_path = ["_templates"]
 
