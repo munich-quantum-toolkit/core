@@ -21,6 +21,7 @@
 #include "llvm/Support/Error.h"
 #include "llvm/Support/LogicalResult.h"
 
+#include <array>
 #include <string>
 #include <utility>
 
@@ -39,6 +40,21 @@ TEST(GenerateProgramTest, SamplesQAEStateBeforeAndAfterAmplification) {
       .problem = problem,
       .method = QAEMaximumLikelihood{.roundIndex = 1},
   })));
+}
+
+TEST(GenerateProgramTest, SamplesQAEWithSeparatedGoodStates) {
+  // At amplitude 1/4, two or eight iterations give the same distribution
+  // as no amplification. Here both powers change the good probability.
+  const QAEProblem problem{.goodStates = {"00", "11"}, .amplitude = 0.6};
+  const std::array<QAEMethod, 3> methods{
+      QAEIterative{.iterations = 2},
+      QAEMaximumLikelihood{.roundIndex = 4},
+      QAECanonical{.precision = 4},
+  };
+  for (const auto& method : methods) {
+    test::expectSamplingMatchesReference(
+        llvm::cantFail(QAE::create({.problem = problem, .method = method})));
+  }
 }
 
 TEST(GenerateProgramTest, PreparesWideQAEStateWithLinearMaskSize) {

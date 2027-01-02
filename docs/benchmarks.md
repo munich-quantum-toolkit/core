@@ -694,6 +694,27 @@ These scores check the arithmetic relation in the measured basis. They cannot
 detect arbitrary relative-phase errors or certify the circuit's action on every
 possible input.
 
+### Multiplexer
+
+The `multiplexer` family prepares a uniform superposition over $m$ controls and
+rotates the target by $R_y(\pi x/2^m)$ for control word $x$. The target is the
+last qubit allocated and the rightmost bit in each result.
+
+Negating every rotation leaves the sampled probabilities unchanged. To check the
+sign, measure the target in the X basis. With two controls, the expected value
+is the average of $\sin(\pi x/4)$ over the four words.
+
+```{code-cell} ipython3
+import math
+
+from mqt.core.bench import multiplexer
+from mqt.core.mlir import expectation_values
+
+mux = multiplexer.Multiplexer(multiplexer.Options(qubits=3))
+target_x, = expectation_values(mux.generate(), [{"XII": 1.0}])
+assert math.isclose(target_x, (1 + math.sqrt(2)) / 4)
+```
+
 ### Quantum amplitude estimation
 
 The `qae` family has three methods for estimating the probability of measuring a
@@ -725,6 +746,13 @@ You can submit these circuits in parallel. To fit the probability, pair each
 round with its counts and include every round from zero through the chosen
 depth. The pairs can appear in any order. The deepest circuit and the classical
 search both grow exponentially with the number of rounds.
+
+Choose the initial probability $a$ with the powers you want to test in mind.
+After $k$ Grover iterations the good probability is
+$\sin^2((2k+1)\arcsin\sqrt{a})$. At $a=1/2$ it never changes. At $a=1/4$ it
+returns to $1/4$ for $k=2$ and $k=8$. In both cases an omitted round can go
+unnoticed. The example uses $a=0.6$ so that powers 1, 2, 4 and 8 all give
+different probabilities from round zero.
 
 ```{code-cell} ipython3
 rounds = [qae.QAE(qae.Options(problem=problem, method=qae.MaximumLikelihood(i))) for i in range(3)]
