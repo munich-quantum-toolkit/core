@@ -1807,7 +1807,7 @@ TEST_F(CompilerPipelineTest, CliffordRegionPreservesCoherentPhase) {
         mixed ? "rx(0.037) q[0]; rz(-0.23) q[0];" : "";
     auto qc = QCProgram::fromOpenQASMString(
         source + rotations +
-        "cz q[0], q[1]; cz q[1], q[2]; cz q[2], q[0]; x q;");
+        "cz q[0], q[1]; cz q[1], q[2]; cz q[2], q[0]; sdg q[1]; z q[2]; x q;");
     MQT_ASSERT_SUCCESS(qc);
     auto program = std::move(*qc).intoQCO();
     ASSERT_TRUE(succeeded(program));
@@ -1828,13 +1828,14 @@ TEST_F(CompilerPipelineTest, CliffordRegionPreservesCoherentPhase) {
 }
 
 TEST_F(CompilerPipelineTest, CliffordPermutationPreservesPhaseAndLayout) {
-  // The CX exchange is recovered first. A second exchange in the CZ basis
-  // completes a three-cycle. (HS)^3 contributes a scalar phase of pi/4.
+  // Two exchanges share a wire after the first CX exchange is recovered.
+  // They form a three-cycle. (HS)^3 contributes a scalar phase of pi/4.
   for (const bool perturbed : {false, true}) {
     SCOPED_TRACE(perturbed);
     auto qc = QCProgram::fromOpenQASMString(
         std::string(R"qasm(OPENQASM 3; include "stdgates.inc"; qubit[3] q;
           cx q[0], q[1]; cx q[1], q[0]; cx q[0], q[1];
+          cx q[0], q[2]; h q[0]; cz q[2], q[0]; h q[0]; cx q[0], q[2];
           h q[2]; cz q[1], q[2]; h q[2];
           h q[1]; s q[1]; h q[1]; s q[1]; h q[1]; s q[1];)qasm") +
         (perturbed ? "ry(1e-7) q[1];" : "") +
