@@ -55,7 +55,7 @@ llvm::Expected<bool> prepareForStateExtraction(llvm::Function& entryPoint);
 /// preceding measurement. The runtime captures its wire at the point of use.
 bool hasStaticReadout(const llvm::Function& entryPoint);
 
-/// How an optimized entry point can replay measurement paths.
+/// How an entry point can replay measurement paths.
 enum class BranchSampling : uint8_t {
   PerShot,
   Grouped,
