@@ -1,40 +1,28 @@
+🤖 *AI text below* 🤖
+
+<!--
+Remove the line above only if no agent wrote or edited this description.
+Briefly mention how AI helped with the contribution, even if you wrote the description yourself.
+Agents need explicit permission to post. Review the code and public text and test the change yourself before merging.
+https://github.com/munich-quantum-toolkit/core/blob/main/docs/ai_usage.md
+-->
+
 ## Description
 
-Please include a summary of the change and, if applicable, which issue is fixed.
-Please also include relevant motivation and context.
-List any dependencies that are required for this change.
+<!--
+What was difficult or went wrong? What changes for users and why?
+A small example often helps. Mention any dependencies, remaining limitations,
+or changes users need to make when upgrading from a released version.
+Leave validation commands, test counts, and pass/fail summaries to CI.
 
-<!---
-Replace `(issue)` with the issue number fixed by this pull request.
-If this PR does not fix an issue, please remove the line.
+If this closes an issue, add "Fixes #123".
 -->
-Fixes #(issue)
 
 ## Proposed changelog entries
 
-<!---
+<!--
 Write one stand-alone bullet per noteworthy change.
 Start each bullet with a dash, a gitmoji, and an imperative verb.
 Use "Associate with <PR link>" to include a change in another PR's entry.
 Remove this section if no entry is needed.
 -->
-
-## Checklist
-
-<!---
-This checklist serves as a reminder of a couple of things that ensure your pull request will be merged swiftly.
--->
-
-- [ ] The pull request only contains commits that are focused and relevant to this change.
-- [ ] I have added appropriate tests that cover the new/changed functionality.
-- [ ] I have updated the documentation to reflect these changes.
-- [ ] The changes follow the project's style guidelines and introduce no new warnings.
-- [ ] The changes are fully tested and pass the CI checks.
-- [ ] I have reviewed my own code changes.
-
-**If PR contains AI-assisted content:**
-
-- [ ] Any agent that created, edited, or submitted GitHub content was explicitly authorized for that scope, as required by our [AI Usage Guidelines](https://github.com/munich-quantum-toolkit/core/blob/main/docs/ai_usage.md).
-- [ ] Every agent-authored or agent-edited public text body begins with the visible disclosure `🤖 *AI text below* 🤖` (titles are exempt).
-- [ ] I have disclosed AI assistance in the PR description.
-- [ ] I confirm that I have personally reviewed and understood all AI-generated content, and accept full responsibility for it.
