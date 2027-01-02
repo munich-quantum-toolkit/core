@@ -1895,6 +1895,15 @@ static LogicalResult applyOp(Operation& op, WalkState& walk, StateDD& state) {
       })
       .Case([&](AllocOp alloc) -> LogicalResult {
         if constexpr (!std::is_same_v<StateDD, dd::VectorDD>) {
+          if (std::is_same_v<StateDD, dd::MatrixDD> &&
+              walk.visitor != nullptr && walk.visitor->scratch != nullptr) {
+            const auto& scratch = *walk.visitor->scratch;
+            if (auto it = scratch.find(alloc.getResult());
+                it != scratch.end()) {
+              walk.qubits->bind(alloc.getResult(), it->second);
+              return success();
+            }
+          }
           if (!walk.qubits->lookup(alloc.getResult())) {
             return alloc.emitError()
                    << "dynamic qubit allocation is not supported for QCO DD "

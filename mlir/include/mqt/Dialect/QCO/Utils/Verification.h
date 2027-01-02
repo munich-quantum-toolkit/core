@@ -155,7 +155,9 @@ struct VerificationResult {
 ///
 /// Quantum arguments correspond by position. For entries without quantum
 /// arguments, the layout and source slots recover program order and routing.
-/// Without metadata, allocation order or static indices define the wires.
+/// Without metadata, entry allocation order or static indices define wires.
+/// Numerical checks reuse zero ancillas across nested scalar allocations
+/// proven to restore them within their scope, including each loop iteration.
 ///
 /// ZX accepts scalar qubit functions and marked entries with static wires
 /// or fixed-size allocations. The layout identifies the ancillas. Direct

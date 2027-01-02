@@ -23,6 +23,7 @@
 #include "mlir/Support/LogicalResult.h"
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
@@ -100,6 +101,8 @@ struct GateWalk {
   function_ref<LogicalResult(DDGate)> visit;
   const VerificationLimits& options;
   function_ref<LogicalResult(ArrayRef<DDWireRoot>)> initialize;
+  /// Assign clean nested allocations to zero-initialized wires.
+  const DenseMap<Value, dd::Qubit>* scratch = nullptr;
   /// An empty selection observes all returned bits.
   ReadoutSelection observed;
   /// Opt into terminal readout and receive the returned classical bits.

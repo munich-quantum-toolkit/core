@@ -17,6 +17,7 @@
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Utils/FunctionUtils.h"
+#include "mqt/Dialect/QCO/Utils/WireIterator.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -38,6 +39,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <utility>
 
 using namespace mlir;
@@ -418,6 +420,32 @@ LogicalResult mlir::qco::verifyScopedAllocations(func::FuncOp function,
     }
   }
   return success();
+}
+
+std::pair<SinkOp, bool> mlir::qco::findScratchSink(AllocOp alloc) {
+  CtrlOp flip;
+  bool known = true;
+  for (WireIterator it(alloc.getResult()); ++it != std::default_sentinel;) {
+    if (auto sink = dyn_cast<SinkOp>(*it)) {
+      return {sink, known && !flip};
+    }
+    if (isa<ResetOp>(*it)) {
+      known = true;
+      flip = {};
+    } else if (auto ctrl = dyn_cast<CtrlOp>(*it); known) {
+      // Controls and diagonal gates preserve the computational basis value.
+      if ((ctrl && cast<OpResult>(it.value()).getResultNumber() <
+                       ctrl.getNumControls()) ||
+          isDiagonalGate(*it)) {
+        continue;
+      }
+      known =
+          isControlledX(ctrl) &&
+          (!flip || llvm::equal(flip.getControlsOut(), ctrl.getControlsIn()));
+      flip = flip ? CtrlOp{} : ctrl;
+    }
+  }
+  return {};
 }
 
 LogicalResult mlir::qco::collectScopedQubitReleases(

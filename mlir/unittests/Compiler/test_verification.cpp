@@ -633,6 +633,63 @@ TEST(CompilerVerification, SimulationBoundsLocalizedPhaseErrors) {
   EXPECT_EQ(result->verdict, Verdict::Inconclusive);
 }
 
+TEST(CompilerVerification, ChecksScratchAtEachLoopIteration) {
+  auto identity = fromQASM("qubit q;");
+  ASSERT_TRUE(succeeded(identity));
+  const auto loop = [](const std::string& release) {
+    return QCOProgram::fromMLIRString(R"(
+      module attributes {mqt.layout = {initial = array<i64: 0>, input_count = 1 : i64}} {
+        func.func @main() attributes {mqt.entry_point} {
+          %zero = arith.constant 0 : index
+          %one = arith.constant 1 : index
+          %two = arith.constant 2 : index
+          %a = qco.alloc : !qco.qubit
+          %out = scf.for %i = %zero to %two step %one
+              iter_args(%c = %a) -> !qco.qubit {
+            %s = qco.alloc : !qco.qubit
+            %u, %v = qco.ctrl(%c) targets(%arg = %s) {
+              %not = qco.x %arg : !qco.qubit
+              qco.yield %not : !qco.qubit
+            } : ({!qco.qubit}, {!qco.qubit})
+            )" + release + R"(
+          }
+          qco.sink %out : !qco.qubit
+          return
+        }
+      })");
+  };
+  // Three scratch lifetimes overlap at most two at a time.
+  auto clean = loop(R"(
+    %x, %y = qco.ctrl(%u) targets(%arg = %v) {
+      %not = qco.x %arg : !qco.qubit
+      qco.yield %not : !qco.qubit
+    } : ({!qco.qubit}, {!qco.qubit})
+    %tmp = qco.alloc : !qco.qubit
+    qco.sink %y : !qco.qubit
+    %next = qco.alloc : !qco.qubit
+    qco.sink %tmp : !qco.qubit
+    qco.sink %next : !qco.qubit
+    scf.yield %x : !qco.qubit)");
+  MQT_ASSERT_SUCCESS(clean);
+  EXPECT_EQ(
+      value(verify(*clean, *identity, {.limits = {.maxQubits = 3}})).verdict,
+      Verdict::Equivalent);
+  EXPECT_EQ(
+      value(verify(*clean, *identity, {.limits = {.maxQubits = 2}})).verdict,
+      Verdict::Inconclusive);
+
+  // Reusing a dirty wire would let the two flips cancel across iterations.
+  for (const auto* release : {
+           R"(qco.sink %v : !qco.qubit)",
+           R"(%r = qco.reset %v : !qco.qubit
+                          qco.sink %r : !qco.qubit)",
+       }) {
+    auto dirty = loop(std::string(release) + "\n scf.yield %u : !qco.qubit");
+    MQT_ASSERT_SUCCESS(dirty);
+    EXPECT_EQ(value(verify(*dirty, *identity)).verdict, Verdict::Unsupported);
+  }
+}
+
 TEST(CompilerVerification, RequiresCleanAncillasForEveryAllowedInput) {
   auto program = QCOProgram::fromMLIRString(R"(
     module attributes {mqt.layout = {initial = array<i64: 0, 1>, input_count = 1 : i64}} {

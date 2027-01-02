@@ -17,7 +17,7 @@ from qiskit.quantum_info import Operator
 from qiskit_support import supports_qiskit_translation
 
 from mqt.core.bench import toffoli_heavy
-from mqt.core.mlir import CompilerTarget, JeffProgram, OutputFormat, compile_program
+from mqt.core.mlir import CompilationOptions, CompilerTarget, JeffProgram, OutputFormat, compile_program
 
 if not supports_qiskit_translation():
     pytest.skip("Qiskit version has no compiler translation adapter", allow_module_level=True)
@@ -46,7 +46,9 @@ def test_toffoli_heavy(triples: int) -> None:
         connectivity=CompilerTarget.Connectivity.all_to_all(),
         native_operations=CompilerTarget.NativeOperations.unrestricted(),
     )
-    placed = compile_program(benchmark.generate(), target=device, output=OutputFormat.QISKIT)
+    placed = compile_program(
+        benchmark.generate(), target=device, output=OutputFormat.QISKIT, options=CompilationOptions(verify=True)
+    )
     assert placed.num_qubits == target + 2
     placed.remove_final_measurements(inplace=True)
 
