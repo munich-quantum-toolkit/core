@@ -283,9 +283,10 @@ public:
   private:
     friend class CompilerTarget;
 
+    struct Placements;
     OperationCapability(
         std::string name, std::string canonicalName, Arity arity,
-        size_t numParameters, std::vector<SiteTuple> siteTuples,
+        size_t numParameters, std::shared_ptr<const Placements> placements,
         std::optional<uint64_t> duration, std::optional<double> fidelity,
         std::vector<std::optional<double>> fixedParameters,
         std::vector<std::optional<ParameterBounds>> parameterBounds);
@@ -296,7 +297,7 @@ public:
     size_t numParameters_;
     std::vector<std::optional<double>> fixedParameters_;
     std::vector<std::optional<ParameterBounds>> parameterBounds_;
-    std::vector<SiteTuple> siteTuples_;
+    std::shared_ptr<const Placements> placements_;
     std::optional<uint64_t> duration_;
     std::optional<double> fidelity_;
   };

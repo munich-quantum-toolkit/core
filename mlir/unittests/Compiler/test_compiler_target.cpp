@@ -1171,12 +1171,13 @@ TEST(CompilerTargetTest, OmitsPlacementsWithZeroFidelity) {
     return valid(OperationCapability::create(
         name, arity, 0, std::move(placements), std::nullopt, fidelity));
   };
+  const auto cz = operation(
+      "cz", 2, {tuple({0, 1}, 0.), tuple({1, 2}, 0.5), tuple({0, 2})});
   const auto target = valid(Target::create(
       3, Connectivity::fromCouplings({{0, 1}, {1, 2}, {0, 2}}),
       NativeOperations::fromOperations({
           // A placement overrides the default of its operation.
-          operation("cz", 2,
-                    {tuple({0, 1}, 0.), tuple({1, 2}, 0.5), tuple({0, 2})}),
+          cz,
           operation("h", 1, {tuple({0}), tuple({1}, 0.9)}, 0.),
           // Without a placement left, an operation is unsupported.
           operation("x", 1, {tuple({0}, 0.)}),
@@ -1184,6 +1185,9 @@ TEST(CompilerTargetTest, OmitsPlacementsWithZeroFidelity) {
           operation("z", 1, {}),
       })));
 
+  // Filtering a target must leave its input capability intact.
+  ASSERT_EQ(cz.siteTuples().size(), 3);
+  EXPECT_EQ(cz.siteTuples().front().fidelity(), 0.);
   const auto supports = [&](const std::string& name,
                             llvm::ArrayRef<SiteId> sites) {
     return target.supportsOperation(name, sites.size(), 0, sites);
