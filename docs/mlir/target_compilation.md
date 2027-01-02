@@ -1143,10 +1143,14 @@ the selected sites, including in preplaced circuits.
 For real-time feedback, a single measurement can control several PRX rotations.
 Each rotation runs when the measured bit is one. The exporter uses the
 measurement key and source qubit to identify the feedback signal. An else
-branch, a condition on zero or a combination of bits fails export. The IQM
-compiler checks feedback routes, timing and reset availability. Automatic
-placement requires target support for these operations. A CZ coupling does not
-establish a feedback route.
+branch, a condition on zero or a combination of bits fails native serialization.
+
+When the device reports
+[feedback routes](#temporary-qdmi-execution-capabilities), MQT Core checks every
+drive against the site where the measurement occurred. A CZ coupling does not
+establish a feedback route. When submitting a prepared program to a different
+snapshot, MQT Core rechecks the pairs the program uses. If routes are unknown,
+the IQM compiler checks the preplaced circuit.
 
 QDMI-on-IQM returns one bit per measurement in circuit order. For example, if a
 circuit measures twice into the same bit, only the second result belongs in the
@@ -1297,6 +1301,12 @@ format's capabilities; absent capabilities are unavailable. Without recognized
 metadata, control flow and classical assignment are disabled. Unknown schemas
 are ignored, and malformed recognized metadata is rejected. See the
 [temporary property slots](../qdmi/driver.md#temporary-compiler-metadata).
+
+The optional top-level `feedback_routes` array lists ordered pairs of physical
+site IDs. For example, `[[2, 2], [2, 3]]` allows a measurement on site 2 to
+drive site 2 or 3. An empty array rules out all routes. Omitting the field
+leaves them unknown. For an offline target, pass the same pairs to
+`CompilerTarget(..., feedback_routes=[(2, 2), (2, 3)])`.
 
 For example, a device supporting only unnested register comparisons can report:
 

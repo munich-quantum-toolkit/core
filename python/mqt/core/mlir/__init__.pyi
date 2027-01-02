@@ -267,6 +267,7 @@ class CompilerTarget:
         duration_unit: CompilerTarget.DurationUnit | None = None,
         name: str | None = None,
         dt: float | None = None,
+        feedback_routes: Sequence[tuple[int, int]] | None = None,
     ) -> None:
         """Create a target with dense site IDs 0..sites-1 or detailed sites."""
 
@@ -660,6 +661,10 @@ class CompilerTarget:
     @property
     def native_operations_kind(self) -> CompilerTarget.NativeOperationsKind:
         """The target native-operation support model."""
+
+    @property
+    def feedback_routes(self) -> list[tuple[int, int]] | None:
+        """Directed measurement-source to driven-target site pairs, or None if the routes are unknown."""
 
     @property
     def operations(self) -> list[CompilerTarget.OperationCapability]:

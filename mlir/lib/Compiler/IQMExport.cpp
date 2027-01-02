@@ -46,6 +46,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace mlir {
 
@@ -75,6 +76,7 @@ struct Readout {
   DenseMap<Value, size_t> slots;
   SmallVector<Acquisition> samples;
   SmallVector<Operation*> instructions;
+  std::vector<CompilerTarget::Coupling>* requiredRoutes = nullptr;
 
   LogicalResult collect(func::FuncOp entry, ResultLayout* layout);
   Acquisition& lookup(Value value) { return samples[slots.at(value)]; }
@@ -334,6 +336,21 @@ static LogicalResult emitInstruction(Operation* op,
                              : "target does not support ")
            << name;
   }
+  StringRef feedbackQubit;
+  if (feedback != nullptr) {
+    auto source = feedback->measure.getQubit().getDefiningOp<qc::StaticOp>();
+    const CompilerTarget::Coupling route{
+        static_cast<CompilerTarget::SiteId>(source.getIndex()), sites.front()};
+    feedbackQubit = names.at(route.first);
+    if (target.feedbackRoutes() &&
+        !target.hasFeedbackRoute(route.first, route.second)) {
+      return op->emitError("target has no feedback route from ")
+             << feedbackQubit << " to " << names.at(route.second);
+    }
+    if (readout.requiredRoutes != nullptr) {
+      readout.requiredRoutes->push_back(route);
+    }
+  }
   os.object([&] {
     os.attribute("name", name);
     os.attributeArray("locus", [&] {
@@ -346,12 +363,8 @@ static LogicalResult emitInstruction(Operation* op,
         real(os, "angle", *angle);
         real(os, "phase", *phase);
         if (feedback != nullptr) {
-          auto source =
-              feedback->measure.getQubit().getDefiningOp<qc::StaticOp>();
           os.attribute("feedback_key", feedback->key);
-          os.attribute(
-              "feedback_qubit",
-              names.at(static_cast<CompilerTarget::SiteId>(source.getIndex())));
+          os.attribute("feedback_qubit", feedbackQubit);
         }
       } else if (duration) {
         real(os, "duration", *duration);
@@ -367,9 +380,10 @@ static LogicalResult emitInstruction(Operation* op,
   return success();
 }
 
-FailureOr<IQMJSONProgram> exportIQMJSON(ModuleOp moduleOp,
-                                        const CompilerTarget& target,
-                                        ResultLayout* layout) {
+FailureOr<IQMJSONProgram>
+exportIQMJSON(ModuleOp moduleOp, const CompilerTarget& target,
+              ResultLayout* layout,
+              std::vector<CompilerTarget::Coupling>* requiredRoutes) {
   auto entry = mqt::getEntryPoint(moduleOp);
   if (!entry || !llvm::hasSingleElement(entry.getBody()) ||
       entry.getNumArguments() != 0 || entry.getName().empty() ||
@@ -389,6 +403,7 @@ FailureOr<IQMJSONProgram> exportIQMJSON(ModuleOp moduleOp,
     names.try_emplace(site.id(), *name);
   }
   Readout readout;
+  readout.requiredRoutes = requiredRoutes;
   if (failed(readout.collect(entry, layout))) {
     return failure();
   }

@@ -492,6 +492,7 @@ namespace {
 struct CapabilityMetadata {
   std::optional<llvm::json::Array> capabilities;
   std::optional<double> dt;
+  std::optional<std::vector<CompilerTarget::Coupling>> routes;
 };
 } // namespace
 
@@ -521,6 +522,26 @@ static Expected<CapabilityMetadata> capabilityMetadata(StringRef text) {
       return createStringError("Expected positive finite dt in seconds");
     }
   }
+  if (const auto* field = object->get("feedback_routes")) {
+    const auto* pairs = field->getAsArray();
+    if (pairs == nullptr) {
+      return createStringError("Expected an array of feedback routes");
+    }
+    result.routes.emplace();
+    result.routes->reserve(pairs->size());
+    for (const auto& pair : *pairs) {
+      const auto* ids = pair.getAsArray();
+      if (ids == nullptr || ids->size() != 2) {
+        return createStringError("Expected two site IDs per feedback route");
+      }
+      const auto source = ids->front().getAsInteger();
+      const auto drive = ids->back().getAsInteger();
+      if (!source || !drive) {
+        return createStringError("Expected integer feedback site IDs");
+      }
+      result.routes->emplace_back(*source, *drive);
+    }
+  }
   return result;
 }
 
@@ -535,7 +556,7 @@ capabilityMetadata(const qdmi::Device& device) {
 }
 
 [[nodiscard]] static Expected<CompilerTarget>
-snapshotCompilerTarget(const qdmi::Device& device, std::optional<double> dt,
+snapshotCompilerTarget(const qdmi::Device& device, CapabilityMetadata metadata,
                        bool includeCalibration = true,
                        bool requireSiteNames = false) {
   auto deviceNameResult = device.getName();
@@ -620,9 +641,10 @@ snapshotCompilerTarget(const qdmi::Device& device, std::optional<double> dt,
   if (!durationUnit) {
     return durationUnit.takeError();
   }
-  return CompilerTarget::create(
-      std::move(sites), std::move(*connectivity), std::move(*operations),
-      std::move(*durationUnit), std::move(deviceName), dt);
+  return CompilerTarget::create(std::move(sites), std::move(*connectivity),
+                                std::move(*operations),
+                                std::move(*durationUnit), std::move(deviceName),
+                                metadata.dt, std::move(metadata.routes));
 }
 
 Expected<CompilerTarget> compilerTargetFromDevice(const qdmi::Device& device) {
@@ -630,7 +652,7 @@ Expected<CompilerTarget> compilerTargetFromDevice(const qdmi::Device& device) {
   if (!metadata) {
     return metadata.takeError();
   }
-  return snapshotCompilerTarget(device, metadata->dt);
+  return snapshotCompilerTarget(device, std::move(*metadata));
 }
 
 static std::mutex qpyMutex;
@@ -917,8 +939,9 @@ snapshotTargetEnvironment(const qdmi::Device& device,
   if (!payload) {
     return payload.takeError();
   }
-  auto target = snapshotCompilerTarget(device, metadata->dt, includeCalibration,
-                                       *format == QDMI_PROGRAM_FORMAT_IQMJSON);
+  auto target =
+      snapshotCompilerTarget(device, std::move(*metadata), includeCalibration,
+                             *format == QDMI_PROGRAM_FORMAT_IQMJSON);
   if (!target) {
     return target.takeError();
   }
@@ -1190,10 +1213,12 @@ CompiledProgram::serializeAttached(QCProgram program,
   }
   const bool trackWidth = resultWidth && !layout;
   size_t extraBits = 0;
+  std::vector<CompilerTarget::Coupling> requiredRoutes;
   Expected<std::string> payload = [&]() -> Expected<std::string> {
     if (output == ProgramFormat::IQMJSON) {
-      auto json = exportIQMJSON(program.module(), environment.target(),
-                                layout ? nullptr : &layout.emplace());
+      auto json =
+          exportIQMJSON(program.module(), environment.target(),
+                        layout ? nullptr : &layout.emplace(), &requiredRoutes);
       if (failed(json)) {
         return diagnostics.takeError(
             std::make_error_code(std::errc::invalid_argument));
@@ -1248,8 +1273,10 @@ CompiledProgram::serializeAttached(QCProgram program,
   if (layout && layout->isIdentity()) {
     layout.reset();
   }
-  return CompiledProgram(environment, std::move(*payload), *format,
-                         std::move(layout), resultWidth);
+  CompiledProgram compiled(environment, std::move(*payload), *format,
+                           std::move(layout), resultWidth);
+  compiled.requiredFeedbackRoutes_ = std::move(requiredRoutes);
+  return compiled;
 }
 
 Expected<CompiledProgram>
@@ -1385,6 +1412,16 @@ prepareProgramSubmission(const qdmi::Device& device,
           "A program batch must use the same payload format");
     }
     const auto& environment = program->environment();
+    // Programs sharing a snapshot can use different feedback routes.
+    const auto& target = snapshot->target();
+    if (target.feedbackRoutes() &&
+        !target.sharesSnapshot(environment.target())) {
+      for (const auto& [source, drive] : program->requiredFeedbackRoutes()) {
+        if (!target.hasFeedbackRoute(source, drive)) {
+          return incompatible("required feedback route unavailable");
+        }
+      }
+    }
     if (environment.sharesSnapshot(*checked)) {
       continue;
     }

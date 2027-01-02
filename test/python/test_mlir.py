@@ -584,6 +584,17 @@ def test_iqm_missing_operation(garnet_target: CompilerTarget, operation: str) ->
         serialize_program(circuit, target=iqm)
 
 
+def test_feedback_routes() -> None:
+    """An offline target retains directed routes, including self-feedback."""
+    target = CompilerTarget(
+        2,
+        connectivity=CompilerTarget.Connectivity.all_to_all(),
+        native_operations=CompilerTarget.NativeOperations.unrestricted(),
+        feedback_routes=[(1, 1), (1, 0), (1, 0)],
+    )
+    assert target.feedback_routes == [(1, 0), (1, 1)]
+
+
 @requires_qiskit_translation
 def test_iqm_delay_units(garnet_target: CompilerTarget) -> None:
     """A calibration time unit does not specify the duration of a device tick."""
