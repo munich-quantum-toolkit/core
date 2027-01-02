@@ -363,6 +363,21 @@ TEST_F(QCOMeasurementLiftingTest, removeRZBeforeObservedMeasurement) {
   checkResult();
 }
 
+TEST_F(QCOMeasurementLiftingTest, PreserveWireAcrossTwoFlipsAndAPhase) {
+  auto q = programBuilder.h(programBuilder.allocQubit());
+  q = programBuilder.rz(0.7, programBuilder.x(q));
+  auto [out, bit] = programBuilder.measure(programBuilder.y(q));
+  program = programBuilder.finalize(
+      {bit, programBuilder.measure(programBuilder.h(out)).second});
+
+  auto r = referenceBuilder.h(referenceBuilder.allocQubit());
+  auto [wire, expected] = referenceBuilder.measure(r);
+  wire = referenceBuilder.y(referenceBuilder.x(wire));
+  reference = referenceBuilder.finalize(
+      {expected, referenceBuilder.measure(referenceBuilder.h(wire)).second});
+  checkResult();
+}
+
 TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverMultipleXY) {
   auto q = programBuilder.allocQubit();
   q = programBuilder.x(q);

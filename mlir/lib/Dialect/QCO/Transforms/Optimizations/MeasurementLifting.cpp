@@ -9,6 +9,7 @@
  */
 
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
+#include "mqt/Dialect/MQT/Utils/Parameters.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
@@ -29,123 +30,64 @@ namespace mlir::qco {
 #define GEN_PASS_DEF_MEASUREMENTLIFTING
 #include "mqt/Dialect/QCO/Transforms/Passes.h.inc"
 
-static void swapGateWithMeasurement(UnitaryOpInterface gate,
-                                    MeasureOp measurement,
-                                    mlir::PatternRewriter& rewriter) {
-  auto measurementInput = measurement.getQubitIn();
-  auto gateInput = gate.getInputForOutput(measurementInput);
-  rewriter.modifyOpInPlace(
-      measurement, [&] { measurement.getQubitInMutable().assign(gateInput); });
-  rewriter.modifyOpInPlace(gate, [&] {
-    gate->replaceUsesOfWith(gateInput, measurement.getQubitOut());
-  });
-  rewriter.replaceAllUsesExcept(measurement.getQubitOut(), measurementInput,
-                                gate);
-  rewriter.moveOpBefore(measurement, gate);
+/// Each X or Y flips the reported bit. Local diagonal gates only
+/// contribute a scalar on the measured branch.
+static LogicalResult liftMeasurement(MeasureOp measure,
+                                     PatternRewriter& rewriter) {
+  Value wire = measure.getQubitIn();
+  Operation* first = nullptr;
+  bool inverted = false;
+  bool erased = false;
+  while (auto gate = wire.getDefiningOp<UnitaryOpInterface>()) {
+    auto* op = gate.getOperation();
+    if (isa<XOp, YOp>(op)) {
+      inverted = !inverted;
+    } else if (isDiagonalGate(op)) {
+      if (gate.isSingleQubit()) {
+        wire = gate.getInputForOutput(wire);
+        rewriter.replaceOp(op, wire);
+        erased = true;
+        continue;
+      }
+    } else if (auto ctrl = dyn_cast<CtrlOp>(op);
+               !ctrl || !llvm::is_contained(ctrl.getControlsOut(), wire)) {
+      break;
+    }
+    wire = gate.getInputForOutput(wire);
+    first = op;
+  }
+
+  if (first != nullptr) {
+    // Only the two ends of the retained sequence change.
+    auto last = measure.getQubitIn();
+    rewriter.modifyOpInPlace(measure,
+                             [&] { measure.getQubitInMutable().assign(wire); });
+    rewriter.modifyOpInPlace(
+        first, [&] { first->replaceUsesOfWith(wire, measure.getQubitOut()); });
+    rewriter.replaceAllUsesExcept(measure.getQubitOut(), last, first);
+    rewriter.moveOpBefore(measure, first);
+  }
+  if (inverted) {
+    rewriter.setInsertionPointAfter(measure);
+    auto loc = measure.getLoc();
+    auto bit = measure.getResult();
+    auto flip = arith::XOrIOp::create(
+        rewriter, loc, bit, mqt::constantFromScalar(rewriter, loc, true));
+    rewriter.replaceAllUsesExcept(bit, flip.getResult(), flip);
+  }
+  return success(first != nullptr || erased);
 }
 
 namespace {
-/// This pattern is responsible for lifting measurements above any phase
-/// gates.
-struct LiftMeasurementsAbovePhaseGatesPattern final
-    : mlir::OpRewritePattern<MeasureOp> {
-
-  using OpRewritePattern::OpRewritePattern;
-
-  mlir::LogicalResult
-  matchAndRewrite(MeasureOp op,
-                  mlir::PatternRewriter& rewriter) const override {
-    auto gate = op.getQubitIn().getDefiningOp<UnitaryOpInterface>();
-
-    if (!gate || !isDiagonalGate(gate.getOperation())) {
-      return mlir::failure();
-    }
-
-    if (gate.isSingleQubit()) {
-      rewriter.replaceOp(gate.getOperation(), gate.getInputQubits());
-      return mlir::success();
-    }
-
-    swapGateWithMeasurement(gate, op, rewriter);
-    return mlir::success();
-  }
-};
-
-/// This pattern is responsible for lifting measurements above any
-/// anti-diagonal gates.
-struct LiftMeasurementsAboveInvertingGatesPattern final
-    : mlir::OpRewritePattern<MeasureOp> {
-
-  using OpRewritePattern::OpRewritePattern;
-
-  mlir::LogicalResult
-  matchAndRewrite(MeasureOp op,
-                  mlir::PatternRewriter& rewriter) const override {
-    auto gate = op.getQubitIn().getDefiningOp<UnitaryOpInterface>();
-
-    if (!gate || !isa<XOp, YOp>(gate.getOperation())) {
-      return mlir::failure();
-    }
-
-    swapGateWithMeasurement(gate, op, rewriter);
-    rewriter.setInsertionPointAfter(op);
-    mlir::Value trueConstant = mlir::arith::ConstantOp::create(
-        rewriter, op.getLoc(), rewriter.getBoolAttr(true));
-    auto inversion = mlir::arith::XOrIOp::create(rewriter, op.getLoc(),
-                                                 op.getResult(), trueConstant);
-    rewriter.replaceAllUsesExcept(op.getResult(), inversion.getResult(),
-                                  inversion);
-    return mlir::success();
-  }
-};
-
-/// This pattern is responsible for applying the "deferred measurement
-/// principle", lifting measurements above controls.
-struct LiftMeasurementsAboveControlsPattern final
-    : mlir::OpRewritePattern<MeasureOp> {
-
-  using OpRewritePattern::OpRewritePattern;
-
-  mlir::LogicalResult
-  matchAndRewrite(MeasureOp op,
-                  mlir::PatternRewriter& rewriter) const override {
-    auto qubitVariable = op.getQubitIn();
-    auto predecessorCtrl = qubitVariable.getDefiningOp<CtrlOp>();
-
-    if (!predecessorCtrl) {
-      return mlir::failure();
-    }
-
-    if (llvm::find(predecessorCtrl.getControlsOut(), qubitVariable) ==
-        predecessorCtrl.getControlsOut().end()) {
-      // The measured qubit is a target, not a control of the gate.
-      return mlir::failure();
-    }
-
-    swapGateWithMeasurement(predecessorCtrl, op, rewriter);
-
-    return mlir::success();
-  }
-};
-
-/// Pass raises Measurements above controlled and uncontrolled gates.
 struct MeasurementLifting final
     : impl::MeasurementLiftingBase<MeasurementLifting> {
   using MeasurementLiftingBase::MeasurementLiftingBase;
 
 protected:
   void runOnOperation() override {
-    auto op = getOperation();
-    auto* ctx = &getContext();
-
-    RewritePatternSet patterns(ctx);
-    patterns.add<LiftMeasurementsAboveControlsPattern,
-                 LiftMeasurementsAboveInvertingGatesPattern,
-                 LiftMeasurementsAbovePhaseGatesPattern>(patterns.getContext());
-
-    // Apply patterns in an iterative and greedy manner. Structured regions
-    // keep one block; region DCE would only walk the IR.
-    if (failed(applyPatternsGreedily(op, std::move(patterns),
+    RewritePatternSet patterns(&getContext());
+    patterns.add(liftMeasurement);
+    if (failed(applyPatternsGreedily(getOperation(), std::move(patterns),
                                      mqt::localRewriteConfig()))) {
       signalPassFailure();
     }
