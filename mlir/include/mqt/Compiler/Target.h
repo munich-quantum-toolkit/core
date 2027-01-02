@@ -406,6 +406,8 @@ public:
     bool xRotationViaHadamard = false;
     /// Use the inverse square root of X for the ZSXX quarter turns.
     bool useSXdg = false;
+    /// The quarter-turn gate covers the interval from zero to twice its angle.
+    bool scalableQuarterTurn = false;
 
     /// Whether native pulses can rotate about any equatorial axis.
     [[nodiscard]] bool isEquatorial() const {

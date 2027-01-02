@@ -603,38 +603,53 @@ planEulerAngles(OpBuilder& builder, Location loc,
     break;
   case SingleQubitBasis::ZSXX: {
     constexpr double halfPi = pi / 2.;
+    const auto& pulse = basis.quarterTurnGates;
     const bool inverse =
-        basis.useSXdg || (basis.quarterTurnGates &&
-                          basis.quarterTurnGates->quarterTurnAngle < 0.);
-    // RY(t) = RZ(pi/2) RX(t) RZ(-pi/2); absorb this frame in the outer RZs.
-    const double azimuth =
-        basis.quarterTurnGates &&
-                basis.quarterTurnGates->gate == CompilerTarget::GateKind::RY
-            ? halfPi
-            : 0.;
-    const double offset = (inverse ? pi : 0.) + azimuth;
-    const double quarterPhase = inverse ? -pi / 4. : pi / 4.;
-    const auto quarterTurn = inverse ? Kind::SXdg : Kind::SX;
-    if (isConstantParameter(theta, halfPi)) {
-      rotation(Kind::RZ, add(lambda, offset - halfPi));
-      plan.steps.push_back({.kind = quarterTurn});
-      rotation(Kind::RZ, add(phi, halfPi - offset));
-      plan.phase = add(plan.phase, -quarterPhase);
-      break;
-    }
+        basis.useSXdg || (pulse && pulse->quarterTurnAngle < 0.);
+    // RY(t) = RZ(pi/2) RX(t) RZ(-pi/2). Absorb the frame in the outer RZs.
+    using Gate = CompilerTarget::GateKind;
+    const auto gate = pulse ? pulse->gate : Gate::RX;
+    const double azimuth = gate == Gate::RY ? halfPi : 0.;
+    const auto kind = gate == Gate::R    ? Kind::R
+                      : gate == Gate::RY ? Kind::RY
+                                         : Kind::RX;
     if (basis.hasHalfTurn && isConstantParameter(theta, pi)) {
       // A half turn reverses the Z axis, so the outer rotations combine.
-      plan.steps.push_back({.kind = Kind::X});
+      const auto half = pulse ? pulse->halfTurnAngle : std::nullopt;
+      plan.steps.push_back(
+          {.kind = half ? kind : Kind::X, .theta = half.value_or(0.)});
       rotation(Kind::RZ,
                add(add(phi, mqt::scaleParameter(builder, loc, lambda, -1.)),
                    pi - 2. * azimuth));
-      plan.phase = add(plan.phase, -halfPi);
+      plan.phase = add(plan.phase, (half.value_or(0.) - pi) / 2.);
+      break;
+    }
+    const double offset = (inverse ? pi : 0.) + azimuth;
+    const double quarterPhase = pulse ? 0. : inverse ? -pi / 4. : pi / 4.;
+    SynthesisStep quarterTurn{.kind = inverse ? Kind::SXdg : Kind::SX};
+    if (pulse) {
+      quarterTurn = {.kind = kind, .theta = pulse->quarterTurnAngle};
+    }
+    const auto polar = mqt::parameterToConstantDouble(theta);
+    if (polar &&
+        ((pulse && basis.scalableQuarterTurn && std::abs(*polar) <= pi) ||
+         isNearZeroRotationAngle(*polar - halfPi))) {
+      // Conjugating by a Z half turn reverses the pulse axis.
+      const double frame =
+          ((*polar < 0.) != inverse ? -halfPi : halfPi) - azimuth;
+      rotation(Kind::RZ, add(lambda, -frame));
+      if (pulse && basis.scalableQuarterTurn) {
+        quarterTurn.theta = std::copysign(*polar, pulse->quarterTurnAngle);
+      }
+      plan.steps.push_back(quarterTurn);
+      rotation(Kind::RZ, add(phi, frame));
+      plan.phase = add(plan.phase, -quarterPhase);
       break;
     }
     rotation(Kind::RZ, add(lambda, offset));
-    plan.steps.push_back({.kind = quarterTurn});
+    plan.steps.push_back(quarterTurn);
     rotation(Kind::RZ, add(theta, pi));
-    plan.steps.push_back({.kind = quarterTurn});
+    plan.steps.push_back(quarterTurn);
     rotation(Kind::RZ, add(phi, pi - offset));
     plan.phase = add(plan.phase, pi - 2. * quarterPhase);
     break;
@@ -656,25 +671,6 @@ emitEulerPlan(OpBuilder& builder, Location loc, Value qubit,
   };
   for (const auto& [kind, theta, phi, lambda] : plan.steps) {
     using Kind = SynthesisStep::Kind;
-    std::optional<double> nativeAngle;
-    if (basis.quarterTurnGates) {
-      if (kind == Kind::SX || kind == Kind::SXdg) {
-        nativeAngle = basis.quarterTurnGates->quarterTurnAngle;
-      } else if (kind == Kind::X) {
-        nativeAngle = basis.quarterTurnGates->halfTurnAngle;
-      }
-    }
-    if (nativeAngle) {
-      auto angle = parameter(*nativeAngle);
-      qubit = basis.quarterTurnGates->gate == CompilerTarget::GateKind::R
-                  ? ROp::create(builder, loc, qubit, angle, parameter(0.))
-                        .getQubitOut()
-              : basis.quarterTurnGates->gate == CompilerTarget::GateKind::RY
-                  ? RYOp::create(builder, loc, qubit, angle).getQubitOut()
-                  : RXOp::create(builder, loc, qubit, angle).getQubitOut();
-      phase = addRotationParameters(builder, loc, phase, *nativeAngle / 2.);
-      continue;
-    }
     switch (kind) {
     case Kind::H:
       qubit = HOp::create(builder, loc, qubit).getQubitOut();
