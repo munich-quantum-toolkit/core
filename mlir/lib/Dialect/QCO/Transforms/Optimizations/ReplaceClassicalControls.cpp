@@ -25,6 +25,11 @@
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallVector.h"
+
+#include <array>
+#include <cstddef>
+#include <utility>
 
 namespace mlir::qco {
 
@@ -36,206 +41,139 @@ static Value measurementOutcome(Value qubit) {
   return measure ? measure.getResult() : Value{};
 }
 
-/// Select a scalar based on @p condition and multiply @p theta by it.
-static Value selectScaledAngle(PatternRewriter& rewriter, Location loc,
-                               Value theta, Value condition,
-                               const double trueScale,
-                               const double falseScale) {
-  Value trueValue = mqt::constantFromScalar(rewriter, loc, trueScale);
-  Value falseValue = mqt::constantFromScalar(rewriter, loc, falseScale);
-  Value scale =
-      arith::SelectOp::create(rewriter, loc, condition, trueValue, falseValue);
-  return arith::MulFOp::create(rewriter, loc, theta, scale);
+/// A measured parity changes only the sign. Keep gate parameters
+/// independent of measurement results, including for symbolic angles.
+static SmallVector<Value> signedRotation(PatternRewriter& rewriter,
+                                         Location loc, ValueRange inputs,
+                                         Value parity, Value angle,
+                                         bool phase) {
+  const OpBuilder::InsertionGuard guard(rewriter);
+  Value negative = arith::NegFOp::create(rewriter, loc, angle);
+  // Odd parity gives a positive half phase or a negative RZ.
+  if (!phase) {
+    std::swap(angle, negative);
+  }
+  auto branch = IfOp::create(rewriter, loc, parity, inputs);
+  for (auto [region, a] :
+       llvm::zip_equal(branch->getRegions(), std::array{angle, negative})) {
+    auto* block =
+        rewriter.createBlock(&region, {}, inputs.getTypes(),
+                             SmallVector<Location>(inputs.size(), loc));
+    ValueRange wires = block->getArguments();
+    auto rotate = [&](Value qubit) -> Value {
+      return RZOp::create(rewriter, loc, qubit, a).getResult();
+    };
+    if (phase) {
+      auto* gate =
+          mqt::createControlledPhase<CtrlOp, POp>(rewriter, loc, wires, a);
+      YieldOp::create(rewriter, loc, gate->getResults());
+    } else if (wires.size() == 1) {
+      YieldOp::create(rewriter, loc, rotate(wires.front()));
+    } else {
+      auto gate = CtrlOp::create(rewriter, loc, wires.drop_back(), wires.back(),
+                                 rotate);
+      YieldOp::create(rewriter, loc, gate.getOutputQubits());
+    }
+  }
+  return branch.getLinearResults();
 }
 
-/// Reduce a controlled RZ or RZZ that acts on a measured target.
-static LogicalResult tryReplaceMeasuredZRotation(CtrlOp op,
-                                                 UnitaryOpInterface gate,
-                                                 PatternRewriter& rewriter) {
-  auto targets = op.getTargetsIn();
-  Value first = measurementOutcome(targets.front());
-  Value second =
-      targets.size() == 2 ? measurementOutcome(targets.back()) : Value{};
-  if (!first && !second) {
+static LogicalResult replaceControls(MeasureOp measure,
+                                     PatternRewriter& rewriter) {
+  auto op = dyn_cast<CtrlOp>(*measure.getQubitOut().user_begin());
+  if (!op) {
     return failure();
   }
+  rewriter.setInsertionPoint(op);
+  const auto loc = op.getLoc();
+  auto targets = op.getTargetsIn();
+  auto gate = mqt::getSoleBodyUnitary<UnitaryOpInterface>(*op.getBody());
+  // A body may act on only a subset of its arguments.
+  Operation* sole = gate && gate.getNumQubits() == targets.size()
+                        ? gate.getOperation()
+                        : nullptr;
+  const bool rotation = isa_and_present<RZOp, RZZOp>(sole);
+  const bool diagonal = rotation || isDiagonalSingleQubitGate(sole);
 
-  auto controls = op.getControlsIn();
-  const bool allTargetsMeasured = first && (targets.size() == 1 || second);
-  if (allTargetsMeasured && llvm::all_of(controls, measurementOutcome)) {
-    rewriter.replaceOp(op, op.getInputQubits());
+  // Measured controls must all be set. A measured phase target is
+  // another control, whereas a measured Z factor contributes its parity.
+  Value enabled, parity;
+  SmallVector<Value> inputs, outputs;
+  for (auto [index, in, out] :
+       llvm::enumerate(op.getInputQubits(), op.getOutputQubits())) {
+    const bool target = index >= op.getNumControls();
+    Value outcome = measurementOutcome(in);
+    if (!outcome || (target && !diagonal)) {
+      inputs.push_back(in);
+      outputs.push_back(out);
+      continue;
+    }
+    rewriter.replaceAllUsesWith(out, in);
+    if (target && rotation) {
+      parity = parity ? arith::XOrIOp::create(rewriter, loc, parity, outcome)
+                            .getResult()
+                      : outcome;
+    } else {
+      enabled = enabled ? arith::AndIOp::create(rewriter, loc, enabled, outcome)
+                              .getResult()
+                        : outcome;
+    }
+  }
+  if (!enabled && !parity) {
+    return failure();
+  }
+  // A diagonal gate on entirely measured wires gives only a branch phase.
+  if (inputs.empty() && diagonal) {
+    rewriter.eraseOp(op);
     return success();
   }
-
-  mqt::hoistSupportingOpsBefore(*op.getBody(), gate.getOperation(), op,
-                                rewriter);
-  rewriter.setInsertionPoint(op);
-  auto loc = op.getLoc();
-  Value theta = gate.getParameter(0);
-  // Modifier yields continue the inputs positionally, even for reversed RZZ.
-  SmallVector<Value> results(op.getInputQubits());
-  if (allTargetsMeasured) {
-    // Measured parity determines the phase on the remaining controls.
-    Value parity = first;
-    if (second) {
-      parity = arith::XOrIOp::create(rewriter, loc, first, second);
-    }
-    Value angle = selectScaledAngle(rewriter, loc, theta, parity, 0.5, -0.5);
-    auto* phase =
-        mqt::createControlledPhase<CtrlOp, POp>(rewriter, loc, controls, angle);
-    llvm::copy(phase->getResults(), results.begin());
-  } else {
-    // Fixing one RZZ target leaves a signed RZ on the other target.
-    Value angle = selectScaledAngle(rewriter, loc, theta,
-                                    first ? first : second, -1.0, 1.0);
-    const auto rotate = [&](Value qubit) -> Value {
-      return RZOp::create(rewriter, loc, qubit, angle).getResult();
-    };
-    auto& other = results[controls.size() + (first ? 1U : 0U)];
-    if (controls.empty()) {
-      other = rotate(other);
-    } else {
-      auto rz = CtrlOp::create(rewriter, loc, controls, other, rotate);
-      llvm::copy(rz.getControlsOut(), results.begin());
-      other = rz.getOutputTarget(0);
+  const bool phase = parity && llvm::all_of(targets, measurementOutcome);
+  Value angle;
+  if (parity) {
+    mqt::hoistSupportingOpsBefore(*op.getBody(), sole, op, rewriter);
+    rewriter.setInsertionPoint(op);
+    angle = gate.getParameter(0);
+    if (phase) {
+      angle = arith::MulFOp::create(
+          rewriter, loc, angle, mqt::constantFromScalar(rewriter, loc, 0.5));
     }
   }
-  rewriter.replaceOp(op, results);
+  const auto apply = [&](ValueRange wires) -> SmallVector<Value> {
+    if (parity) {
+      return signedRotation(rewriter, loc, wires, parity, angle, phase);
+    }
+    // For a phase with measured target, any coherent control can be the target.
+    const size_t n = wires.size() - targets.size();
+    if (n == 0) {
+      return mqt::inlineBodyReturningYields(*op.getBody(), wires, rewriter);
+    }
+    auto ctrl =
+        CtrlOp::create(rewriter, loc, wires.take_front(n), wires.drop_front(n));
+    rewriter.inlineRegionBefore(op.getRegion(), ctrl.getRegion(),
+                                ctrl.getRegion().begin());
+    return ctrl.getOutputQubits();
+  };
+  if (enabled) {
+    auto branch = IfOp::create(rewriter, loc, enabled, inputs, apply);
+    rewriter.replaceAllUsesWith(outputs, branch.getLinearResults());
+  } else {
+    rewriter.replaceAllUsesWith(outputs, apply(inputs));
+  }
+  rewriter.eraseOp(op);
   return success();
 }
 
-/// Exchange a measured phase target with an unmeasured control.
-static void trySwapControlAndTargetOfPhaseGate(CtrlOp op,
-                                               PatternRewriter& rewriter) {
-  auto target = op.getTargetsIn().front();
-  if (!measurementOutcome(target)) {
-    return;
-  }
-  for (auto [controlIndex, control] : llvm::enumerate(op.getControlsIn())) {
-    if (measurementOutcome(control)) {
-      continue;
-    }
-
-    Value controlOut = op.getControlsOut()[controlIndex];
-    Value targetOut = op.getTargetsOut()[0];
-
-    rewriter.modifyOpInPlace(op, [&] {
-      op.getTargetsInMutable()[0].set(control);
-      op.getControlsInMutable()[controlIndex].set(target);
-    });
-
-    // This works because each qubit is only ever used once.
-    auto controlUse = controlOut.getUses().begin();
-    auto targetUse = targetOut.getUses().begin();
-    controlUse->set(targetOut);
-    targetUse->set(controlOut);
-
-    break;
-  }
-}
-
 namespace {
-/// This pattern is responsible for replacing controls after measurements
-/// with `if` constructs.
-struct ReplaceBasisStateControlsWithIfPattern final
-    : OpRewritePattern<MeasureOp> {
-
-  explicit ReplaceBasisStateControlsWithIfPattern(MLIRContext* context)
-      : OpRewritePattern(context) {}
-
-  LogicalResult matchAndRewrite(MeasureOp measure,
-                                PatternRewriter& rewriter) const override {
-    auto ctrlOp = dyn_cast<CtrlOp>(*measure.getQubitOut().getUsers().begin());
-    if (!ctrlOp) {
-      return failure();
-    }
-    rewriter.setInsertionPointAfter(ctrlOp);
-
-    // A single gate may leave other body arguments untouched.
-    if (auto unitary =
-            mqt::getSoleBodyUnitary<UnitaryOpInterface>(*ctrlOp.getBody());
-        unitary && unitary.getNumQubits() == ctrlOp.getNumTargets()) {
-      if (isa<RZOp, RZZOp>(unitary.getOperation())) {
-        if (succeeded(tryReplaceMeasuredZRotation(ctrlOp, unitary, rewriter))) {
-          return success();
-        }
-      } else if (isDiagonalSingleQubitGate(unitary.getOperation())) {
-        trySwapControlAndTargetOfPhaseGate(ctrlOp, rewriter);
-        rewriter.setInsertionPointAfter(ctrlOp);
-      }
-    }
-
-    ValueRange controlsIn = ctrlOp.getControlsIn();
-    ValueRange controlResults = ctrlOp.getControlsOut();
-
-    SmallVector<Value> ifOperands;
-    ifOperands.reserve(ctrlOp.getNumQubits());
-    SmallVector<Value> oldOutputs;
-    oldOutputs.reserve(ctrlOp->getNumResults());
-    Value condition;
-    for (auto [control, oldOutput] :
-         llvm::zip_equal(controlsIn, controlResults)) {
-      if (Value outcome = measurementOutcome(control)) {
-        rewriter.replaceAllUsesWith(oldOutput, control);
-        if (!condition) {
-          condition = outcome;
-        } else {
-          condition = arith::AndIOp::create(rewriter, ctrlOp.getLoc(),
-                                            condition, outcome);
-        }
-      } else {
-        ifOperands.push_back(control);
-        oldOutputs.push_back(oldOutput);
-      }
-    }
-
-    if (!condition) {
-      return failure();
-    }
-
-    const auto numRemaining = ifOperands.size();
-    llvm::append_range(ifOperands, ctrlOp.getTargetsIn());
-    llvm::append_range(oldOutputs, ctrlOp.getTargetsOut());
-
-    auto ifOp = IfOp::create(
-        rewriter, ctrlOp.getLoc(), condition, ifOperands,
-        [&](ValueRange qubits) -> SmallVector<Value> {
-          if (numRemaining == 0) {
-            return mqt::inlineBodyReturningYields(*ctrlOp.getBody(), qubits,
-                                                  rewriter);
-          }
-          auto newCtrl = CtrlOp::create(rewriter, ctrlOp.getLoc(),
-                                        qubits.take_front(numRemaining),
-                                        qubits.drop_front(numRemaining));
-          rewriter.inlineRegionBefore(ctrlOp.getRegion(), newCtrl.getRegion(),
-                                      newCtrl.getRegion().begin());
-          return newCtrl.getOutputQubits();
-        });
-
-    rewriter.replaceAllUsesWith(oldOutputs, ifOp.getLinearResults());
-    rewriter.eraseOp(ctrlOp);
-
-    return success();
-  }
-};
-
-/// Pass replaces controls with `IfOp` operations if the qubits'
-/// control values are available classically.
 struct ReplaceClassicalControls final
     : impl::ReplaceClassicalControlsBase<ReplaceClassicalControls> {
   using ReplaceClassicalControlsBase::ReplaceClassicalControlsBase;
 
 protected:
   void runOnOperation() override {
-    auto op = getOperation();
-    auto* ctx = &getContext();
+    RewritePatternSet patterns(&getContext());
+    patterns.add(replaceControls);
 
-    RewritePatternSet patterns(ctx);
-    patterns.add<ReplaceBasisStateControlsWithIfPattern>(patterns.getContext());
-
-    // Apply patterns in an iterative and greedy manner. Structured regions
-    // keep one block; region DCE would only walk the IR.
-    if (failed(applyPatternsGreedily(op, std::move(patterns),
+    if (failed(applyPatternsGreedily(getOperation(), std::move(patterns),
                                      mqt::localRewriteConfig()))) {
       signalPassFailure();
     }

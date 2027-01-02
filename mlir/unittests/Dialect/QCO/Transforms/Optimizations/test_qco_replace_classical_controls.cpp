@@ -78,15 +78,20 @@ protected:
     return pm.run(program);
   }
 
-  static Value outcomeScaledAngle(QCOProgramBuilder& builder, Value outcome,
-                                  const double theta, const double trueScale,
-                                  const double falseScale) {
-    Value thetaValue = builder.floatConstant(theta);
-    Value trueValue = builder.floatConstant(trueScale);
-    Value falseValue = builder.floatConstant(falseScale);
-    Value scale = arith::SelectOp::create(builder, builder.getLoc(), outcome,
-                                          trueValue, falseValue);
-    return arith::MulFOp::create(builder, builder.getLoc(), thetaValue, scale);
+  Value conditionalPhase(Value bit, Value wire, double theta) {
+    return referenceBuilder.qcoIf(
+        bit, wire, [&](Value q) { return referenceBuilder.p(theta / 2., q); },
+        [&](Value q) { return referenceBuilder.p(-theta / 2., q); });
+  }
+
+  SmallVector<Value> conditionalRZ(Value bit, ValueRange wires, double theta) {
+    auto rotate = [&](ValueRange q, double angle) {
+      auto [control, target] = referenceBuilder.crz(angle, q[0], q[1]);
+      return SmallVector<Value>{control, target};
+    };
+    return referenceBuilder.qcoIf(
+        bit, wires, [&](ValueRange q) { return rotate(q, -theta); },
+        [&](ValueRange q) { return rotate(q, theta); });
   }
 
   void checkResult() {
@@ -304,8 +309,6 @@ TEST_F(QCOReplaceClassicalControlsTest, MeasuredIdleTargetIsNotAControl) {
   EXPECT_EQ(counts->begin()->first, "1");
 }
 
-// Test: Tests replacing a classically controlled gate where a phase
-// target gate needs to be swapped with to achieve a replaceable control.
 TEST_F(QCOReplaceClassicalControlsTest, replaceClassicalControlsSwapPhase) {
   auto q0 = programBuilder.allocQubit();
   auto q1 = programBuilder.allocQubit();
@@ -354,9 +357,8 @@ TEST_F(QCOReplaceClassicalControlsTest,
   Value referenceInitialTargetOutcome;
   std::tie(referenceTarget, referenceInitialTargetOutcome) =
       referenceBuilder.measure(referenceTarget);
-  Value selectedPhase = outcomeScaledAngle(
-      referenceBuilder, referenceInitialTargetOutcome, theta, 0.5, -0.5);
-  referenceControl = referenceBuilder.p(selectedPhase, referenceControl);
+  referenceControl =
+      conditionalPhase(referenceInitialTargetOutcome, referenceControl, theta);
   Value referenceControlOutcome;
   std::tie(referenceControl, referenceControlOutcome) =
       referenceBuilder.measure(referenceControl);
@@ -392,9 +394,16 @@ TEST_F(QCOReplaceClassicalControlsTest,
   }
   Value referenceTargetOutcome;
   std::tie(r[2], referenceTargetOutcome) = referenceBuilder.measure(r[2]);
-  Value selectedPhase = outcomeScaledAngle(
-      referenceBuilder, referenceTargetOutcome, theta, 0.5, -0.5);
-  std::tie(r[0], r[1]) = referenceBuilder.cp(selectedPhase, r[0], r[1]);
+  auto rotate = [&](ValueRange q, double angle) {
+    auto [first, second] = referenceBuilder.cp(angle, q[0], q[1]);
+    return SmallVector<Value>{first, second};
+  };
+  auto result = referenceBuilder.qcoIf(
+      referenceTargetOutcome, ValueRange{r[0], r[1]},
+      [&](ValueRange q) { return rotate(q, theta / 2.); },
+      [&](ValueRange q) { return rotate(q, -theta / 2.); });
+  r[0] = result[0];
+  r[1] = result[1];
   Value referenceControl0Outcome;
   std::tie(r[0], referenceControl0Outcome) = referenceBuilder.measure(r[0]);
   Value referenceControl1Outcome;
@@ -483,11 +492,11 @@ TEST_P(QCOReplaceClassicalControlsRZZTest,
   std::tie(referenceTargets[measuredTargetIndex],
            referenceMeasuredTargetOutcome) =
       referenceBuilder.measure(referenceTargets[measuredTargetIndex]);
-  Value selectedAngle = outcomeScaledAngle(
-      referenceBuilder, referenceMeasuredTargetOutcome, theta, -1.0, 1.0);
-  std::tie(referenceControl, referenceTargets[otherTargetIndex]) =
-      referenceBuilder.crz(selectedAngle, referenceControl,
-                           referenceTargets[otherTargetIndex]);
+  auto result = conditionalRZ(
+      referenceMeasuredTargetOutcome,
+      {referenceControl, referenceTargets[otherTargetIndex]}, theta);
+  referenceControl = result[0];
+  referenceTargets[otherTargetIndex] = result[1];
   Value referenceControlOutcome;
   std::tie(referenceControl, referenceControlOutcome) =
       referenceBuilder.measure(referenceControl);
@@ -567,11 +576,13 @@ TEST_F(QCOReplaceClassicalControlsTest,
   Value referenceTargetOutcome;
   std::tie(referenceTarget0, referenceTargetOutcome) =
       referenceBuilder.measure(referenceTarget0);
-  Value selectedAngle = outcomeScaledAngle(
-      referenceBuilder, referenceTargetOutcome, theta, -1.0, 1.0);
   referenceTarget1 = referenceBuilder.qcoIf(
-      referenceControlOutcome, referenceTarget1,
-      [&](Value target) { return referenceBuilder.rz(selectedAngle, target); });
+      referenceControlOutcome, referenceTarget1, [&](Value target) {
+        return referenceBuilder.qcoIf(
+            referenceTargetOutcome, target,
+            [&](Value q) { return referenceBuilder.rz(-theta, q); },
+            [&](Value q) { return referenceBuilder.rz(theta, q); });
+      });
   reference = referenceBuilder.finalize({
       referenceControlOutcome,
       referenceTargetOutcome,
@@ -611,9 +622,7 @@ TEST_F(QCOReplaceClassicalControlsTest, replacesRZZWhenBothTargetsAreMeasured) {
   Value outcomesDiffer =
       arith::XOrIOp::create(referenceBuilder, referenceBuilder.getLoc(),
                             referenceOutcome0, referenceOutcome1);
-  Value selectedPhase =
-      outcomeScaledAngle(referenceBuilder, outcomesDiffer, theta, 0.5, -0.5);
-  referenceControl = referenceBuilder.p(selectedPhase, referenceControl);
+  referenceControl = conditionalPhase(outcomesDiffer, referenceControl, theta);
   Value referenceControlOutcome;
   std::tie(referenceControl, referenceControlOutcome) =
       referenceBuilder.measure(referenceControl);
@@ -742,16 +751,9 @@ TEST_F(QCOReplaceClassicalControlsTest,
   std::tie(r[0], referenceControlOutcome) = referenceBuilder.measure(r[0]);
   Value referenceTargetOutcome;
   std::tie(r[2], referenceTargetOutcome) = referenceBuilder.measure(r[2]);
-  Value selectedAngle = outcomeScaledAngle(
-      referenceBuilder, referenceTargetOutcome, theta, -1.0, 1.0);
   auto conditionalQubits = referenceBuilder.qcoIf(
-      referenceControlOutcome, ValueRange{r[1], r[3]},
-      [&](ValueRange qubits) -> SmallVector<Value> {
-        const auto inputQuantumControl = qubits[0];
-        const auto inputOtherTarget = qubits[1];
-        const auto [quantumControl, otherTarget] = referenceBuilder.crz(
-            selectedAngle, inputQuantumControl, inputOtherTarget);
-        return {quantumControl, otherTarget};
+      referenceControlOutcome, ValueRange{r[1], r[3]}, [&](ValueRange qubits) {
+        return conditionalRZ(referenceTargetOutcome, qubits, theta);
       });
   r[1] = conditionalQubits[0];
   r[3] = conditionalQubits[1];
@@ -773,8 +775,7 @@ TEST_F(QCOReplaceClassicalControlsTest,
   checkResult();
 }
 
-TEST_F(QCOReplaceClassicalControlsTest,
-       replaceClassicalControlsDontSwapPhaseIfNotNecessary) {
+TEST_F(QCOReplaceClassicalControlsTest, RemovePhaseOnMeasuredWires) {
   auto q0 = programBuilder.allocQubit();
   auto q1 = programBuilder.allocQubit();
   q0 = programBuilder.h(q0);
@@ -802,9 +803,6 @@ TEST_F(QCOReplaceClassicalControlsTest,
   Value cr1;
   std::tie(r1, cr1) = referenceBuilder.measure(r1);
 
-  r0 = referenceBuilder.qcoIf(cr1, r0, [&](Value qubits) -> Value {
-    return referenceBuilder.z(qubits);
-  });
   Value cr2;
   std::tie(r0, cr2) = referenceBuilder.measure(r0);
   referenceBuilder.sink(r0);
@@ -815,10 +813,7 @@ TEST_F(QCOReplaceClassicalControlsTest,
   checkResult();
 }
 
-// Test: Tests replacing a classically controlled gate where one of two
-// control qubits of a phase gate is swapped with the target qubit.
-TEST_F(QCOReplaceClassicalControlsTest,
-       replaceClassicalControlsSwapOneOfTwoPhase) {
+TEST_F(QCOReplaceClassicalControlsTest, KeepCoherentControlsOfAMeasuredPhase) {
   auto q0 = programBuilder.allocQubit();
   auto q1 = programBuilder.allocQubit();
   auto q2 = programBuilder.allocQubit();
@@ -850,18 +845,16 @@ TEST_F(QCOReplaceClassicalControlsTest,
   Value cr0;
   std::tie(r0, cr0) = referenceBuilder.measure(r0);
 
-  SmallVector<Value> r21 = referenceBuilder.qcoIf(
-      cr0, {r2, r1}, [&](ValueRange qubits) -> SmallVector<Value> {
-        const auto inputT2 = qubits[0];
-        const auto inputT1 = qubits[1];
-        const auto [t2, t1] = referenceBuilder.cz(inputT2, inputT1);
-        return SmallVector<Value>{t2, t1};
+  auto remaining =
+      referenceBuilder.qcoIf(cr0, ValueRange{r1, r2}, [&](ValueRange wires) {
+        auto [first, second] = referenceBuilder.cz(wires[0], wires[1]);
+        return SmallVector<Value>{first, second};
       });
   Value cr1;
-  std::tie(r1, cr1) = referenceBuilder.measure(r21[1]);
+  std::tie(r1, cr1) = referenceBuilder.measure(remaining[0]);
   referenceBuilder.sink(r0);
   referenceBuilder.sink(r1);
-  referenceBuilder.sink(r21[0]);
+  referenceBuilder.sink(remaining[1]);
 
   reference = referenceBuilder.finalize({cr0, cr1});
 
