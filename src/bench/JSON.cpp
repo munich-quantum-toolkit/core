@@ -559,7 +559,7 @@ template <class Benchmark>
 
 [[nodiscard]] Json referenceJSON(const GroverWeakMeasurement& benchmark) {
   return analyticReferenceJSON(benchmark.output(), "grover_weak_measurement",
-                               benchmark.options().markedBitstring);
+                               "1" + benchmark.options().markedBitstring);
 }
 
 [[nodiscard]] Json referenceJSON(const LogicalStatePreparation& benchmark) {

@@ -32,9 +32,10 @@ TEST(GroverWeakMeasurement, ResolvesTheDefaultMeasurementStrength) {
   EXPECT_DOUBLE_EQ(*benchmark.options().measurementStrength,
                    std::exp2(-3. / 2.));
   EXPECT_EQ(benchmark.qubits(), 3);
-  EXPECT_EQ(benchmark.output(), (Output{"result", 3}));
-  EXPECT_DOUBLE_EQ(benchmark.probability("101"), 1.);
-  EXPECT_DOUBLE_EQ(benchmark.probability("001"), 0.);
+  EXPECT_EQ(benchmark.output(), (Output{"result", 4}));
+  EXPECT_EQ(benchmark.maxProbes(), 3U);
+  EXPECT_NEAR(benchmark.probability("1101"), 0.5921664607218794, 1e-14);
+  EXPECT_DOUBLE_EQ(benchmark.probability("1001"), 0.);
 }
 
 TEST(GroverWeakMeasurement, AcceptsStrengthsInTheProvenRegime) {
@@ -85,15 +86,17 @@ TEST(GroverWeakMeasurement, RejectsUnsupportedOptions) {
                     std::errc::invalid_argument);
 }
 
-TEST(GroverWeakMeasurement, EvaluatesTheMarkedOutcomeAsSuccess) {
+TEST(GroverWeakMeasurement, CountsOnlyDetectedMarksAsSuccess) {
   const auto benchmark =
       llvm::cantFail(GroverWeakMeasurement::create({.markedBitstring = "01"}));
+  // The first iteration reaches the mark exactly. The two probes detect
+  // it with unconditional probabilities 1/2 and 1/16.
+  EXPECT_NEAR(benchmark.probability("101"), 9. / 16., 1e-15);
+  EXPECT_NEAR(benchmark.probability("001"), 1. / 16., 1e-15);
+  EXPECT_NEAR(benchmark.probability("000"), 1. / 8., 1e-15);
   const auto evaluation =
-      llvm::cantFail(benchmark.evaluate({{"00", 1}, {"01", 9}}));
-  EXPECT_NEAR(evaluation.totalVariationDistance, 0.1, 1e-15);
-  EXPECT_NEAR(evaluation.squaredHellingerFidelity, 0.9, 1e-15);
-  ASSERT_TRUE(evaluation.successProbability);
-  EXPECT_NEAR(*evaluation.successProbability, 0.9, 1e-15);
+      llvm::cantFail(benchmark.evaluate({{"101", 9}, {"001", 1}, {"100", 6}}));
+  EXPECT_EQ(evaluation.successProbability, 9. / 16.);
 }
 
 TEST(GroverWeakMeasurement, RoundTripsJSON) {
@@ -111,7 +114,7 @@ TEST(GroverWeakMeasurement, RoundTripsJSON) {
             manifest);
   EXPECT_NE(manifest.find(R"("model":"grover_weak_measurement")"),
             std::string::npos);
-  EXPECT_NE(manifest.find(R"("success_outcome":"10")"), std::string::npos);
+  EXPECT_NE(manifest.find(R"("success_outcome":"110")"), std::string::npos);
 }
 
 TEST(GroverWeakMeasurement, DescribesJSONSchema) {

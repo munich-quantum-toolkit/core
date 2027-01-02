@@ -468,8 +468,14 @@ The big-endian marked bitstring has 2–2044 bits; at this limit, the default
 strength remains a normal double. The benchmark accepts $0<\kappa\leq 2^{-n/2}$,
 the range in which the paper proves the Grover step robust to the measurements.
 A smaller value disturbs the search state less but makes each successful probe
-outcome less likely. The analytic reference scores the marked search state after
-the loop terminates; it does not score the number of iterations.
+outcome less likely.
+
+The program stops at the first detection or after $2^{n/2}$ probes rounded to
+the nearest integer, capped at $2^{31}-1$ for portable loop counters. The
+leading output bit records detection. The remaining $n$ bits give the measured
+search word, including on timeout. `success_probability` counts detections of
+the marked word over all shots. This checks how much the Grover iterations
+amplify the marked state within the budget.
 
 ```{code-cell} ipython3
 import math
@@ -481,7 +487,9 @@ benchmark = grover_weak_measurement.Grover(
     grover_weak_measurement.Options(marked_bitstring="101")
 )
 assert math.isclose(benchmark.options.measurement_strength, 2 ** (-3 / 2))
-assert mlir.sample(benchmark.generate(), shots=128, seed=17) == {"101": 128}
+assert benchmark.max_probes == 3
+counts = mlir.sample(benchmark.generate(), shots=1024, seed=17)
+assert benchmark.evaluate(counts).success_probability == counts["1101"] / 1024
 ```
 
 ### Logical state preparation
