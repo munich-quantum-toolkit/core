@@ -34,8 +34,9 @@ TEST(GenerateProgramTest, SamplesRepeatUntilSuccessAgainstReference) {
 }
 
 TEST(GenerateProgramTest, KeepsRepeatUntilSuccessGenerationCompact) {
+  // Both even widths have a final parent with only one child.
   auto small =
-      generate(llvm::cantFail(RepeatUntilSuccess::create({.dataQubits = 5})));
+      generate(llvm::cantFail(RepeatUntilSuccess::create({.dataQubits = 6})));
   auto large = generate(llvm::cantFail(RepeatUntilSuccess::create(
       {.dataQubits = RepeatUntilSuccessOptions::MAX_DATA_QUBITS})));
   ASSERT_TRUE(mlir::succeeded(small));

@@ -36,14 +36,14 @@ SmallVector<Value> fanOut(qc::QCProgramBuilder& builder,
 
   builder.h(target);
 
-  detail::applyFanOut(builder, target, targets, 1, size);
+  detail::fanOutTree(builder, targets, size);
   // Figure 5's fixed phase is S, not the usual Rz(pi/2) gate.
   builder.scfFor(0, size, 1, [&](Value iv) {
     auto control = builder.loadQubit(controls, iv);
     builder.h(control);
     builder.cs(control, builder.loadQubit(targets, iv));
   });
-  detail::applyFanOut(builder, target, targets, 1, size);
+  detail::fanOutTree(builder, targets, size, true);
   builder.h(target).measure(target, result, 0);
   auto one = builder.indexConstant(1);
   builder.scfFor(0, size, 1, [&](Value iv) {

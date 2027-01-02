@@ -16,7 +16,6 @@
 #include "Programs.h"
 
 #include "mlir/IR/Value.h"
-#include "mlir/IR/ValueRange.h"
 #include "mlir/Support/LLVM.h"
 
 #include <cstdint>
@@ -29,7 +28,7 @@ SmallVector<Value> wState(qc::QCProgramBuilder& b, const WState& benchmark) {
   const auto size = static_cast<int64_t>(benchmark.options().qubits);
   auto q = b.allocQubitRegisterStorage(size, "q");
   auto result = b.allocClassicalBitRegister(size, benchmark.output().name);
-  detail::prepareWStates(b, q, size);
+  detail::prepareWState(b, q, size);
   b.measureQubitRegister(q, result, size);
   return {result};
 }

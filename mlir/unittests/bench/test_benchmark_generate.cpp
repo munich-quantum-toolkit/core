@@ -154,7 +154,7 @@ TEST(GenerateProgramTest, CompilesRuntimePhasesForStaticTargets) {
 }
 
 TEST(GenerateProgramTest, RoundTripsWStateThroughOpenQASM) {
-  const auto benchmark = llvm::cantFail(WState::create({.qubits = 3}));
+  const auto benchmark = llvm::cantFail(WState::create({.qubits = 11}));
   auto qc = generate(benchmark);
   ASSERT_TRUE(mlir::succeeded(qc));
   auto qasm = std::move(*qc).intoOpenQASM3();

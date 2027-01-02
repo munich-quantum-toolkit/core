@@ -406,9 +406,9 @@ P(x,1)=2^{-n}\sin^2(\pi w/4).
 
 The width limit keeps every nonzero reference probability representable as a
 double. The circuit uses linear space and gate count; its structured loops do
-not enumerate input bitstrings. Fan-out is decomposed into CNOT gates, so the
-paper's constant-depth bound for an unbounded fan-out primitive does not apply
-to the generated circuit.
+not enumerate input bitstrings. A binary tree of CNOTs copies the target into
+clean ancillas and runs in reverse after the phases. This gives logarithmic
+depth with unrestricted connectivity.
 
 With $S$ shots, empirical TVD is at least $\max(0,1-S/2^n)$, even for ideal
 execution. Large widths are useful for generation and compilation workloads;
@@ -892,7 +892,10 @@ U = \frac{I+i\sqrt{2}X^{\otimes n}}{\sqrt{3}}
 to $n$ data qubits initially in $|0^n\rangle$. Each attempt succeeds with
 probability $3/4$; failure leaves the data unchanged up to global phase. The
 expected number of attempts is $4/3$, giving $8/3$ $T$ gates on average before
-target synthesis. Two controlled Pauli strings use $2n$ CNOT gates per attempt.
+target synthesis. The two controlled Pauli strings share a change of basis on
+the data. A reversed CNOT tree reduces each string to a single controlled X on
+the root, and the forward tree restores the basis. This takes $2n$ CNOT gates
+per attempt with logarithmic depth on a fully connected device.
 
 Set `data_qubits` to $n$ (default 1, range 1–1,000,000). The circuit uses one
 additional ancilla, initially zero, and retries through a `while` loop with no
@@ -1249,7 +1252,12 @@ single-excitation states:
 ```
 
 `qubits` must be positive. The ideal probability is $1/n$ for each
-single-excitation bitstring and zero otherwise.
+single-excitation bitstring and zero otherwise. Each level splits the excitation
+between the halves of disjoint blocks. A partial block splits in proportion to
+the number of sites on each side. The circuit uses $n-1$ controlled Y rotations
+and $n-1$ CNOTs in $2\lceil\log_2 n\rceil$ two-qubit layers with unrestricted
+connectivity. Generation emits at most one loop per level. On a line, routing
+the long-range gates can add depth.
 
 ```{code-cell} ipython3
 from mqt.core import mlir

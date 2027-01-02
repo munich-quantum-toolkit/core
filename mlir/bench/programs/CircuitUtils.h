@@ -30,6 +30,10 @@ namespace detail {
 void applyFanOut(mlir::qc::QCProgramBuilder& builder, mlir::Value control,
                  mlir::Value targets, int64_t begin, int64_t end);
 
+/// Spread the first wire over a clean register, or reverse that tree.
+void fanOutTree(mlir::qc::QCProgramBuilder& builder, mlir::Value data,
+                int64_t size, bool inverse = false);
+
 /// Measure the X parity of the register into result bit zero.
 void measureXParity(mlir::qc::QCProgramBuilder& builder, mlir::Value data,
                     int64_t size, mlir::Value result);
@@ -38,9 +42,13 @@ void measureXParity(mlir::qc::QCProgramBuilder& builder, mlir::Value data,
 mlir::Value indexToDouble(mlir::qc::QCProgramBuilder& builder,
                           mlir::Value index);
 
-/// Prepare independent W states with shared rotation angles.
-void prepareWStates(mlir::qc::QCProgramBuilder& builder,
-                    mlir::ValueRange registers, int64_t size);
+/// Prepare a W state by splitting disjoint groups in parallel.
+void prepareWState(mlir::qc::QCProgramBuilder& builder, mlir::Value data,
+                   int64_t size);
+
+/// Prepare the two XAS mode registers in order of use.
+void prepareModeRegisters(mlir::qc::QCProgramBuilder& builder,
+                          mlir::ValueRange registers, int64_t size);
 
 /// Prepare the trial state on a register initialized to zero.
 void prepareVQEAnsatz(mlir::qc::QCProgramBuilder& builder, mlir::Value qubits,

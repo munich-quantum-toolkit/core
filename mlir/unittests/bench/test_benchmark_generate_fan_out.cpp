@@ -17,6 +17,7 @@
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/bench/Generate.h"
 
+#include "PortableExecution.h"
 #include "TestUtils.h"
 
 #include "gtest/gtest.h"
@@ -31,7 +32,7 @@
 namespace mqt::bench {
 
 TEST(GenerateProgramTest, FanOutMatchesSequentialPhasesAndCleansAncillas) {
-  for (const size_t controls : {1U, 3U, 5U, 257U}) {
+  for (const size_t controls : {1U, 3U, 6U, 257U}) {
     SCOPED_TRACE(controls);
     auto program = test::generateQCO(
         llvm::cantFail(FanOut::create({.controls = controls})));
@@ -73,8 +74,9 @@ TEST(GenerateProgramTest, FanOutMatchesSequentialPhasesAndCleansAncillas) {
 }
 
 TEST(GenerateProgramTest, SamplesFanOutAgainstReference) {
-  test::expectSamplingMatchesReference(
-      llvm::cantFail(FanOut::create({.controls = 3})));
+  const auto benchmark = llvm::cantFail(FanOut::create({.controls = 5}));
+  test::expectSamplingMatchesReference(benchmark);
+  test::expectOpenQASMRoundTrip(benchmark, 2048);
 }
 
 TEST(GenerateProgramTest, SerializesTheLargestFanOutWithCompactLoops) {
