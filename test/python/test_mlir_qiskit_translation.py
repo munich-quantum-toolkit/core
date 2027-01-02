@@ -824,6 +824,20 @@ measure q[0] -> c[1];
     assert restored.count_ops() == {"measure": 2, "x": 1}
 
 
+def test_measured_target_exports_both_phase_signs() -> None:
+    """Export a measurement-dependent phase with static angles in both branches."""
+    circuit = QuantumCircuit(2, 1)
+    circuit.h([0, 1])
+    circuit.measure(1, 0)
+    circuit.crz(0.75, 0, 1)
+    program = QCProgram.from_qiskit(circuit).to_qco()
+    program.run_pass_pipeline("replace-classical-controls")
+
+    restored = program.to_qiskit()
+    branch = next(item.operation for item in restored.data if item.name == "if_else")
+    assert [arm.data[0].operation.params for arm in branch.blocks] == [[0.375], [-0.375]]
+
+
 def test_cleanup_forwards_measurement_results_to_qiskit_condition() -> None:
     """Export a condition after cleanup forwards its measurement loads."""
     program = QCProgram.from_openqasm_str(

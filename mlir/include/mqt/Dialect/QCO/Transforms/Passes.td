@@ -865,16 +865,14 @@ def ReplaceClassicalControls
     This pass rewrites a `qco.ctrl` that immediately consumes one or more
     measured controls into one `qco.if`. Multiple measurement outcomes are
     combined into the condition, while unmeasured controls remain quantum
-    controls inside it. The controlled body is not duplicated.
+    controls inside it.
 
     The pass also simplifies supported diagonal operations with measured
-    targets. A measured `rz` target becomes an outcome-dependent phase on the
-    controls. One measured `rzz` target turns the operation into an
-    outcome-dependent `rz` on the other target; two measured targets leave only
-    phase kickback on coherent controls. If every participating qubit has been
-    measured, the diagonal operation is removed. Other single-target phase
-    gates can exchange a measured target with an unmeasured control before the
-    general rewrite.
+    targets. The parity of the measured targets selects the sign of
+    an `rz` on the remaining target or a half-angle phase on the remaining
+    controls. Each branch has an angle independent of the measurement
+    results. A measured phase target acts as another control. A diagonal
+    gate on entirely measured wires is removed.
 
     Replacing quantum controls with classical conditions reduces quantum
     interactions and can enable qubit reuse and subsequent optimizations.
