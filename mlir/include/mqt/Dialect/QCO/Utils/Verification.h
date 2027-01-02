@@ -159,9 +159,9 @@ struct VerificationResult {
 ///
 /// ZX accepts scalar qubit functions and marked entries with static wires
 /// or fixed-size allocations. The layout identifies the ancillas. Direct
-/// nonrecursive calls and constant-bound scf.for loops use the gate and
-/// angle subset of convertToZX. A register index can be a constant or a
-/// loop induction variable. Cancellation is checked during expansion,
+/// nonrecursive calls and counted loops use the gate and angle subset of
+/// convertToZX. Register indices and loop bounds can depend on the current
+/// iteration. Cancellation is checked during expansion,
 /// between proof stages and while simplifying diagrams.
 ///
 /// Each side can have its own ancillas initialized to zero. Coherent checks

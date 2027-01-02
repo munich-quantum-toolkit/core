@@ -140,8 +140,7 @@ def verify_benchmarks() -> None:
         assert result.verdict == mlir.VerificationVerdict.EQUIVALENT, result.verdict
 
     qft = bench.qft.QFT(bench.qft.Options(qubits=32, period_exponent=9))
-    # Flatten the QFT loops once for both verifiers.
-    source = compile_program(qft.generate().to_openqasm2(), output=OutputFormat.QCO)
+    source = qft.generate().to_qco()
     optimized = compile_program(source, output=OutputFormat.QCO_OPTIMIZED, copy=True)
     relation = mlir.VerificationRelation.TERMINAL_PROBABILITIES
     result = source.verify(optimized, method=VerificationMethod.ZX, relation=relation, tolerance=0)

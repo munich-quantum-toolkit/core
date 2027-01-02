@@ -56,8 +56,8 @@ input name.
 
 Program verification follows
 [direct calls and counted loops](Conversions.md#qco-to-zx). It also accepts
-circuit entries with scalar allocations, fixed-size registers or static sites.
-Register indices can be constants or loop induction variables. For example, the
+circuit entries with scalar allocations, fixed-size registers or static sites. A
+qubit or readout index can depend on the current iteration. For example, the
 following OpenQASM program applies $R_X(\theta)$ to qubits 1 and 3 for every
 real $\theta$.
 
@@ -67,7 +67,7 @@ include "stdgates.inc";
 input float[64] theta;
 gate g(a) p { h p; rz(a) p; h p; }
 qubit[4] q;
-for int i in [1:2:3] { g(theta) q[i]; }
+for int i in [0:1] { g(theta) q[2*i+1]; }
 ```
 
 ZX uses the same input and output layouts as DD verification to preserve source

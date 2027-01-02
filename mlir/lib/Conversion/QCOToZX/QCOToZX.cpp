@@ -12,6 +12,7 @@
 
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 #include "mqt/Dialect/MQT/Utils/GatePowering.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
@@ -27,6 +28,7 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/Attributes.h"
 #include "mlir/IR/Block.h"
@@ -46,6 +48,7 @@
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 
+#include "llvm/ADT/APInt.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallBitVector.h"
@@ -75,6 +78,16 @@ namespace {
 struct ScaledAngle {
   Angle numerator;
   int64_t denominator = 1;
+  // A reduced angle can lose whole turns even after its denominator cancels.
+  bool wrapped = false;
+
+  bool divide(Builder& builder, int64_t divisor) {
+    if (!wrapped && denominator == 1 &&
+        numerator.divideOffset(builder, divisor)) {
+      return true;
+    }
+    return llvm::MulOverflow(denominator, divisor, denominator) == 0;
+  }
 };
 using Angles = llvm::SmallDenseMap<Value, ScaledAngle, 8>;
 } // namespace
@@ -90,16 +103,109 @@ static std::optional<double> literalFactor(Value operand) {
   return std::nullopt;
 }
 
-static LogicalResult lowerAngle(Operation& op, Builder& builder,
-                                Angles& angles) {
-  if (auto constant = dyn_cast<arith::ConstantFloatOp>(op)) {
-    auto value = cast<FloatAttr>(constant.getValueAttr());
-    if (!value.getType().isF64() || !value.getValue().isFinite()) {
+static LogicalResult lowerInteger(Operation& op, Builder& builder,
+                                  DenseMap<Value, Attribute>& constants) {
+  Value result = op.getResult(0);
+  // Folding can refine poison to a value. Check the no-wrap promises
+  // on OpenQASM index expressions before using them to select wires.
+  auto lhs =
+      dyn_cast_if_present<IntegerAttr>(constants.lookup(op.getOperand(0)));
+  auto rhs =
+      dyn_cast_if_present<IntegerAttr>(constants.lookup(op.getOperand(1)));
+  if (!lhs || !rhs) {
+    return op.emitError("expected concrete integer operands");
+  }
+  auto flags = cast<arith::ArithIntegerOverflowFlagsInterface>(op);
+  const auto combine = [&](const APInt& a, const APInt& b) {
+    if (isa<arith::AddIOp>(op)) {
+      return a + b;
+    }
+    return isa<arith::SubIOp>(op) ? a - b : a * b;
+  };
+  const auto& a = lhs.getValue();
+  const auto& b = rhs.getValue();
+  const auto width = a.getBitWidth();
+  if ((flags.hasNoSignedWrap() &&
+       !combine(a.sext(2 * width), b.sext(2 * width)).isSignedIntN(width)) ||
+      (flags.hasNoUnsignedWrap() &&
+       !combine(a.zext(2 * width), b.zext(2 * width)).isIntN(width))) {
+    return op.emitError("integer overflow");
+  }
+  constants[result] = builder.getIntegerAttr(result.getType(), combine(a, b));
+  return success();
+}
+
+static LogicalResult lowerScalar(Operation& op, Builder& builder,
+                                 Angles& angles,
+                                 DenseMap<Value, Attribute>& constants) {
+  if (op.getNumResults() != 1) {
+    return op.emitError("expected a single scalar result");
+  }
+  Value result = op.getResult(0);
+  const auto fold = [&](Attribute attr = {}) -> LogicalResult {
+    if (attr) {
+      constants[result] = attr;
+    } else {
+      // The same result can have different operands on the next visit.
+      constants.erase(result);
+      attr = mqt::valueToConstantAttr(result, constants);
+    }
+    if (!attr) {
+      if (isa<arith::DivFOp>(op)) {
+        return op.emitOpError(
+            "symbolic ZX angles require division by a literal 2 or 4");
+      }
+      if (isa<arith::MulFOp>(op)) {
+        return op.emitOpError("symbolic ZX angles require a literal scale of "
+                              "±0.5 or a signed 64-bit integer");
+      }
+      return op.emitOpError("expected a concrete scalar or dense table");
+    }
+    if (isa<IntegerAttr, DenseElementsAttr>(attr)) {
+      return success();
+    }
+    auto value = dyn_cast<FloatAttr>(attr);
+    if (!value || !value.getType().isF64() || !value.getValue().isFinite()) {
       return op.emitError("expected a finite f64 angle");
     }
     auto radians = value.getValue().isZero() ? FloatAttr{} : value;
-    angles[constant] = {{builder.getDictionaryAttr({}), radians}};
+    angles[result] = {{builder.getDictionaryAttr({}), radians}};
     return success();
+  };
+  if (auto literal = dyn_cast<arith::ConstantOp>(op)) {
+    return fold(literal.getValue());
+  }
+  if (!result.getType().isIntOrIndex() && !result.getType().isF64()) {
+    return op.emitError("expected an integer, index or f64 result");
+  }
+  if (isa<arith::AddIOp, arith::SubIOp, arith::MulIOp>(op)) {
+    return lowerInteger(op, builder, constants);
+  }
+  if (auto cast = dyn_cast<arith::ArithNonNegFlagInterface>(op);
+      cast && cast.getNonNeg()) {
+    return op.emitError("unsupported non-negative assumption");
+  }
+  if (auto extract = dyn_cast<tensor::ExtractOp>(op)) {
+    // Even a splat needs an in-bounds index.
+    auto table = dyn_cast_if_present<DenseElementsAttr>(
+        constants.lookup(extract.getTensor()));
+    SmallVector<uint64_t> indices;
+    for (Value index : extract.getIndices()) {
+      auto i = dyn_cast_if_present<IntegerAttr>(constants.lookup(index));
+      if (!i) {
+        return op.emitError("expected a concrete table index");
+      }
+      indices.push_back(i.getValue().getZExtValue());
+    }
+    if (!table || !ElementsAttr::isValidIndex(table.getType(), indices)) {
+      return op.emitError("expected an in-bounds dense table access");
+    }
+    return fold(table.getValues<Attribute>()[indices]);
+  }
+  if (isa<arith::SIToFPOp, arith::UIToFPOp, math::SqrtOp, math::CosOp>(op) ||
+      (isa<arith::CmpIOp, arith::SelectOp, arith::IndexCastOp>(op) &&
+       result.getType().isIntOrIndex())) {
+    return fold();
   }
   if (auto tan = dyn_cast<math::TanOp>(op)) {
     if (!llvm::all_of(tan->getUsers(), [](Operation* user) {
@@ -107,6 +213,7 @@ static LogicalResult lowerAngle(Operation& op, Builder& builder,
         })) {
       return op.emitError("expected tan only inside atan(tan(x))");
     }
+    constants[tan.getResult()] = {};
     return success();
   }
 
@@ -115,10 +222,11 @@ static LogicalResult lowerAngle(Operation& op, Builder& builder,
   if (auto atan = dyn_cast<math::AtanOp>(op)) {
     auto tan = atan.getOperand().getDefiningOp<math::TanOp>();
     if (!tan) {
-      return op.emitError("expected atan(tan(x))");
+      return fold();
     }
     // atan(tan(x)) agrees with x only modulo π.
     angle = angles.lookup(tan.getOperand());
+    angle.wrapped = true;
     factor = std::max<int64_t>(1, 4 / angle.denominator);
     angle.denominator *= factor;
   } else if (isa<arith::MulFOp, arith::DivFOp>(op)) {
@@ -133,16 +241,12 @@ static LogicalResult lowerAngle(Operation& op, Builder& builder,
       }
     }
     if (!scale || (divide && *scale != 2 && *scale != 4)) {
-      return op.emitOpError(
-          divide ? "ZX requires division by a literal 2 or 4"
-                 : "ZX requires a literal scale of ±0.5 or an integer in "
-                   "the signed 64-bit range");
+      return fold();
     }
     angle = angles.lookup(input);
     if (divide || std::abs(*scale) == 0.5) {
       const int64_t divisor = divide ? static_cast<int64_t>(*scale) : 2;
-      if (llvm::MulOverflow(angle.denominator, divisor, angle.denominator) !=
-          0) {
+      if (!angle.divide(builder, divisor)) {
         return op.emitError("angle denominator overflow");
       }
       factor = *scale < 0 ? -1 : 1;
@@ -160,6 +264,7 @@ static LogicalResult lowerAngle(Operation& op, Builder& builder,
   } else if (isa<arith::AddFOp, arith::SubFOp>(op)) {
     const auto lhs = angles.lookup(op.getOperand(0));
     const auto rhs = angles.lookup(op.getOperand(1));
+    angle.wrapped = lhs.wrapped || rhs.wrapped;
     angle.denominator = std::max(lhs.denominator, rhs.denominator);
     AngleSum sum;
     if (failed(sum.add(lhs.numerator, angle.denominator / lhs.denominator)) ||
@@ -179,7 +284,11 @@ static LogicalResult lowerAngle(Operation& op, Builder& builder,
     }
     angle.numerator = sum.get(builder);
   }
-  angles[op.getResult(0)] = angle;
+  // Concrete consumers round the exact sum once. Never replay its operands.
+  constants[result] = !angle.wrapped && angle.denominator == 1
+                          ? angle.numerator.literal(builder)
+                          : FloatAttr{};
+  angles[result] = angle;
   return success();
 }
 
@@ -257,7 +366,7 @@ struct Circuit {
   zx::detail::Lowering& budget;
   SymbolTableCollection symbols;
   SmallVector<func::FuncOp, 4> calls;
-  llvm::SmallDenseMap<Value, int64_t, 4> indices;
+  DenseMap<Value, Attribute> constants;
   size_t remaining;
   llvm::SmallBitVector extracted;
   zx::detail::ReadoutVisitor readout = nullptr;
@@ -782,7 +891,7 @@ struct Circuit {
         for (auto output : inner.getOutputQubits()) {
           layout.positions[output] = position(inner.getInputForOutput(output));
         }
-      } else if (failed(lowerAngle(nested, builder, angles))) {
+      } else if (failed(lowerScalar(nested, builder, angles, constants))) {
         return failure();
       }
     }
@@ -859,17 +968,22 @@ struct Circuit {
   }
 
   static bool supported(Type type) {
-    return type.isF64() || qco::isLinearQubitType(type);
+    return type.isF64() || type.isIntOrIndex() || qco::isLinearQubitType(type);
   }
 
   // Linearity already ties quantum results to their inputs. Rebind only
-  // block arguments and angles, reusing the slots on each nonrecursive visit.
+  // block arguments and scalars, reusing slots on each nonrecursive visit.
   void bind(ValueRange from, ValueRange to) {
     for (auto [input, output] : llvm::zip_equal(from, to)) {
-      if (output.getType().isF64()) {
-        angles[output] = angles.lookup(input);
-      } else if (isa<BlockArgument>(output)) {
-        layout.positions[output] = position(input);
+      if (qco::isLinearQubitType(output.getType())) {
+        if (isa<BlockArgument>(output)) {
+          layout.positions[output] = position(input);
+        }
+      } else {
+        constants[output] = constants.lookup(input);
+        if (output.getType().isF64()) {
+          angles[output] = angles.lookup(input);
+        }
       }
     }
   }
@@ -883,31 +997,45 @@ struct Circuit {
         !llvm::all_of(callee.getArgumentTypes(), supported) ||
         !llvm::all_of(callee.getResultTypes(), supported)) {
       return op.emitError(
-          "expected a nonrecursive call with qubits, registers and f64 angles");
+          "expected a nonrecursive call with qubits, registers or scalars");
     }
     if (calls.size() >= budget.limits.maxCallDepth) {
       return interrupt(op, "ZX expansion exceeded the call-depth limit");
     }
-    bind(op.getArgOperands(), callee.getArguments());
     calls.push_back(callee);
-    if (failed(block(callee.front()))) {
+    auto result = visit(callee.front(), op.getArgOperands(), op->getResults());
+    calls.pop_back();
+    return result;
+  }
+
+  LogicalResult visit(Block& body, ValueRange inputs, ValueRange outputs) {
+    bind(inputs, body.getArguments());
+    if (failed(block(body))) {
       return failure();
     }
-    calls.pop_back();
-    bind(callee.front().back().getOperands(), op->getResults());
+    bind(body.back().getOperands(), outputs);
     return success();
   }
 
+  [[nodiscard]] IntegerAttr integer(Value value) const {
+    return dyn_cast_if_present<IntegerAttr>(constants.lookup(value));
+  }
+
   LogicalResult repeat(scf::ForOp loop) {
-    auto start = getConstantAPIntValue(loop.getLowerBound());
-    const auto step = getConstantAPIntValue(loop.getStep());
-    const auto trips = loop.getStaticTripCount();
-    if (!start || !step || step->first.isZero() ||
-        (!loop.getUnsignedCmp() && step->first.isNegative()) || !trips ||
+    auto lower = integer(loop.getLowerBound());
+    auto upper = integer(loop.getUpperBound());
+    auto step = integer(loop.getStep());
+    if (!lower || !upper || !step || step.getValue().isZero() ||
+        (!loop.getUnsignedCmp() && step.getValue().isNegative()) ||
         qco::hasLinearQubitCapture(loop) ||
         !llvm::all_of(loop.getResultTypes(), supported)) {
       return loop.emitError(
-          "expected a static loop carrying qubits, registers or f64 angles");
+          "expected a counted loop with concrete bounds and positive step");
+    }
+    const auto trips = constantTripCount(
+        lower, upper, step, !loop.getUnsignedCmp(), scf::computeUbMinusLb);
+    if (!trips) {
+      return loop.emitError("could not resolve loop trip count");
     }
     if (trips->ugt(remaining)) {
       return interrupt(loop);
@@ -917,26 +1045,25 @@ struct Circuit {
       return success();
     }
     bind(loop.getInitArgs(), loop.getRegionIterArgs());
-    const bool carriesAngles = llvm::any_of(
-        loop.getResultTypes(), [](Type type) { return type.isF64(); });
+    const bool carriesScalars =
+        !llvm::all_of(loop.getResultTypes(), qco::isLinearQubitType);
     auto iv = loop.getInductionVar();
-    const bool usesIndex = iv.getType().isIndex() && !iv.use_empty();
-    auto& value = start->first;
+    auto value = lower.getValue();
     for (auto n = trips->getZExtValue(); n != 0; --n) {
-      if (usesIndex) {
-        indices[iv] = value.getSExtValue();
+      if (!iv.use_empty()) {
+        constants[iv] = builder.getIntegerAttr(iv.getType(), value);
       }
       if (failed(block(*loop.getBody()))) {
         return failure();
       }
-      if (carriesAngles) {
-        // Snapshot all yields before rebinding. Two angles can exchange places.
+      if (carriesScalars) {
+        // Snapshot all yields before rebinding. Values can exchange places.
         bind(loop.getBody()->back().getOperands(), loop.getResults());
         bind(loop.getResults(), loop.getRegionIterArgs());
       }
       bool overflow = false;
-      value = loop.getUnsignedCmp() ? value.uadd_ov(step->first, overflow)
-                                    : value.sadd_ov(step->first, overflow);
+      value = loop.getUnsignedCmp() ? value.uadd_ov(step.getValue(), overflow)
+                                    : value.sadd_ov(step.getValue(), overflow);
       if (overflow) {
         return loop.emitError("induction variable would overflow");
       }
@@ -945,9 +1072,11 @@ struct Circuit {
   }
 
   [[nodiscard]] std::optional<unsigned> slot(Value tensor, Value index) const {
-    const auto iv = indices.find(index);
-    const auto i = iv == indices.end() ? getConstantIntValue(index).value_or(-1)
-                                       : iv->second;
+    auto slotIndex = integer(index);
+    if (!slotIndex) {
+      return std::nullopt;
+    }
+    const auto i = slotIndex.getInt();
     if (i < 0 || i >= cast<RankedTensorType>(tensor.getType()).getDimSize(0)) {
       return std::nullopt;
     }
@@ -978,8 +1107,7 @@ struct Circuit {
 
   LogicalResult lower(Operation& op) {
     // OpenQASM can leave a dead cast of the induction variable.
-    if (isa<qco::SinkOp, qtensor::DeallocOp, arith::ConstantIndexOp,
-            arith::ConstantIntOp>(op) ||
+    if (isa<qco::SinkOp, qtensor::DeallocOp>(op) ||
         (isa<arith::IndexCastOp>(op) && op.use_empty())) {
       return success();
     }
@@ -1014,6 +1142,16 @@ struct Circuit {
     if (auto loop = dyn_cast<scf::ForOp>(op)) {
       return repeat(loop);
     }
+    if (auto branch = dyn_cast<qco::IfOp>(op)) {
+      auto cond = integer(branch.getCondition());
+      if (!cond || !llvm::all_of(branch.getResultTypes(), supported)) {
+        return op.emitError("expected a concrete condition and qubit, register "
+                            "or scalar results");
+      }
+      auto* arm =
+          cond.getValue().isZero() ? branch.elseBlock() : branch.thenBlock();
+      return visit(*arm, branch.getQubits(), branch.getResults());
+    }
     builder.setLoc(op.getLoc());
     if (readout) {
       if (auto measure = dyn_cast<qco::MeasureOp>(op)) {
@@ -1022,11 +1160,15 @@ struct Circuit {
         measured.set(id);
         return readout(op, layout.outputs[id]);
       }
-      if (auto store = dyn_cast<cbit::StoreOp>(op)) {
-        return readout(op, indices.lookup(store.getIndex()));
-      }
-      if (auto load = dyn_cast<cbit::LoadOp>(op)) {
-        return readout(op, indices.lookup(load.getIndex()));
+      if (isa<cbit::StoreOp, cbit::LoadOp>(op)) {
+        auto store = dyn_cast<cbit::StoreOp>(op);
+        Value index =
+            store ? store.getIndex() : cast<cbit::LoadOp>(op).getIndex();
+        auto resolved = integer(index);
+        if (!resolved) {
+          return op.emitError("expected a concrete register index");
+        }
+        return readout(op, resolved.getInt());
       }
       if (isa<cbit::AllocOp, cbit::WriteOp>(op)) {
         return readout(op, 0);
@@ -1046,7 +1188,7 @@ struct Circuit {
     if (auto gate = dyn_cast<qco::UnitaryOpInterface>(op)) {
       return unitary(gate);
     }
-    return lowerAngle(op, builder, angles);
+    return lowerScalar(op, builder, angles, constants);
   }
 };
 
