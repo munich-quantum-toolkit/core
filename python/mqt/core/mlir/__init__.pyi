@@ -806,7 +806,14 @@ class CompilationOptions:
         verify: bool = False,
         verification_tolerance: float | None = None,
         preserve_unitary: bool = False,
+        qubits_initially_zero: bool = True,
     ) -> None: ...
+    @property
+    def qubits_initially_zero(self) -> bool:
+        """Set to False to retain arbitrary inputs on the resulting program. True respects the program's existing setting."""
+
+    @qubits_initially_zero.setter
+    def qubits_initially_zero(self, arg: bool, /) -> None: ...
     @property
     def preserve_unitary(self) -> bool:
         """Keep relative phases before measurement and reset during target compilation."""
@@ -1007,21 +1014,27 @@ class QCProgram(Program):
         """
 
     @staticmethod
-    def from_openqasm_str(source: str) -> QCProgram:
+    def from_openqasm_str(source: str, *, qubits_initially_zero: bool = True) -> QCProgram:
         """Translate supported OpenQASM to QC MLIR.
 
         Accepts versionless input and versions 2.0, 3.0, and 3.1.
+        Set ``qubits_initially_zero=False`` for arbitrary inputs.
         """
 
     @staticmethod
-    def from_openqasm_file(path: str | bytes | os.PathLike[str | bytes]) -> QCProgram:
+    def from_openqasm_file(
+        path: str | bytes | os.PathLike[str | bytes], *, qubits_initially_zero: bool = True
+    ) -> QCProgram:
         """Translate a supported OpenQASM file to QC MLIR.
 
         Accepts versionless input and versions 2.0, 3.0, and 3.1.
+        Set ``qubits_initially_zero=False`` for arbitrary inputs.
         """
 
     @staticmethod
-    def from_qiskit(circuit: qiskit.circuit.QuantumCircuit, *, native: bool = False) -> QCProgram:
+    def from_qiskit(
+        circuit: qiskit.circuit.QuantumCircuit, *, native: bool = False, qubits_initially_zero: bool | None = None
+    ) -> QCProgram:
         """Translate a Qiskit {py:class}`~qiskit.circuit.QuantumCircuit` to QC MLIR.
 
         Args:
@@ -1030,6 +1043,10 @@ class QCProgram(Program):
             native: Whether the circuit is already compiled for a device. Fixes circuit
                 indices to device qubits and preserves gate names and operands without
                 importing definitions. The caller validates device support and placements.
+            qubits_initially_zero: Set to False for arbitrary inputs or True to assume
+                zero initialization. By default, respect a Boolean True in circuit
+                metadata under ``mqt.arbitrary_qubit_inputs`` and otherwise assume zero
+                initialization. An explicit argument overrides the metadata.
         """
 
     @staticmethod
@@ -1098,7 +1115,8 @@ class QCProgram(Program):
 
         The source is consumed, including when export fails. Set ``copy=True`` to preserve it.
         The exporter restores attached layout metadata when it is compatible with the
-        selected target.
+        selected target. For arbitrary inputs, it sets ``mqt.arbitrary_qubit_inputs``
+        to True in the circuit metadata.
 
         Args:
             target: Select gate names and use static site IDs as physical qubit
@@ -1145,6 +1163,17 @@ class QCProgram(Program):
         control-flow, and operation counts.
         """
 
+    @property
+    def qubits_initially_zero(self) -> bool:
+        """Whether compilation may assume that all program qubits start in zero.
+
+        Set this to False before optimizing a subcircuit for arbitrary inputs.
+        Copies and conversions between QC and QCO retain this setting. Changing
+        it cannot undo earlier optimizations.
+        """
+
+    @qubits_initially_zero.setter
+    def qubits_initially_zero(self, arg: bool, /) -> None: ...
     @property
     def parameters(self) -> list[str]:
         """Bindable input names in argument order. If no input is named, use current argument positions (arg0, arg1, etc.)."""
@@ -1227,13 +1256,14 @@ class QCOProgram(Program):
         partial changes; use ``copy()`` to preserve the input.
         """
 
-    def decompose_multi_controlled(self, *, min_qubits: int = 3) -> None:
+    def decompose_multi_controlled(self, *, min_qubits: int = 3, options: CompilationOptions = ...) -> None:
         """Clean up and decompose gates on at least min_qubits qubits.
 
         The cleanup keeps unused qubits available as ancillas. Supports controlled
         X/Y/Z/P/SWAP and RX/RY/RZ gates and qco.rccx. min_qubits must be at least 3.
         The pass borrows and restores ancilla qubits when this reduces the estimated
-        entangling cost. It allocates no additional qubits.
+        entangling cost. It allocates no additional qubits. Set
+        ``program.qubits_initially_zero=False`` before optimizing for arbitrary inputs.
         """
 
     def compile_for_target(self, target_environment: TargetEnvironment, *, options: CompilationOptions = ...) -> None:
@@ -1261,7 +1291,8 @@ class QCOProgram(Program):
 
         The source is consumed, including when conversion or export fails. Set ``copy=True`` to preserve it.
         The exporter restores attached layout metadata when it is compatible with the
-        selected target.
+        selected target. For arbitrary inputs, it sets ``mqt.arbitrary_qubit_inputs``
+        to True in the circuit metadata.
 
         Args:
             target: Select gate names and use static site IDs as physical qubit
@@ -1290,6 +1321,17 @@ class QCOProgram(Program):
         control-flow, and operation counts.
         """
 
+    @property
+    def qubits_initially_zero(self) -> bool:
+        """Whether compilation may assume that all program qubits start in zero.
+
+        Set this to False before optimizing a subcircuit for arbitrary inputs.
+        Copies and conversions between QC and QCO retain this setting. Changing
+        it cannot undo earlier optimizations.
+        """
+
+    @qubits_initially_zero.setter
+    def qubits_initially_zero(self, arg: bool, /) -> None: ...
     @property
     def parameters(self) -> list[str]:
         """Bindable input names in argument order. If no input is named, use current argument positions (arg0, arg1, etc.)."""

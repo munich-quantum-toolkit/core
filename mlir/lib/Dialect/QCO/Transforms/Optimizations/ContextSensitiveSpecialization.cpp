@@ -162,7 +162,9 @@ public:
   [[nodiscard]] State match(Value qubit, QubitStateMap needed) {
     while (qubit) {
       auto* defining = qubit.getDefiningOp();
-      if (isa_and_nonnull<AllocOp, ResetOp, qtensor::AllocOp>(defining)) {
+      if (isa_and_nonnull<ResetOp>(defining) ||
+          (isa_and_nonnull<AllocOp, qtensor::AllocOp>(defining) &&
+           !mqt::hasArbitraryQubitInputs(defining))) {
         for (auto [state, input] : llvm::zip_equal(ALL_STATES, needed)) {
           if (input == State::Zero) {
             return state;

@@ -914,8 +914,8 @@ def ReuseQubits : Pass<"reuse-qubits", "mlir::ModuleOp"> {
     the qubit earlier without inlining the helper.
 
     For other functions the pass considers scalar allocations and follows
-    their uses to find safe reuse points. Gate-set targets retain their
-    program qubits.
+    their uses to find safe reuse points. The pass skips gate-set targets
+    and programs with arbitrary qubit inputs.
 
     Before rewriting non-unitary functions, the pass summarizes the memory effects
     of unitary helpers and their transitive callees. Proven effect-free calls
@@ -1058,8 +1058,10 @@ def DecomposeMultiControlled
     The pass can borrow qubits defined before the gate and consumed after it
     in the same block, including provably occupied tensor slots. It uses them
     as ancilla qubits when this reduces estimated CX equivalents before routing.
-    It restores each ancilla's state and correlations. Allocations and
-    resets can establish that an ancilla starts in zero. The standalone pass
+    It restores each ancilla's state and correlations. By default, allocations
+    and resets establish that a qubit starts in zero. With
+    `mqt.arbitrary_qubit_inputs`, a program qubit needs a reset before the
+    pass can assume it is a clean ancilla. The standalone pass
     only borrows existing qubits. Before routing on an explicit topology,
     target compilation can also use spare sites for clean ancillas. Declared
     allocations must fit the target. Borrowing stops after placement.
@@ -1077,7 +1079,7 @@ def ContextSensitiveSpecialization
   let summary = "Specialize helpers for known qubit states and constant angles";
   let description = [{
     Suppose a helper applies a Z gate to its first argument. If the caller
-    passes a freshly allocated qubit, Z leaves its state `|0⟩` unchanged.
+    passes a qubit known to be in `|0⟩`, Z leaves its state unchanged.
     The pass gives that call a private copy of the helper with Z removed.
     Calls that pass an unknown state can still use the original helper.
 
@@ -1149,7 +1151,8 @@ def AuxiliaryQubitHoisting
     It starts with callees and skips recursion. This can move scratch
     through several levels toward the entry block required for mapping
     and QIR lowering. A module-wide budget limits how many extra call
-    operands it introduces. Gate-set targets retain their program qubits.
+    operands it introduces. Gate-set targets and programs with arbitrary
+    qubit inputs retain their program qubits.
   }];
 
   let dependentDialects = ["::mlir::func::FuncDialect",

@@ -176,8 +176,23 @@ entryFunc(const mlir::QCOProgram& program) {
 }
 
 template <class T>
-static void registerParameterBinding(nb::class_<T, mlir::Program>& binding) {
+static void registerProgramInputs(nb::class_<T, mlir::Program>& binding) {
   binding
+      .def_prop_rw(
+          "qubits_initially_zero",
+          [](const T& program) {
+            requireValid(program);
+            return program.qubitsInitiallyZero();
+          },
+          [](T& program, bool initiallyZero) {
+            requireValid(program);
+            program.setQubitsInitiallyZero(initiallyZero);
+          },
+          R"pb(Whether compilation may assume that all program qubits start in zero.
+
+Set this to False before optimizing a subcircuit for arbitrary inputs.
+Copies and conversions between QC and QCO retain this setting. Changing
+it cannot undo earlier optimizations.)pb")
       .def_prop_ro(
           "parameters",
           [](const T& program) {
@@ -246,6 +261,18 @@ without changing the program.
 
 Binding folds expressions using the bound values. Folding failures may
 leave the program modified. Use ``copy=True`` to preserve the input.)pb");
+}
+
+template <class Source>
+static auto
+bindOpenQASMImport(llvm::Expected<mlir::QCProgram> (*read)(Source)) {
+  return [read](Source source, bool initiallyZero) {
+    auto program = unwrap(read(source));
+    if (!initiallyZero) {
+      program.setQubitsInitiallyZero(false);
+    }
+    return program;
+  };
 }
 
 template <class T>
@@ -744,8 +771,10 @@ payloadForOutput(OutputFormat output) {
                       : bindings::qiskit::exportCircuit(std::move(qc));
     if (input.format == OutputFormat::Qiskit) {
       result.attr("name") = program.attr("name");
-      result.attr("metadata") = nb::module_::import_("copy").attr("deepcopy")(
-          program.attr("metadata"));
+      auto metadata = nb::cast<nb::dict>(nb::module_::import_("copy").attr(
+          "deepcopy")(program.attr("metadata")));
+      metadata.update(result.attr("metadata"));
+      result.attr("metadata") = std::move(metadata);
     }
     const bool qpy = selected == OutputFormat::QPY;
     auto artifact = qpy ? writeQPY(result) : std::move(result);
@@ -2020,12 +2049,16 @@ and nested modules.)pb")
 An explicit seed overrides all compiler randomness; None preserves pass defaults and custom pipeline seeds.)pb")
       .def(nb::init<std::optional<uint64_t>, bool, bool, mlir::MappingOptions,
                     std::optional<std::filesystem::path>, bool,
-                    std::optional<double>, bool>(),
+                    std::optional<double>, bool, bool>(),
            nb::kw_only(), "seed"_a = nb::none(), "enable_timing"_a = false,
            "enable_statistics"_a = false, "mapping"_a = mlir::MappingOptions{},
            "trace_file"_a = nb::none(), "verify"_a = false,
            "verification_tolerance"_a = nb::none(),
-           "preserve_unitary"_a = false)
+           "preserve_unitary"_a = false, "qubits_initially_zero"_a = true)
+      .def_rw("qubits_initially_zero",
+              &mlir::CompilationOptions::qubitsInitiallyZero,
+              "Set to False to retain arbitrary inputs on the resulting "
+              "program. True respects the program's existing setting.")
       .def_rw("preserve_unitary", &mlir::CompilationOptions::preserveUnitary,
               "Keep relative phases before measurement and reset during target "
               "compilation.")
@@ -2179,23 +2212,34 @@ Args:
 Returns:
     The QC program, ready for compilation or conversion to another format.)pb")
       .def_static("from_openqasm_str",
-                  bindResult(&mlir::QCProgram::fromOpenQASMString), "source"_a,
+                  bindOpenQASMImport(&mlir::QCProgram::fromOpenQASMString),
+                  "source"_a, nb::kw_only(), "qubits_initially_zero"_a = true,
                   R"pb(Translate supported OpenQASM to QC MLIR.
 
-Accepts versionless input and versions 2.0, 3.0, and 3.1.)pb")
+Accepts versionless input and versions 2.0, 3.0, and 3.1.
+Set ``qubits_initially_zero=False`` for arbitrary inputs.)pb")
       .def_static("from_openqasm_file",
-                  bindResult(&mlir::QCProgram::fromOpenQASMFile), "path"_a,
+                  bindOpenQASMImport(&mlir::QCProgram::fromOpenQASMFile),
+                  "path"_a, nb::kw_only(), "qubits_initially_zero"_a = true,
                   R"pb(Translate a supported OpenQASM file to QC MLIR.
 
-Accepts versionless input and versions 2.0, 3.0, and 3.1.)pb")
+Accepts versionless input and versions 2.0, 3.0, and 3.1.
+Set ``qubits_initially_zero=False`` for arbitrary inputs.)pb")
       .def_static(
           "from_qiskit",
-          [](const nb::handle circuit, const bool native) {
-            return bindings::qiskit::importCircuit(circuit, native);
+          [](const nb::handle circuit, const bool native,
+             const std::optional<bool> initiallyZero) {
+            auto program = bindings::qiskit::importCircuit(circuit, native);
+            if (initiallyZero.has_value()) {
+              program.setQubitsInitiallyZero(*initiallyZero);
+            }
+            return program;
           },
           "circuit"_a, nb::kw_only(), "native"_a = false,
+          "qubits_initially_zero"_a = nb::none(),
           nb::sig("def from_qiskit(circuit: qiskit.circuit.QuantumCircuit, *, "
-                  "native: bool = False) -> QCProgram"),
+                  "native: bool = False, qubits_initially_zero: bool | None = "
+                  "None) -> QCProgram"),
           R"pb(Translate a Qiskit {py:class}`~qiskit.circuit.QuantumCircuit` to QC MLIR.
 
 Args:
@@ -2203,7 +2247,11 @@ Args:
         metadata.
     native: Whether the circuit is already compiled for a device. Fixes circuit
         indices to device qubits and preserves gate names and operands without
-        importing definitions. The caller validates device support and placements.)pb")
+        importing definitions. The caller validates device support and placements.
+    qubits_initially_zero: Set to False for arbitrary inputs or True to assume
+        zero initialization. By default, respect a Boolean True in circuit
+        metadata under ``mqt.arbitrary_qubit_inputs`` and otherwise assume zero
+        initialization. An explicit argument overrides the metadata.)pb")
       .def_static(
           "from_pennylane", &bindings::pennylane::importCircuit, "tape"_a,
           nb::kw_only(), "wires"_a = nb::none(),
@@ -2282,7 +2330,8 @@ Args:
 
 The source is consumed, including when export fails. Set ``copy=True`` to preserve it.
 The exporter restores attached layout metadata when it is compatible with the
-selected target.
+selected target. For arbitrary inputs, it sets ``mqt.arbitrary_qubit_inputs``
+to True in the circuit metadata.
 
 Args:
     target: Select gate names and use static site IDs as physical qubit
@@ -2368,12 +2417,14 @@ partial changes; use ``copy()`` to preserve the input.)pb")
       .def("decompose_multi_controlled",
            bindAction(&mlir::QCOProgram::decomposeMultiControlled),
            nb::kw_only(), "min_qubits"_a = 3,
+           "options"_a = mlir::CompilationOptions{},
            R"pb(Clean up and decompose gates on at least min_qubits qubits.
 
 The cleanup keeps unused qubits available as ancillas. Supports controlled
 X/Y/Z/P/SWAP and RX/RY/RZ gates and qco.rccx. min_qubits must be at least 3.
 The pass borrows and restores ancilla qubits when this reduces the estimated
-entangling cost. It allocates no additional qubits.)pb")
+entangling cost. It allocates no additional qubits. Set
+``program.qubits_initially_zero=False`` before optimizing for arbitrary inputs.)pb")
       .def(
           "compile_for_target",
           [](mlir::QCOProgram& program,
@@ -2427,7 +2478,8 @@ Failures raise RuntimeError with the emitted MLIR diagnostics.)pb")
 
 The source is consumed, including when conversion or export fails. Set ``copy=True`` to preserve it.
 The exporter restores attached layout metadata when it is compatible with the
-selected target.
+selected target. For arbitrary inputs, it sets ``mqt.arbitrary_qubit_inputs``
+to True in the circuit metadata.
 
 Args:
     target: Select gate names and use static site IDs as physical qubit
@@ -2447,8 +2499,8 @@ The source is consumed even on failure. Set ``copy=True`` to preserve it.)pb");
 
   registerInspection(qcProgram);
   registerInspection(qcoProgram);
-  registerParameterBinding(qcProgram);
-  registerParameterBinding(qcoProgram);
+  registerProgramInputs(qcProgram);
+  registerProgramInputs(qcoProgram);
 
   auto jeffProgram = nb::class_<mlir::JeffProgram, mlir::Program>(
       m, "JeffProgram",

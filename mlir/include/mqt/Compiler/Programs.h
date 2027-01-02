@@ -192,9 +192,18 @@ struct IQMJSONProgram final {
   [[nodiscard]] llvm::Error write(const std::filesystem::path& path) const;
 };
 
-/// Shared queries for circuits in the QC and QCO dialects.
+/// Shared properties of circuits in the QC and QCO dialects.
 class QuantumProgram : public Program {
 public:
+  /// Whether compilation may assume that all program qubits start in zero.
+  [[nodiscard]] bool qubitsInitiallyZero() const;
+
+  /// Set the input assumption before optimization.
+  ///
+  /// Set to false for arbitrary inputs. Copies and conversions between QC and
+  /// QCO retain the setting. Changing it cannot undo earlier optimizations.
+  void setQubitsInitiallyZero(bool initiallyZero);
+
   /// Inspect quantum resources and static IR statistics.
   ///
   /// Returns circuit depth, resource information, and operation counts.
@@ -412,7 +421,10 @@ public:
   /// Phase and rotation angles may be constants or runtime values.
   /// @p minQubits must be at least 3. The pass borrows and restores ancilla
   /// qubits when this reduces the estimated entangling cost.
-  [[nodiscard]] LogicalResult decomposeMultiControlled(uint64_t minQubits = 3);
+  /// Call setQubitsInitiallyZero(false) before optimizing for arbitrary inputs.
+  [[nodiscard]] LogicalResult
+  decomposeMultiControlled(uint64_t minQubits = 3,
+                           const CompilationOptions& options = {});
 
   /// Compile for a target and attach layout metadata when possible.
   ///

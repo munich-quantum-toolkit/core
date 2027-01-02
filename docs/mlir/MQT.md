@@ -50,6 +50,16 @@ pass-local seeds, including passes on nested modules. An outer override takes
 precedence. The driver restores the original attribute after compilation; crash
 reproducers retain the effective value as input metadata.
 
+## Qubit inputs
+
+The unit attribute `mqt.arbitrary_qubit_inputs` on a module tells passes to
+treat program qubits as having unknown initial states. Setting
+`qubits_initially_zero=False` on a QC or QCO program adds this attribute. Nested
+pipelines inherit the restriction. Copies, conversions between QC and QCO, MLIR
+files, and crash reproducers retain the attribute. A successful compilation with
+`CompilationOptions(qubits_initially_zero=False)` also records it on the
+resulting program.
+
 ## Staged target compilation
 
 `mqt.target_env` holds the physical target and payload specification. When

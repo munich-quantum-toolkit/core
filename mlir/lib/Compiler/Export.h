@@ -36,8 +36,7 @@ template <typename... Ops> bool mayContain(ModuleOp input) {
 
 /// Label allocated program qubits before untargeted optimization removes idle
 /// wires.
-[[nodiscard]] LogicalResult recordSourceQubitLayout(ModuleOp moduleOp,
-                                                    size_t maxQubits);
+[[nodiscard]] LogicalResult recordSourceQubitLayout(ModuleOp moduleOp);
 
 /// Compile for export. The caller joins cleanup before releasing the IR
 /// context.

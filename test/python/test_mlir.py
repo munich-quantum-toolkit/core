@@ -281,6 +281,22 @@ def test_openqasm_import_versions(version_header: str, tmp_path: Path) -> None:
         assert compile_program(program, output=OutputFormat.QCO).is_valid
 
 
+def test_openqasm_qubit_inputs(tmp_path: Path) -> None:
+    """Set the input assumption on import and change it on either program type."""
+    path = tmp_path / "program.qasm"
+    path.write_text(QASM_STRING, encoding="utf-8")
+    for program in (
+        QCProgram.from_openqasm_str(QASM_STRING, qubits_initially_zero=False),
+        QCProgram.from_openqasm_file(path, qubits_initially_zero=False),
+    ):
+        assert not program.qubits_initially_zero
+        program.qubits_initially_zero = True
+        qco = program.to_qco()
+        assert qco.qubits_initially_zero
+        qco.qubits_initially_zero = False
+        assert not qco.to_qc().qubits_initially_zero
+
+
 def test_compile_program_rejects_unsupported_file(tmp_path: Path) -> None:
     """Reject an existing file with an unsupported extension."""
     path = tmp_path / "program.txt"
@@ -2402,6 +2418,10 @@ def test_program_inspection(*, qco: bool) -> None:
     for query in ("inspect", "operation_counts"):
         with pytest.raises(RuntimeError, match="consumed"):
             getattr(program, query)()
+    with pytest.raises(RuntimeError, match="consumed"):
+        _ = program.qubits_initially_zero
+    with pytest.raises(RuntimeError, match="consumed"):
+        program.qubits_initially_zero = False
 
 
 @requires_qiskit_translation

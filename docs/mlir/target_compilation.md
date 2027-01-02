@@ -96,11 +96,15 @@ routing on supported devices.
 
 ### Unused qubits
 
-Device compilation removes unused qubits before checking whether the program
-fits on the device. For custom pipelines, `remove-unused-qubits` removes unused
-allocation/release pairs, and the QC and QTensor register-shrinking passes
-remove unused slots. Canonicalization alone retains allocations. A gate-set
-target retains the program's qubits because no device placement is requested.
+By default, device compilation removes unused qubits before checking whether the
+program fits on the device. When the program or compilation options specify
+`qubits_initially_zero=False`, placement requires fixed-width qubit registers
+and enough device sites for every program qubit, including idle inputs.
+
+For custom pipelines, `remove-unused-qubits` removes unused allocation/release
+pairs, and the QC and QTensor register-shrinking passes remove unused slots.
+Canonicalization alone retains allocations. A gate-set target retains the
+program's qubits because no device placement is requested.
 
 ### Choose a format
 
@@ -241,11 +245,14 @@ if it improves at least one of the one-qubit count, two-qubit count, two-qubit
 depth and total depth without increasing any of them.
 
 Controlled-gate decomposition can borrow allocated qubits as ancillas when this
-reduces the estimated cost of entangling gates. It restores their states and
-correlations. Before routing on an explicit topology, the compiler can also use
-spare sites for clean {term}`ancillas <ancilla>`. These qubits start and end in
-the zero state, so successive loops and branches can reuse them. The layout
-counts borrowed program qubits as inputs and excludes the extra ancillas.
+reduces the estimated cost of entangling gates. To compile for
+[arbitrary input states](mqt_compiler_collection.md#run-passes-explicitly), set
+`qubits_initially_zero=False`. This prevents the compiler from assuming that an
+idle program qubit is a clean ancilla. Before routing on an explicit topology,
+the compiler can also use spare sites for clean {term}`ancillas <ancilla>`.
+These qubits start and end in the zero state, so successive loops and branches
+can reuse them. The layout counts borrowed program qubits as inputs and excludes
+the extra ancillas.
 
 For controlled rotations, the compiler stops at three controls because another
 step would cost more CX gates than it saves. A controlled X can use a balanced

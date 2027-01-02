@@ -315,9 +315,10 @@ up to 64 bits.
 
 Input validation leaves the program unchanged on failure. Binding folds
 expressions using the supplied values and preserves remaining inputs, including
-unused ones. Folding failures may leave the program modified; bind a copy to
-preserve the original. Bind array inputs before OpenQASM export; QIR requires
-all parameters to be bound.
+unused ones. It makes no assumptions about the initial states of program qubits.
+Folding failures may leave the program modified, so bind a copy to preserve the
+original. Bind array inputs before OpenQASM export. QIR requires all parameters
+to be bound.
 
 ## Select an output format
 
@@ -563,12 +564,43 @@ mqt-core compile input.qasm \
   --pass-pipeline='decompose-multi-controlled{min-qubits=4},mqt-qco-default'
 ```
 
-The in-place `decompose_multi_controlled()` method includes preparation that
-keeps unused qubits available as ancillas. A decomposition that borrows clean
-ancillas can differ on inputs where those qubits start in state $|1\rangle$. If
-you know which inputs start in zero, specify them with `zero_inputs` in the
-[standalone verifier](../dd_package.md#verify-a-compiled-program). The
-compiler's `--verify` checks all inputs.
+By default, the compiler assumes that allocated program qubits start in
+$|0\rangle$. For example, `decompose_multi_controlled()` can borrow an idle
+qubit as a clean ancilla. If you then run the compiled circuit on a state where
+that qubit starts in $|1\rangle$, the result can change.
+
+For a subcircuit that accepts arbitrary inputs, set
+`qubits_initially_zero=False` on import or set
+`program.qubits_initially_zero = False` before the first optimization. This
+keeps idle program qubits and lets the compiler borrow them only if it can
+restore their state and correlations for every input. An explicit reset still
+establishes a known zero.
+
+```{code-cell} ipython3
+block = QCProgram.from_openqasm_str(
+    'OPENQASM 3; include "stdgates.inc"; qubit[5] q; ctrl(3) @ sx q[0], q[1], q[2], q[3];',
+    qubits_initially_zero=False,
+).to_qco()
+block.decompose_multi_controlled()
+block.cleanup()
+assert not block.qubits_initially_zero
+assert block.inspect().num_qubits == 5
+```
+
+Copies, conversions between QC and QCO, and MLIR files retain the setting.
+[Qiskit and QPY](qiskit.md#compiler-targets) carry it in circuit metadata. Set
+it again when importing OpenQASM. Changing it later cannot undo earlier
+optimizations. When compiling an external circuit directly, pass
+`options=CompilationOptions(qubits_initially_zero=False)` to `compile_program`.
+The resulting QC or QCO program retains the setting. Default options respect the
+program's input assumption.
+
+In C++, call `program.setQubitsInitiallyZero(false)` or set
+`CompilationOptions::qubitsInitiallyZero` to `false`. On the command line, pass
+`--qubits-initially-zero=false`. The compiler's `--verify` checks all program
+inputs regardless of this setting. To check a circuit with selected inputs fixed
+to zero, use `zero_inputs` in the
+[standalone verifier](../dd_package.md#verify-a-compiled-program).
 
 You can also pass a pipeline to `compile_program`.
 

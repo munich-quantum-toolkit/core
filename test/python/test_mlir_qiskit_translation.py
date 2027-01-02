@@ -6093,6 +6093,53 @@ def test_native_import_bounds_control_flow_expansion() -> None:
         QCProgram.from_qiskit(nested([0, 2, *range(3, 41)]), native=True)
 
 
+def test_decompose_with_arbitrary_qubit_inputs() -> None:
+    """An idle input can be entangled with the qubits of a controlled gate."""
+    circuit = QuantumCircuit(5)
+    circuit.append(library.C3SXGate(), range(4))
+    program = QCProgram.from_qiskit(circuit, qubits_initially_zero=False).to_qco()
+    program.run_pass_pipeline("decompose-multi-controlled")
+    decomposed = program.to_qiskit(copy=True)
+    assert not program.qubits_initially_zero
+    assert all(inst.operation.num_qubits <= 2 for inst in decomposed.data)
+    np.testing.assert_allclose(Operator(decomposed).data, Operator(circuit).data, atol=1e-12, rtol=0)
+
+    reimported = QCProgram.from_qiskit(decomposed)
+    assert not reimported.qubits_initially_zero
+    optimized = compile_program(reimported, output=OutputFormat.QISKIT)
+    assert Operator(optimized).equiv(Operator(circuit))
+
+    target = Target(num_qubits=5)
+    target.add_instruction(library.UGate(Parameter("theta"), Parameter("phi"), Parameter("lam")))
+    target.add_instruction(library.CZGate(), dict.fromkeys((i, i + 1) for i in range(4)))
+    options = CompilationOptions(qubits_initially_zero=False, verify=True)
+    compiled = compile_program(circuit, target=target, output=OutputFormat.QISKIT, options=options)
+    assert not QCProgram.from_qiskit(compiled).qubits_initially_zero
+    assert Operator.from_circuit(compiled).equiv(Operator(circuit))
+
+
+def test_arbitrary_input_metadata() -> None:
+    """Keep arbitrary inputs through QPY and recompilation without changing caller metadata."""
+    key = "mqt.arbitrary_qubit_inputs"
+    circuit = QuantumCircuit(2, metadata={"labels": ["source"]})
+    circuit.h(0)
+    options = CompilationOptions(qubits_initially_zero=False)
+    payload = compile_program(circuit, output=OutputFormat.QPY, options=options)
+    (restored,) = qpy.load(BytesIO(payload))
+    assert circuit.metadata == {"labels": ["source"]}
+    assert restored.metadata == {"labels": ["source"], key: True}
+    optimized = compile_program(restored, output=OutputFormat.QISKIT)
+    assert optimized.num_qubits == 2
+    assert optimized.metadata == restored.metadata
+
+    override = QCProgram.from_qiskit(restored, qubits_initially_zero=True)
+    assert override.qubits_initially_zero
+    assert key not in override.to_qiskit().metadata
+    assert restored.metadata[key] is True
+    restored.metadata[key] = "false"
+    assert QCProgram.from_qiskit(restored).qubits_initially_zero
+
+
 def test_preserve_unitary_before_readout() -> None:
     """Standalone synthesis and opt-in compilation preserve coherent reuse."""
     target = Target(num_qubits=2)

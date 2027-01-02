@@ -1005,9 +1005,11 @@ static std::optional<bool> ancillaState(Value value,
   while (true) {
     auto* definition = value.getDefiningOp();
     if (!slot) {
-      if (value.getDefiningOp<AllocOp>() || value.getDefiningOp<ResetOp>() ||
-          restoredZeros.contains(value)) {
+      if (value.getDefiningOp<ResetOp>() || restoredZeros.contains(value)) {
         return true;
+      }
+      if (value.getDefiningOp<AllocOp>()) {
+        return !mqt::hasArbitraryQubitInputs(definition);
       }
       if (auto extract = dyn_cast_or_null<qtensor::ExtractOp>(definition)) {
         slot = getConstantIntValue(extract.getIndex());
@@ -1039,7 +1041,7 @@ static std::optional<bool> ancillaState(Value value,
         value = insert.getDest();
       }
     } else if (isa<qtensor::AllocOp>(definition)) {
-      return true;
+      return !mqt::hasArbitraryQubitInputs(definition);
     } else if (auto elements = dyn_cast<qtensor::FromElementsOp>(definition)) {
       value = elements.getElements()[*slot];
       slot.reset();
@@ -1087,11 +1089,12 @@ ancillaSlots(Value tensor, size_t limit, const DenseSet<Value>& restoredZeros) {
       if (isa<qtensor::AllocOp>(definition)) {
         const auto size =
             cast<RankedTensorType>(tensor.getType()).getDimSize(0);
-        size_t clean = 0;
-        for (int64_t index = 0; index < size && clean < limit; ++index) {
+        const bool clean = !mqt::hasArbitraryQubitInputs(definition);
+        size_t count = 0;
+        for (int64_t index = 0; index < size && count < limit; ++index) {
           if (!touched.contains(index)) {
-            remember(index, true);
-            ++clean;
+            remember(index, clean);
+            ++count;
           }
         }
       } else if (auto elements =
@@ -2571,6 +2574,8 @@ static LogicalResult supplyAncillas(ModuleOp moduleOp, ArrayRef<CtrlOp> gates,
     alloc->setAttr(mqt::kSourceQubitIndicesAttr,
                    rewriter.getDenseI64ArrayAttr({next++}));
     wires.push_back(alloc);
+    // Spare sites start in zero regardless of the program input state.
+    restoredZeros.insert(alloc.getResult());
   }
   moduleOp->setAttr(mqt::kSourceQubitCountAttr,
                     rewriter.getI64IntegerAttr(next));

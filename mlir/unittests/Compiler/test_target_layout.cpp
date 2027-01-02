@@ -600,7 +600,59 @@ TEST_F(CompilerPipelineTest, ReusesHelperScratchAcrossIterations) {
   EXPECT_EQ(counts->begin()->first, "1");
 }
 
-TEST_F(CompilerPipelineTest, RestoresCleanAncillasAcrossIterations) {
+TEST_F(CompilerPipelineTest, UntargetedVerificationRespectsItsQubitLimit) {
+  const auto width = qco::VerificationLimits{}.maxQubits + 1;
+  auto qc = llvm::cantFail(QCProgram::fromOpenQASMString(
+      "OPENQASM 3; include \"stdgates.inc\"; qubit[" + std::to_string(width) +
+      "] q; x q[0];"));
+  qc.setQubitsInitiallyZero(false);
+  auto result = runDefaultPipeline(std::move(qc), ProgramFormat::QCOOptimized,
+                                   std::nullopt, {.verify = true});
+  ASSERT_FALSE(result);
+  const auto error = llvm::toString(result.takeError());
+  EXPECT_TRUE(StringRef(error).contains(
+      "compilation verification failed: inconclusive"))
+      << error;
+}
+
+TEST_F(CompilerPipelineTest, RejectsUnknownInputWidthBeforePlacement) {
+  auto program = QCOProgram::fromMLIRString(R"mlir(module {
+    func.func @main(%n: index) attributes {mqt.entry_point} {
+      %q = qtensor.alloc(%n) : tensor<?x!qco.qubit>
+      qtensor.dealloc %q : tensor<?x!qco.qubit>
+      return
+    }
+  })mlir");
+  MQT_ASSERT_SUCCESS(program);
+  program->setQubitsInitiallyZero(false);
+  auto result =
+      runDefaultPipeline(std::move(*program), ProgramFormat::QCOOptimized,
+                         TargetEnvironment(makeSparseUCZTarget(false),
+                                           makePayloadSpecification()));
+  ASSERT_FALSE(result);
+  const auto error = llvm::toString(result.takeError());
+  EXPECT_TRUE(StringRef(error).contains("fixed-width qubit registers"))
+      << error;
+}
+
+TEST_F(CompilerPipelineTest, KeepsIdleInputsOutsideTheInteractionGraph) {
+  // Only sites 0 and 1 support CZ. Site 2 must still hold the idle input.
+  using Capability = CompilerTarget::OperationCapability;
+  const auto target = llvm::cantFail(CompilerTarget::create(
+      3, CompilerTarget::Connectivity::fromCouplings({{0, 1}, {1, 2}}),
+      CompilerTarget::NativeOperations::fromOperations({
+          llvm::cantFail(Capability::create("u", 1, 3)),
+          llvm::cantFail(Capability::create(
+              "cz", 2, 0,
+              {llvm::cantFail(CompilerTarget::SiteTuple::create({0, 1}))})),
+      })));
+  checkNativeCircuit(
+      R"(OPENQASM 3; include "stdgates.inc"; qubit[3] q; cz q[0], q[1];)",
+      TargetEnvironment(target, makePayloadSpecification()),
+      {.qubitsInitiallyZero = false}, 1, 1);
+}
+
+TEST_F(CompilerPipelineTest, RestoresCleanAncillasOnSpareSites) {
   using Capability = CompilerTarget::OperationCapability;
   const auto environment = [](size_t count) {
     SmallVector<CompilerTarget::Coupling> edges;
@@ -618,6 +670,23 @@ TEST_F(CompilerPipelineTest, RestoresCleanAncillasAcrossIterations) {
         llvm::cantFail(PayloadSpecification::forProgramFormat(
             ProgramFormat::QIRAdaptive)));
   };
+  // The fifth input needs a site of its own. Only the sixth site is clean.
+  constexpr auto c3sx = R"(OPENQASM 3; include "stdgates.inc";
+    qubit[5] q; ctrl(3) @ sx q[0], q[1], q[2], q[3];
+  )";
+  const CompilationOptions options{
+      .seed = 1,
+      .mapping = {.trials = 8},
+      .qubitsInitiallyZero = false,
+  };
+  auto tooSmall =
+      runDefaultPipeline(llvm::cantFail(QCProgram::fromOpenQASMString(c3sx)),
+                         ProgramFormat::QCOOptimized, environment(4), options);
+  ASSERT_FALSE(tooSmall);
+  const auto error = llvm::toString(tooSmall.takeError());
+  EXPECT_TRUE(StringRef(error).contains("target site count")) << error;
+  checkNativeCircuit(c3sx, environment(6), options, 16, 16);
+
   auto input = QCProgram::fromOpenQASMString(R"(
     OPENQASM 3; include "stdgates.inc";
     qubit[5] q;

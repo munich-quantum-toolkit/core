@@ -1143,8 +1143,12 @@ TEST_F(CompilerPipelineTest, FailedRunKeepsReproducerAndTraceAndRestoresSeed) {
   ASSERT_FALSE(llvm::sys::fs::createTemporaryFile("mqt-action-profile", "json",
                                                   tracePath));
   const llvm::FileRemover traceCleanup(tracePath);
-  EXPECT_TRUE(failed(runWithCompilationOptions(
-      pm, moduleOp, {.seed = 9876, .traceFile = tracePath.str().str()})));
+  EXPECT_TRUE(
+      failed(runWithCompilationOptions(pm, moduleOp,
+                                       {.seed = 9876,
+                                        .traceFile = tracePath.str().str(),
+                                        .qubitsInitiallyZero = false})));
+  EXPECT_TRUE(source->qubitsInitiallyZero());
   EXPECT_EQ(moduleOp->getAttr(COMPILATION_SEED_ATTR), previousSeed);
   EXPECT_FALSE(moduleOp.getContext()->hasActionHandler());
   auto reproducer = llvm::MemoryBuffer::getFile(path);
@@ -1714,6 +1718,50 @@ TEST_F(CompilerPipelineTest, DecompositionEntryPointsPreserveFullUnitary) {
     });
     expectFullUnitaryEqual(reference->module(), program.module(), 4);
   }
+}
+
+TEST_F(CompilerPipelineTest, ArbitraryInputsSurviveOptimization) {
+  auto qc = value(QCProgram::fromOpenQASMString(R"(
+    OPENQASM 3; include "stdgates.inc";
+    gate mark a { z a; }
+    qubit[3] q; qubit target; qubit idle;
+    mark q[0];
+    ctrl(3) @ x q[0], q[1], q[2], target;
+  )"));
+  auto reference = value(qc.copy().intoQCO());
+  auto imported =
+      value(runDefaultPipeline(qc.copy(), ProgramFormat::QCImport, std::nullopt,
+                               {.qubitsInitiallyZero = false}));
+  EXPECT_TRUE(qc.qubitsInitiallyZero());
+  auto& input = std::get<QCProgram>(imported);
+  EXPECT_FALSE(input.qubitsInitiallyZero());
+  auto program = value(input.copy().intoQCO());
+  ASSERT_TRUE(succeeded(program.cleanup()));
+  ASSERT_TRUE(succeeded(program.runPassPipeline(
+      "quantum-context-sensitive-specialization,decompose-multi-controlled,"
+      "reuse-qubits,remove-unused-qubits")));
+  EXPECT_FALSE(program.qubitsInitiallyZero());
+  expectFullUnitaryEqual(reference.module(), program.module(), 5);
+  auto restored = value(QCOProgram::fromMLIRString(program.str()));
+  EXPECT_FALSE(value(std::move(restored).intoQC()).qubitsInitiallyZero());
+}
+
+TEST_F(CompilerPipelineTest, ArbitraryInputsNeedExplicitResets) {
+  auto qc = value(QCProgram::fromOpenQASMString(R"(
+    OPENQASM 3; include "stdgates.inc"; input float theta;
+    qubit a; qubit[2] b; reset a; reset b[1]; rx(theta) b[0];
+  )"));
+  auto program = value(std::move(qc).intoQCO());
+  ASSERT_TRUE(succeeded(
+      program.runPassPipeline("canonicalize", {.qubitsInitiallyZero = false})));
+  EXPECT_FALSE(program.qubitsInitiallyZero());
+  EXPECT_EQ(program.operationCounts()["qco.reset"], 2U);
+  ASSERT_TRUE(succeeded(program.bindParameters({{"theta", 0.5}})));
+  ASSERT_TRUE(succeeded(program.runPassPipeline("canonicalize")));
+  EXPECT_EQ(program.operationCounts()["qco.reset"], 2U);
+  program.setQubitsInitiallyZero(true);
+  ASSERT_TRUE(succeeded(program.runPassPipeline("canonicalize")));
+  EXPECT_EQ(program.operationCounts()["qco.reset"], 0U);
 }
 
 TEST(ProgramSerialization, PreservesRegisterWidth) {

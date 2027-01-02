@@ -24,7 +24,6 @@
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
-#include "mqt/Dialect/QCO/Utils/Verification.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 #include "mqt/Dialect/QTensor/Transforms/Passes.h"
 #include "mqt/Support/Passes.h"
@@ -189,7 +188,9 @@ LogicalResult QCOProgram::runPassPipeline(std::string_view pipeline,
   return qco::verifyLinearity(module());
 }
 
-LogicalResult QCOProgram::decomposeMultiControlled(uint64_t minQubits) {
+LogicalResult
+QCOProgram::decomposeMultiControlled(uint64_t minQubits,
+                                     const CompilationOptions& options) {
   return runQCOTransformPasses(
       module(),
       [minQubits](OpPassManager& pm) {
@@ -198,7 +199,7 @@ LogicalResult QCOProgram::decomposeMultiControlled(uint64_t minQubits) {
         pm.addPass(
             qco::createDecomposeMultiControlled({.minQubits = minQubits}));
       },
-      "failed to decompose multi-controlled gates");
+      "failed to decompose multi-controlled gates", options);
 }
 
 LogicalResult QCOProgram::compileForTarget(const TargetEnvironment& environment,
@@ -537,7 +538,11 @@ runDefaultPipelineImpl(CompilerInput program, ProgramFormat output,
                        OpPassManager& pipeline, bool recordLayout,
                        const CompilationOptions& options) {
   if (output == ProgramFormat::QCImport) {
-    return CompilerProgram(std::move(std::get<QCProgram>(program)));
+    auto& qc = std::get<QCProgram>(program);
+    if (!options.qubitsInitiallyZero) {
+      qc.setQubitsInitiallyZero(false);
+    }
+    return CompilerProgram(std::move(qc));
   }
   const bool openQASMOutput =
       output == ProgramFormat::OpenQASM2 || output == ProgramFormat::OpenQASM3;
@@ -570,8 +575,7 @@ runDefaultPipelineImpl(CompilerInput program, ProgramFormat output,
     // an idle wire between active wires, so label the slots before cleanup.
     if (recordLayout && !moduleOp->hasAttr(mqt::kLayoutAttr) &&
         !moduleOp->hasAttr(mqt::kSourceQubitCountAttr)) {
-      if (failed(recordSourceQubitLayout(
-              moduleOp, qco::VerificationOptions{}.limits.maxQubits))) {
+      if (failed(recordSourceQubitLayout(moduleOp))) {
         return failure();
       }
       tagged = moduleOp->hasAttr(mqt::kSourceQubitCountAttr);

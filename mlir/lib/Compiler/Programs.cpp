@@ -301,6 +301,18 @@ Program::Storage Program::releaseStorage() && {
   return std::move(storage_);
 }
 
+bool QuantumProgram::qubitsInitiallyZero() const {
+  return !mqt::hasArbitraryQubitInputs(module());
+}
+
+void QuantumProgram::setQubitsInitiallyZero(const bool initiallyZero) {
+  if (initiallyZero) {
+    module()->removeAttr(mqt::ARBITRARY_QUBIT_INPUTS_ATTR);
+  } else {
+    mqt::markArbitraryQubitInputs(module());
+  }
+}
+
 static Error writeTextProgram(StringRef source,
                               const std::filesystem::path& path,
                               StringRef format) {

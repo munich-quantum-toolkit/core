@@ -584,6 +584,7 @@ mqt\.core\.mlir\.CompilationOptions\.__init__$:
         verify: bool = False,
         verification_tolerance: float | None = None,
         preserve_unitary: bool = False,
+        qubits_initially_zero: bool = True,
     ) -> None: ...
 
 mqt\.core\.mlir\.CompilationOptions\.trace_file$:
@@ -603,7 +604,7 @@ mqt\.core\.mlir\.(QCProgram|QCOProgram)\.from_mlir_file$:
 mqt\.core\.mlir\.QCProgram\.from_openqasm_file$:
     \import os
     @staticmethod
-    def from_openqasm_file(path: str | bytes | os.PathLike[str | bytes]) -> QCProgram:
+    def from_openqasm_file(path: str | bytes | os.PathLike[str | bytes], *, qubits_initially_zero: bool = True) -> QCProgram:
         \doc
 
 mqt\.core\.mlir\.JeffProgram\.from_file$:

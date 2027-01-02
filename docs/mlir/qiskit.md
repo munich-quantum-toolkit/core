@@ -55,8 +55,35 @@ and advertised standard control flow. The default result is a `QuantumCircuit`
 with device qubits; its layout records placement and routing of program input
 qubits. An explicit `output` selects another compiler representation. Omit
 `target` for target-independent optimization, which preserves the input's
-program family and may remove idle qubits. See the
+program family and may remove idle qubits. For a subcircuit that must accept
+[arbitrary input states](mqt_compiler_collection.md#run-passes-explicitly), pass
+`options=CompilationOptions(qubits_initially_zero=False)` to `compile_program`.
+See the
 [Qiskit example](mqt_compiler_collection.md#use-qiskit-circuits-directly).
+
+For several passes, set the input assumption once when importing the circuit.
+
+```python
+from mqt.core.mlir import QCProgram
+
+program = QCProgram.from_qiskit(circuit, qubits_initially_zero=False).to_qco()
+program.run_pass_pipeline("decompose-multi-controlled")
+result = program.to_qiskit(copy=True)
+restored = QCProgram.from_qiskit(result)
+assert not restored.qubits_initially_zero
+```
+
+You can bind parameters or simulate `result` directly. With `copy=True`, you can
+also keep running passes on `program`. For arbitrary inputs, MQT Core sets
+`result.metadata["mqt.arbitrary_qubit_inputs"] = True` on Qiskit and QPY export.
+Both `from_qiskit` and `compile_program` recognize this marker. An explicit
+`qubits_initially_zero` argument to `from_qiskit` overrides it.
+
+Qiskit preserves the marker through transpilation and QPY serialization. Its
+transpiler ignores the marker when choosing optimizations, so use
+`transpile(result, qubits_initially_zero=False)` for arbitrary inputs. OpenQASM
+and tools that discard circuit metadata lose the marker. In that case, set
+`qubits_initially_zero=False` again on import.
 
 For explicit compiler pipelines or repeated compilation,
 {py:meth}`~mqt.core.mlir.CompilerTarget.from_qiskit` creates an independent

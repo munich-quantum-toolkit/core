@@ -26,6 +26,7 @@
 #include "mqt/Dialect/QCO/Transforms/Mapping/Mapping.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
+#include "mqt/Dialect/QCO/Utils/VerificationTypes.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 #include "mqt/Dialect/QTensor/Transforms/Passes.h"
 #include "mqt/Support/Passes.h"
@@ -297,6 +298,7 @@ createRoutingTarget(ModuleOp moduleOp, const CompilerTarget& physical) {
   if (onlyLinks && capacity < physical.numSites() &&
       !fitsPlacement(entry.front(), capacity, /*compact=*/false) &&
       (moduleOp->hasAttr(mqt::kLayoutAttr) ||
+       mqt::hasArbitraryQubitInputs(moduleOp) ||
        !fitsPlacement(entry.front(), capacity, /*compact=*/true))) {
     return std::nullopt;
   }
@@ -340,8 +342,8 @@ attachRoutingTarget(ModuleOp moduleOp,
 
 /// Retain source order before cleanup removes idle inputs or shrinks tensors.
 static LogicalResult
-prepareLayout(ModuleOp moduleOp, size_t maxQubits, func::FuncOp entry,
-              ArrayRef<Operation*> roots,
+prepareLayout(ModuleOp moduleOp, std::optional<size_t> siteCount,
+              func::FuncOp entry, ArrayRef<Operation*> roots,
               std::optional<size_t> firstAncilla = std::nullopt) {
   const auto skip = [&] {
     moduleOp->removeAttr(mqt::kSourceQubitCountAttr);
@@ -351,6 +353,9 @@ prepareLayout(ModuleOp moduleOp, size_t maxQubits, func::FuncOp entry,
       llvm::any_of(entry.getArgumentTypes(), qco::isLinearQubitType)) {
     return skip();
   }
+  // Untargeted verification can skip labels above its own resource limit.
+  const auto maxQubits =
+      siteCount.value_or(qco::VerificationLimits{}.maxQubits);
   SmallVector<size_t> sizes;
   size_t count = 0;
   for (auto* op : roots) {
@@ -364,6 +369,16 @@ prepareLayout(ModuleOp moduleOp, size_t maxQubits, func::FuncOp entry,
     auto tensor = dyn_cast<qtensor::AllocOp>(op);
     const auto size = tensor ? getConstantIntValue(tensor.getSize()) : 1;
     if (!size || *size <= 0 || std::cmp_greater(*size, maxQubits - count)) {
+      // Without a layout, placement counts only the extracted tensor slots.
+      if (siteCount && mqt::hasArbitraryQubitInputs(moduleOp)) {
+        if (!size) {
+          return op->emitError("device placement for arbitrary inputs requires "
+                               "fixed-width qubit registers");
+        }
+        return op->emitError()
+               << "requires more program qubits than the target site count of "
+               << maxQubits;
+      }
       return skip();
     }
     sizes.push_back(static_cast<size_t>(*size));
@@ -396,7 +411,7 @@ prepareLayout(ModuleOp moduleOp, size_t maxQubits, func::FuncOp entry,
   return success();
 }
 
-LogicalResult recordSourceQubitLayout(ModuleOp moduleOp, size_t maxQubits) {
+LogicalResult recordSourceQubitLayout(ModuleOp moduleOp) {
   SmallVector<Operation*> roots;
   moduleOp.walk([&](Operation* op) {
     if (isa<qco::AllocOp, qtensor::AllocOp>(op) ||
@@ -404,7 +419,7 @@ LogicalResult recordSourceQubitLayout(ModuleOp moduleOp, size_t maxQubits) {
       roots.push_back(op);
     }
   });
-  return prepareLayout(moduleOp, maxQubits, mqt::getEntryPoint(moduleOp),
+  return prepareLayout(moduleOp, std::nullopt, mqt::getEntryPoint(moduleOp),
                        roots);
 }
 
@@ -1137,7 +1152,7 @@ void CompileForTargetPass::Search::populateOptimizations(OpPassManager& pm,
     }
     pm.addPass(qco::createLegalizeControlFlow());
   }
-  // Borrow before placement while allocations still prove clean states.
+  // Borrow before placement while the pass can still choose the wires.
   if ((!features.simple || features.multiControlledX) &&
       !needsSitesForDecomposition(target)) {
     // Reversed controls receive only one routing attempt.
