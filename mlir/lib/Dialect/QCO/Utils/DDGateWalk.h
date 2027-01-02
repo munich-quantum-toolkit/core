@@ -102,10 +102,12 @@ struct GateWalk {
   function_ref<LogicalResult(ArrayRef<DDWireRoot>)> initialize;
   /// An empty selection observes all returned bits.
   ReadoutSelection observed;
-  /// Opt into terminal readout and receive the returned classical bits.
-  SmallVectorImpl<DDReadoutBit>* readout;
+  /// Receive the returned classical bits when verifying terminal readout.
+  SmallVectorImpl<DDReadoutBit>* readout = nullptr;
   size_t steps = 0;
   bool interrupted = false;
+  /// Gate inspection allows terminal measurements without decoding outputs.
+  bool deferMeasurements = readout != nullptr;
 
   LogicalResult step(Operation* op);
   LogicalResult run(func::FuncOp func, const DDArgumentBindings& bindings);

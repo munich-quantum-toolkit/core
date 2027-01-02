@@ -91,10 +91,13 @@ TEST(GenerateProgramTest, VQEAnsatzEntanglesInCircuitOrder) {
     const auto counts = value(
         mlir::qco::sample(mlir::mqt::getEntryPoint(program.module()), 1, 17));
     EXPECT_EQ(counts, (Counts{{outcome, 1}}));
-    ASSERT_TRUE(mlir::succeeded(
-        program.runPassPipeline("func.func(quantum-loop-unroll)")));
-    ASSERT_TRUE(mlir::succeeded(program.cleanup()));
-    EXPECT_EQ(program.inspect().gateCounts.at("cx"), cnots);
+    const auto info = program.inspect();
+    EXPECT_EQ(info.numGates - info.numSingleQubitGates,
+              info.gateCounts.at("cx"));
+    EXPECT_EQ(value(mlir::qco::inspectGates(
+                        mlir::mqt::getEntryPoint(program.module())))
+                  .numMultiQubitGates,
+              cnots);
   };
   // Starting from |1001>, full and reverse linear give the same state
   // but represent different routing workloads.

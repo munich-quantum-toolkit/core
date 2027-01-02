@@ -29,6 +29,7 @@
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/Dialect/QCO/Utils/Verification.h"
+#include "mqt/Dialect/QCO/Utils/VerificationTypes.h"
 #include "mqt/Dialect/QIR/Utils/QIRProfile.h"
 #include "qdmi/Parameters.hpp"
 #include "qdmi/QDMI.hpp"
@@ -2460,6 +2461,41 @@ The source is consumed even on failure. Set ``copy=True`` to preserve it.)pb");
 
   registerInspection(qcProgram);
   registerInspection(qcoProgram);
+  nb::class_<mlir::qco::GateResources>(
+      m, "GateResources", "Unitary gates executed by a bound QCO program.")
+      .def_ro("num_gates", &mlir::qco::GateResources::numGates,
+              "Gates acting on at least one wire.")
+      .def_ro("num_multi_qubit_gates",
+              &mlir::qco::GateResources::numMultiQubitGates,
+              "Gates acting on at least two wires, including controls.")
+      .def_ro("multi_qubit_depth", &mlir::qco::GateResources::multiQubitDepth,
+              "Longest chain of multi-qubit gates that share wires.");
+  const mlir::qco::VerificationLimits limits;
+  qcoProgram.def(
+      "inspect_gates",
+      [](const mlir::QCOProgram& program, size_t maxSteps, size_t maxCallDepth,
+         size_t maxQubits) {
+        auto func = entryFunc(program);
+        const mlir::qco::VerificationLimits options{
+            .maxSteps = maxSteps,
+            .maxCallDepth = maxCallDepth,
+            .maxQubits = maxQubits,
+        };
+        return withDiagnostics(
+            func.getContext(), "cannot inspect QCO gates",
+            [&] { return mlir::qco::inspectGates(func, options); });
+      },
+      nb::kw_only(), "max_steps"_a = limits.maxSteps,
+      "max_call_depth"_a = limits.maxCallDepth,
+      "max_qubits"_a = limits.maxQubits,
+      R"pb(Count executed unitary gates without expanding the program.
+
+Follow concrete loops, calls and branches. A controlled gate counts once.
+Barriers and terminal readout do not count. Bind parameters before inspection.
+
+Raises:
+    ValueError: The program needs unsupported operations such as reset or
+        measurement feedback, or exceeds the step, call depth or qubit limit.)pb");
   registerParameterBinding(qcProgram);
   registerParameterBinding(qcoProgram);
 

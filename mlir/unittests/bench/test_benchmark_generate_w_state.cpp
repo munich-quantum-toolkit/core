@@ -18,6 +18,7 @@
 #include "mqt/bench/Generate.h"
 
 #include "TestUtils.h"
+#include "support/TestSupport.hpp"
 
 #include "gtest/gtest.h"
 
@@ -79,6 +80,10 @@ TEST(GenerateProgramTest, Simulates1024QubitWStateWithoutDenseExtraction) {
   auto program = std::move(*qc).intoQCO();
   ASSERT_TRUE(mlir::succeeded(program));
   auto qco = test::roundTripQCOThroughJeff(std::move(*program));
+  const auto resources = ::mqt::test::value(mlir::qco::inspectGates(
+      mlir::mqt::getEntryPoint(qco.module()), {.maxQubits = qubits}));
+  EXPECT_EQ(resources.numMultiQubitGates, 2 * (qubits - 1));
+  EXPECT_EQ(resources.numGates, 1 + resources.numMultiQubitGates);
   auto packageOwner = llvm::cantFail(dd::Package::create(0));
   auto& package = *packageOwner;
   const auto root = mlir::qco::simulateStatevector(

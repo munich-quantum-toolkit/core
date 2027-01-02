@@ -823,6 +823,7 @@ TEST_F(QCODDFunctionalityTest, SimulateMeasureFeedsIf) {
   });
   ASSERT_TRUE(mod);
 
+  EXPECT_TRUE(failed(inspectGates(mainFunc(*mod))));
   rng.seed(99);
   expectSimulatesFromZero(mainFunc(*mod), true);
 }
@@ -2174,6 +2175,9 @@ TEST_F(QCODDFunctionalityTest, RepeatedCallsRespectNearestSymbolTable) {
   auto nested = mod->lookupSymbol<ModuleOp>("nested");
   ASSERT_TRUE(nested);
   expectEqualToReference(mainFunc(nested), 1, {referenceGate<HOp>({0})});
+  const auto gates = inspectGates(mainFunc(nested));
+  ASSERT_TRUE(succeeded(gates));
+  EXPECT_EQ(gates->numGates, 3U);
 }
 
 TEST_F(QCODDFunctionalityTest, ParameterizedUnitaryCallsUseClassicalBindings) {
@@ -2581,6 +2585,10 @@ TEST_F(QCODDFunctionalityTest,
   })mlir",
                                          context.get());
   ASSERT_TRUE(mod);
+
+  const auto gates = inspectGates(mainFunc(*mod));
+  ASSERT_TRUE(succeeded(gates));
+  EXPECT_EQ(gates->numGates, 1U);
 
   const auto histogram = sample(mainFunc(*mod), 8, 3);
   ASSERT_TRUE(succeeded(histogram));

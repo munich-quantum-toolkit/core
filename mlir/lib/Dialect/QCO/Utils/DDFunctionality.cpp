@@ -1822,7 +1822,8 @@ static LogicalResult applyOp(Operation& op, WalkState& walk, StateDD& state) {
           [](auto) { return success(); })
       .template Case<cbit::StoreOp, cbit::LoadOp, cbit::ReadOp, cbit::WriteOp>(
           [&](auto reg) {
-            return accessRegister(reg, *walk.classical, walk.collectsReadout());
+            return accessRegister(reg, *walk.classical,
+                                  walk.visitor != nullptr);
           })
       // Handle qco.call before the unitary interface it implements.
       .template Case<func::CallOp, CallOp>([&](auto call) -> LogicalResult {
@@ -2416,7 +2417,7 @@ static FailureOr<dd::MatrixDD> walkUnitary(func::FuncOp func, dd::Package* dd,
     return failure();
   }
   SymbolTableCollection symbols;
-  const bool terminalReadout = visit != nullptr && visit->readout != nullptr;
+  const bool terminalReadout = visit != nullptr && visit->deferMeasurements;
   DeferredReadout deferred;
   if (terminalReadout) {
     prepared->classical.deferred = &deferred;
@@ -2447,7 +2448,7 @@ static FailureOr<dd::MatrixDD> walkUnitary(func::FuncOp func, dd::Package* dd,
     }
     return failure();
   }
-  if (terminalReadout &&
+  if (walkState.collectsReadout() &&
       failed(collectReadout(returned->getOperands(), prepared->classical,
                             *visit->readout, visit->observed))) {
     return failure();
@@ -2483,6 +2484,41 @@ LogicalResult GateWalk::run(func::FuncOp func,
       func, nullptr, bindings,
       {.maxWhileIterations = options.maxSteps, .maxQubits = options.maxQubits},
       this);
+}
+
+FailureOr<GateResources> inspectGates(func::FuncOp func,
+                                      const VerificationLimits& limits) {
+  GateResources result;
+  SmallVector<size_t> depth;
+  const auto initialize = [&](ArrayRef<DDWireRoot> roots) {
+    depth.resize(roots.size());
+    return success();
+  };
+  const auto visit = [&](DDGate gate) {
+    const auto arity = gate.targets.size() + gate.controls.size();
+    result.numGates += arity != 0;
+    if (arity < 2) {
+      return success();
+    }
+    ++result.numMultiQubitGates;
+    auto wires = llvm::concat<const dd::Qubit>(gate.targets, gate.controls);
+    auto layers = llvm::map_range(
+        wires, [&](dd::Qubit wire) -> size_t& { return depth[wire]; });
+    const auto layer = *llvm::max_element(layers) + 1;
+    std::ranges::fill(layers, layer);
+    result.multiQubitDepth = std::max(result.multiQubitDepth, layer);
+    return success();
+  };
+  GateWalk walk{
+      .visit = visit,
+      .options = limits,
+      .initialize = initialize,
+      .deferMeasurements = true,
+  };
+  if (failed(walk.run(func, DDArgumentBindings{}))) {
+    return failure();
+  }
+  return result;
 }
 
 FailureOr<DDWireLayout> resolveDDWireLayout(func::FuncOp func,
