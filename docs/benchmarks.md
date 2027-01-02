@@ -609,7 +609,8 @@ U_n = \bigl(H R_Z(\pi/4)\bigr)^{n-5} R_X(\zeta) R_Z(\eta) R_X(\xi),
 ```
 
 The first qubit starts in $|+i\rangle=(|0\rangle+i|1\rangle)/\sqrt{2}$ and the
-others in $|+\rangle$. A CZ gate entangles each neighboring pair. The circuit
+others in $|+\rangle$. Two layers of CZ gates entangle neighboring pairs, first
+on bonds $(0,1),(2,3),\ldots$ and then on $(1,2),(3,4),\ldots$. The circuit
 measures the first $n-1$ qubits in order in the basis
 $(|0\rangle\pm e^{i\varphi}|1\rangle)/\sqrt{2}$, where the plus sign gives
 outcome zero. For outcomes $s_1,\ldots,s_4$, the first four angles are

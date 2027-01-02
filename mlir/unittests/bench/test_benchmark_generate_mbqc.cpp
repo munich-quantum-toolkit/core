@@ -11,6 +11,7 @@
 #include "bench/Evaluation.hpp"
 #include "bench/MBQC.hpp"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 
 #include "TestUtils.h"
@@ -19,7 +20,12 @@
 #include "gtest/gtest.h"
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/IR/Value.h"
 
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/Support/LogicalResult.h"
+
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -34,7 +40,23 @@ TEST(GenerateProgramTest, CorrectsEveryMBQCMeasurementBranch) {
     SCOPED_TRACE(qubits);
     auto program =
         value(test::generateQCO(value(MBQC::create({.qubits = qubits}))));
-    EXPECT_EQ(program.inspect().numQubits, qubits);
+    ASSERT_TRUE(mlir::succeeded(program.runPassPipeline(
+        "func.func(quantum-loop-unroll),canonicalize")));
+    const auto info = program.inspect();
+    EXPECT_EQ(info.numQubits, qubits);
+    EXPECT_EQ(info.numTwoQubitGates, qubits - 1);
+
+    // Check the cluster separately from the sequential adaptive measurements.
+    llvm::DenseMap<mlir::Value, size_t> layers;
+    program.module().walk([&](mlir::qco::CtrlOp cz) {
+      const auto layer = 1 + std::max(layers.lookup(cz.getControlsIn().front()),
+                                      layers.lookup(cz.getTargetsIn().front()));
+      EXPECT_LE(layer, 2U);
+      for (auto qubit : cz->getResults()) {
+        layers[qubit] = layer;
+      }
+    });
+
     // The leftmost bit checks the rotation for each measurement record.
     const auto branches = size_t{1} << (qubits - 1);
     const auto counts =
