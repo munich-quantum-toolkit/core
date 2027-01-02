@@ -1051,6 +1051,20 @@ TEST_F(CompilerPipelineTest, WrapsAnglesIntoNativeBounds) {
         2, CompilerTarget::Connectivity::allToAll(),
         CompilerTarget::NativeOperations::fromOperations(operations)));
   };
+  for (const auto bounds : {half, Bounds{-pi, 0.}}) {
+    auto target = makeTarget(
+        {{"rx", 1, {bounds}}, {"rz", 1, {std::nullopt}}, {"cz", 2, {}}}, true);
+    auto qc = QCProgram::fromOpenQASMString(
+        R"(OPENQASM 3.1; include "stdgates.inc"; ry(-0.3) $0;)");
+    MQT_ASSERT_SUCCESS(qc);
+    auto program = std::move(*qc).intoQCO();
+    ASSERT_TRUE(succeeded(program));
+    auto expected = program->copy();
+    ASSERT_TRUE(succeeded(program->synthesizeForTarget(
+        TargetEnvironment(target, makePayloadSpecification()))));
+    EXPECT_LE(program->inspect().numSingleQubitGates, 3U);
+    expectStaticUnitaryEqual(expected.module(), program->module(), 1);
+  }
   auto input = QCProgram::fromOpenQASMString(R"(OPENQASM 3.1;
 include "stdgates.inc";
 input float[64] a;

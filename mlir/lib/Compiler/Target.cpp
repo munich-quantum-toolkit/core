@@ -1142,6 +1142,7 @@ CompilerTarget::Storage::resolveSingleQubitBasis(
   std::optional<SingleQubitBasis> singleQubit;
   std::optional<QuarterTurnGates> quarterTurnGates;
   bool hasHalfTurn = true;
+  bool scalableQuarterTurn = false;
   const bool hasRZ = supports(GateKind::RZ);
   const bool phaseRotation = !hasRZ && supportsSingleQubitOp("p", 1);
   const bool hasZRotation = hasRZ || phaseRotation;
@@ -1178,6 +1179,14 @@ CompilerTarget::Storage::resolveSingleQubitBasis(
             .quarterTurnAngle = quarter,
             .halfTurnAngle = std::nullopt,
         };
+        scalableQuarterTurn = supportsOperation(
+            descriptor.operationSymbol, 1, descriptor.parameterCount, locus,
+            false, nullptr, [&](const auto& operation) {
+              return coversLocus(operation) &&
+                     operation.acceptsParameter(0, 0.) &&
+                     operation.acceptsParameter(0, 2. * quarter) &&
+                     (gate != GateKind::R || operation.acceptsParameter(1, 0.));
+            });
         hasHalfTurn = gate != GateKind::RY && supports(GateKind::X);
         if (!hasHalfTurn) {
           for (double half : {std::numbers::pi, -std::numbers::pi}) {
@@ -1232,6 +1241,7 @@ CompilerTarget::Storage::resolveSingleQubitBasis(
       .phaseRotation = phaseRotation,
       .xRotationViaHadamard = xRotationViaHadamard,
       .useSXdg = useSXdg,
+      .scalableQuarterTurn = scalableQuarterTurn,
   };
 }
 
