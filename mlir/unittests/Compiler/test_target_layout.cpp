@@ -253,6 +253,23 @@ TEST_F(CompilerPipelineTest, ElidesTensorBackedSwapsBeforeFusionAndRouting) {
   }
 }
 
+TEST_F(CompilerPipelineTest, OptimizeReadoutAfterFoldingLastLoop) {
+  const TargetEnvironment target(makeSparseUCZTarget(true),
+                                 makePayloadSpecification());
+  for (const bool preserve : {false, true}) {
+    auto qc = llvm::cantFail(QCProgram::fromOpenQASMString(R"(
+      OPENQASM 3.0; include "stdgates.inc"; qubit[3] q; bit[3] c;
+      while (false) { x q[0]; }
+      ry(0.37) q; cz q[0], q[1]; c = measure q;
+    )"));
+    auto program = std::move(qc).intoQCO();
+    MQT_ASSERT_SUCCESS(program);
+    ASSERT_TRUE(succeeded(program->compileForTarget(
+        target, {.verify = true, .preserveUnitary = preserve})));
+    EXPECT_EQ(program->inspect().numTwoQubitGates, preserve ? 1U : 0U);
+  }
+}
+
 TEST_F(CompilerPipelineTest, FoldsRepeatedTensorAccessBeforePlacement) {
   auto program = QCOProgram::fromMLIRString(R"mlir(module {
     func.func @main() attributes {mqt.entry_point} {

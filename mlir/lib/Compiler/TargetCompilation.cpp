@@ -993,6 +993,9 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
       return features.branches && features.loops ? WalkResult::interrupt()
                                                  : WalkResult::advance();
     });
+    if (!features.branches) {
+      features = inspectCircuit(moduleOp, /*allowClassical=*/true);
+    }
   }
   const bool readout =
       !preserveUnitary && features.simple && features.measurement;
