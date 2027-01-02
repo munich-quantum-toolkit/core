@@ -38,16 +38,22 @@ SmallVector<Value> simon(qc::QCProgramBuilder& builder,
   auto one = builder.indexConstant(1);
   auto two = builder.indexConstant(2);
 
-  builder.scfFor(0, 2 * width, 2, [&](Value index) {
-    auto input = builder.loadQubit(qubits, index);
-    auto output = arith::AddIOp::create(builder, index, one);
-    builder.h(input);
-    builder.cx(input, builder.loadQubit(qubits, output));
-  });
+  // The pivot's output is always zero. Skip both copies of the pivot.
   const auto pivot =
       static_cast<int64_t>(hidden.size() - 1 - hidden.rfind('1'));
+  const auto copy = [&](int64_t begin, int64_t end) {
+    builder.scfFor(2 * begin, 2 * end, 2, [&](Value index) {
+      auto input = builder.loadQubit(qubits, index);
+      auto output = arith::AddIOp::create(builder, index, one);
+      builder.h(input);
+      builder.cx(input, builder.loadQubit(qubits, output));
+    });
+  };
+  copy(0, pivot);
   auto control = builder.loadQubit(qubits, builder.indexConstant(2 * pivot));
-  builder.scfFor(0, width, 1, [&](Value index) {
+  builder.h(control);
+  copy(pivot + 1, width);
+  builder.scfFor(pivot + 1, width, 1, [&](Value index) {
     builder.scfIf(bits[index], [&] {
       auto input = arith::MulIOp::create(builder, index, two);
       auto output = arith::AddIOp::create(builder, input, one);

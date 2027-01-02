@@ -12,6 +12,7 @@
 #include "bench/RippleCarryAdder.hpp"
 #include "dd/Edge.hpp"
 #include "dd/Package.hpp"
+#include "mqt/Compiler/Programs.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/bench/Generate.h"
@@ -49,6 +50,28 @@ TEST(GenerateProgramTest, KeepsRippleCarryPropagationInStructuredLoops) {
     EXPECT_GT(test::countOps<mlir::scf::ForOp>(wide->module()), 0U);
     EXPECT_EQ(test::countOperations(wide->module()),
               test::countOperations(small->module()));
+  }
+}
+
+TEST(GenerateProgramTest, AvoidsRedundantHighBitCarries) {
+  for (const auto method :
+       {RippleCarryAdderMethod::CDKM, RippleCarryAdderMethod::VBE}) {
+    const bool fixed = method == RippleCarryAdderMethod::CDKM;
+    auto program = test::generateQCO(llvm::cantFail(RippleCarryAdder::create({
+        .addend = "1011",
+        .accumulator = "0111",
+        .method = method,
+        .kind =
+            fixed ? RippleCarryAdderKind::Fixed : RippleCarryAdderKind::Full,
+    })));
+    ASSERT_TRUE(mlir::succeeded(program));
+    ASSERT_TRUE(mlir::succeeded(program->runPassPipeline(
+        "func.func(quantum-loop-unroll),canonicalize,cse")));
+    const auto counts = program->inspect().gateCounts;
+    EXPECT_LE(counts.at("cx"), 14U);
+    if (fixed) {
+      EXPECT_LE(counts.at("ccx"), 6U);
+    }
   }
 }
 

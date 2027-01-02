@@ -39,19 +39,26 @@ static void cdkm(qc::QCProgramBuilder& builder, int64_t width, Value a, Value b,
   };
   auto zero = builder.indexConstant(0);
   auto one = builder.indexConstant(1);
-  auto last = builder.indexConstant(width - 1);
+  // A fixed-width sum needs no majority computation on its top bit.
+  const auto stages = carryOut ? width : width - 1;
+  auto last = builder.indexConstant(stages - 1);
   auto firstA = builder.loadQubit(a, zero);
   auto firstB = builder.loadQubit(b, zero);
   majority(firstA, firstB, carryIn);
-  builder.scfFor(1, width, 1, [&](Value index) {
+  builder.scfFor(1, stages, 1, [&](Value index) {
     auto previous = arith::SubIOp::create(builder, index, one);
     majority(builder.loadQubit(a, index), builder.loadQubit(b, index),
              builder.loadQubit(a, previous));
   });
   if (carryOut) {
     builder.cx(builder.loadQubit(a, last), carryOut);
+  } else {
+    auto top = builder.indexConstant(stages);
+    auto target = builder.loadQubit(b, top);
+    builder.cx(builder.loadQubit(a, top), target);
+    builder.cx(builder.loadQubit(a, last), target);
   }
-  builder.scfFor(0, width - 1, 1, [&](Value offset) {
+  builder.scfFor(0, stages - 1, 1, [&](Value offset) {
     auto index = arith::SubIOp::create(builder, last, offset);
     auto previous = arith::SubIOp::create(builder, index, one);
     unmajorityAndAdd(builder.loadQubit(a, index), builder.loadQubit(b, index),
@@ -108,12 +115,11 @@ static void vbe(qc::QCProgramBuilder& builder, int64_t width, Value a, Value b,
   auto lastB = builder.loadQubit(b, last);
   if (carryOut) {
     propagate(lastA, lastB, highCarry, carryOut);
-    if (highCarry) {
-      builder.cx(lastA, lastB);
-    }
+    // With an incoming carry, propagate already added lastA to lastB.
+    builder.cx(highCarry ? highCarry : lastA, lastB);
+  } else {
+    sum(lastA, lastB, highCarry);
   }
-  // Fixed-width VBE uses the carry entering the highest bit for its final sum.
-  sum(lastA, lastB, highCarry);
   if (width > 1) {
     builder.scfFor(1, width - 1, 1, [&](Value offset) {
       auto index = arith::SubIOp::create(builder, last, offset);
@@ -144,7 +150,10 @@ SmallVector<Value> rippleCarryAdder(qc::QCProgramBuilder& builder,
   }
   detail::prepareRegister(builder, a, options.addend);
   detail::prepareRegister(builder, b, options.accumulator);
-  if (options.method == RippleCarryAdderMethod::CDKM) {
+  if (width == 1 && !carryOut) {
+    auto zero = builder.indexConstant(0);
+    builder.cx(builder.loadQubit(a, zero), builder.loadQubit(b, zero));
+  } else if (options.method == RippleCarryAdderMethod::CDKM) {
     if (!carryIn) {
       carryIn = builder.allocQubitRegister(1, "help")[0];
     }

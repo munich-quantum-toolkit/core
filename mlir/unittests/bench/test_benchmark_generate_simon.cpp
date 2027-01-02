@@ -11,6 +11,7 @@
 #include "bench/Simon.hpp"
 #include "dd/Edge.hpp"
 #include "dd/Package.hpp"
+#include "mqt/Compiler/Programs.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 
@@ -37,6 +38,10 @@ TEST(GenerateProgramTest, SimonUsesLowestSetBitAsOracleControl) {
   auto program = test::generateQCO(
       llvm::cantFail(Simon::create({.hiddenBitstring = "110"})));
   ASSERT_TRUE(mlir::succeeded(program));
+  ASSERT_TRUE(succeeded(program->runPassPipeline(
+      "func.func(quantum-loop-unroll),canonicalize,cse")));
+  // Two copies and one controlled toggle. The pivot needs no copy.
+  EXPECT_LE(program->inspect().gateCounts.at("cx"), 3U);
   auto package = llvm::cantFail(dd::Package::create(0));
   auto state = mlir::qco::simulateStatevector(
       mlir::mqt::getEntryPoint(program->module()), *package);

@@ -980,6 +980,10 @@ bitstring.
 | `half`  | Starts with zero carry and returns carry-out | $2n+2$      | $3n$       |
 | `fixed` | Starts with zero carry and returns $n$ bits  | $2n+1$      | $3n-1$     |
 
+A one-bit fixed-width addition needs just the two operands and one CNOT. For
+wider fixed-width sums, both methods stop propagating carries before the highest
+bit.
+
 The default is a full Cuccaro–Draper–Kutin–Moulton (CDKM) adder. Set `method` to
 `vbe` in JSON to use the Vedral–Barenco–Ekert circuit instead.
 
@@ -1037,8 +1041,9 @@ probability is $2^{-1074}$, the smallest positive value representable in double
 precision.
 
 Qubit zero corresponds to the rightmost bit of `hidden_bitstring`. The oracle
-uses the lowest-index qubit whose period bit is one as its control. For $s=011$,
-the two rightmost bits of each measured string must agree.
+uses the lowest-index qubit whose period bit is one as its control. Its paired
+output stays zero. For $s=011$, the two rightmost bits of each measured string
+must agree.
 
 ```{code-cell} ipython3
 from mqt.core.bench import simon
