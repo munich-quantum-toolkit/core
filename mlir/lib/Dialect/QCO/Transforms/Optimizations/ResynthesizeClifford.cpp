@@ -50,6 +50,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <numbers>
@@ -110,8 +111,33 @@ struct PauliRow {
     }
     return result & 3U;
   }
+
+  void multiply(const PauliRow& rhs, unsigned extra = 0) {
+    phase = (action(rhs.x) + rhs.phase + extra) & 3U;
+    x ^= rhs.x;
+    z ^= rhs.z;
+  }
 };
 } // namespace
+
+// Substituting G† P G builds U backwards and strips each emitted prefix gate.
+static void removePrefixGate(MutableArrayRef<PauliRow> rows, Gate gate) {
+  auto [kind, a, b, angle] = gate;
+  auto& x = rows[2 * a];
+  auto& z = rows[2 * a + 1];
+  if (kind == CX) {
+    x.multiply(rows[2 * b]);
+    rows[2 * b + 1].multiply(z);
+  } else if (kind == H) {
+    std::swap(x, z);
+  } else if (kind == X || kind == Z) {
+    (kind == X ? z : x).phase ^= 2U;
+  } else {
+    assert((kind == S || kind == Sdg) && "expected a Clifford gate");
+    // S† X S = -i XZ and S X S† = i XZ.
+    x.multiply(z, kind == S ? 3U : 1U);
+  }
+}
 
 // Only H mixes amplitudes. A stabilizer flipping just its wire gives the
 // ratio of the two inputs. If no such row exists the partner is absent.
@@ -131,9 +157,7 @@ static unsigned partner(MutableArrayRef<PauliRow> rows, const BitVector& bits,
         basis = &row;
         break;
       }
-      row.phase = (row.action(basis->x) + basis->phase) & 3U;
-      row.x ^= basis->x;
-      row.z ^= basis->z;
+      row.multiply(*basis);
     }
   }
   return 0; // As for ratio +1, choose output zero without changing phase.
@@ -203,14 +227,13 @@ struct CliffordBlock {
   const CompilerTarget* terminalTarget = nullptr;
   SmallVector<std::pair<size_t, size_t>> exchanges;
 
-  // Each pair of inverse X and Z images anticommutes on an odd number of
-  // inputs. Each input occurs an odd number of times, too, since symplectic
-  // inversion transposes the 2x2 blocks and exchanges X and Z. A unique
-  // anticommuting input per output therefore defines a permutation.
+  // Each pair of X and Z images anticommutes on an odd number of outputs.
+  // Each output occurs an odd number of times by symplectic inversion.
+  // A unique anticommuting output per input therefore defines a permutation.
   void extractPermutation(MutableArrayRef<PauliRow> rows, bool allToAll,
                           size_t budget) {
     const auto n = inputs.size();
-    SmallVector<size_t> wires;
+    SmallVector<size_t> wires(n);
     size_t coupled = 0;
     for (size_t i = 0; i < n; ++i) {
       const auto& x = rows[2 * i];
@@ -223,7 +246,7 @@ struct CliffordBlock {
       if (pivots.count() != 1) {
         return;
       }
-      wires.push_back(static_cast<size_t>(pivots.find_first()));
+      wires[static_cast<size_t>(pivots.find_first())] = i;
       auto support = x.x;
       support |= x.z;
       support |= z.x;
@@ -242,10 +265,10 @@ struct CliffordBlock {
         const auto j = wires[i];
         exchanges.emplace_back(i, j);
         std::swap(wires[i], wires[j]);
-        std::swap(rows[2 * i], rows[2 * j]);
-        std::swap(rows[2 * i + 1], rows[2 * j + 1]);
-        // Keep the scalar phase and trailing rotation axes in the same order.
         source.append({{CX, i, j}, {CX, j, i}, {CX, i, j}});
+        for (auto gate : ArrayRef(source).take_back(3)) {
+          llvm::for_each(rows, [&](auto& row) { row.conjugate(gate); });
+        }
       }
     }
     if (coupled <= 2 && !exchanges.empty()) {
@@ -281,7 +304,7 @@ struct CliffordBlock {
     }
     budget -= cost;
     for (auto gate : gates) {
-      llvm::for_each(rows, [&](auto& row) { row.conjugate(gate); });
+      removePrefixGate(rows, gate);
     }
   }
 
@@ -485,7 +508,7 @@ struct CliffordBlock {
     return reduce(graph, budget, maxDepth, preserve);
   }
 
-  // Eliminate the inverse tableau on the connected prefix.
+  // Eliminate the tableau on the connected prefix.
   bool reduce(ArrayRef<SmallVector<size_t>> graph, size_t budget,
               size_t maxDepth, bool preserve) {
     const auto width = inputs.size();
@@ -493,8 +516,7 @@ struct CliffordBlock {
       return PauliRow(width, i / 2, i % 2 == 0);
     });
     for (auto gate : llvm::reverse(source)) {
-      const auto inverse = gate.inverse();
-      llvm::for_each(rows, [&](auto& row) { row.conjugate(inverse); });
+      removePrefixGate(rows, gate.inverse());
     }
     if (terminalTarget != nullptr) {
       const bool allToAll = terminalTarget->connectivityKind() ==
@@ -512,11 +534,12 @@ struct CliffordBlock {
     SmallVector<size_t> order, waiting, parent;
     const auto eliminate = [&](size_t pivot, PauliRow& row, bool zRow) {
       const bool rotation = rows.empty();
-      auto active =
-          rotation ? MutableArrayRef<PauliRow>(row) : MutableArrayRef(rows);
       const auto emit = [&](Gate gate) {
         gates.push_back(gate);
-        llvm::for_each(active, [&](auto& r) { r.conjugate(gate); });
+        row.conjugate(gate);
+        if (!rotation) {
+          removePrefixGate(rows, gate);
+        }
       };
       auto support = row.x;
       support |= row.z;
@@ -571,16 +594,22 @@ struct CliffordBlock {
       }
       return bits[pivot] && bits.count() == 1;
     };
+    // Symplectic inversion swaps X and Z on both sides of the transpose.
+    // Read just the current column. Once isolated it has the forward sign.
     for (size_t i = width; i-- > 0;) {
-      auto& x = rows[2 * i];
-      auto& z = rows.back();
-      if (!eliminate(i, z, true) || !eliminate(i, x, false)) {
-        return false;
+      PauliRow column(i + 1, 0);
+      for (bool zRow : {true, false}) {
+        for (auto [j, row] : llvm::enumerate(rows)) {
+          (j % 2 != 0 ? column.x : column.z)[j / 2] = (zRow ? row.x : row.z)[i];
+        }
+        if (!eliminate(i, column, zRow)) {
+          return false;
+        }
       }
-      if (z.phase != 0) {
+      if (rows.back().phase != 0) {
         gates.push_back({X, i});
       }
-      if (x.phase != 0) {
+      if (rows[2 * i].phase != 0) {
         gates.push_back({Z, i});
       }
       rows.truncate(2 * i);
