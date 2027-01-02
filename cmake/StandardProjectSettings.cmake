@@ -45,25 +45,24 @@ if(DEPLOY)
   set(CMAKE_OSX_DEPLOYMENT_TARGET "13.3" CACHE STRING "" FORCE)
 endif()
 
-# MSVC /GL libraries repeat code generation at every test executable's link.
-if(
-  NOT
-  DEPLOY
-  AND
-  NOT
-  "$ENV{CI}"
-  AND
-  CMAKE_BUILD_TYPE
-  STREQUAL
-  "Release"
-  AND
-  NOT
-  (CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" AND BUILD_MQT_CORE_TESTS))
-  option(ENABLE_IPO "Enable Interprocedural Optimization, aka Link Time Optimization (LTO)" ON)
-else()
-  option(ENABLE_IPO "Enable Interprocedural Optimization, aka Link Time Optimization (LTO)" OFF)
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
+
+# Respect an existing IPO policy from CMake or LLVM.
+if(DEFINED CMAKE_INTERPROCEDURAL_OPTIMIZATION OR LLVM_ENABLE_LTO)
+  return()
 endif()
-# The manylinux recipe selects a matching compiler and SDK, then verifies IPO by linking.
+
+set(ipo_default OFF)
+if(CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT DEPLOY AND NOT "$ENV{CI}")
+  set(ipo_default ON)
+endif()
+# MSVC /GL libraries repeat code generation at every test executable's link.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" AND BUILD_MQT_CORE_TESTS)
+  set(ipo_default OFF)
+endif()
+option(ENABLE_IPO "Enable interprocedural optimization (LTO)" ${ipo_default})
+
+# The SDK linker is configured after LLVM discovery.
 set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ${ENABLE_IPO})
 if(ENABLE_IPO AND (NOT MQT_CORE_USE_SDK_MOLD OR DEFINED CMAKE_LINKER_TYPE))
   include(CheckIPOSupported)
@@ -72,5 +71,3 @@ if(ENABLE_IPO AND (NOT MQT_CORE_USE_SDK_MOLD OR DEFINED CMAKE_LINKER_TYPE))
     message(DEBUG "IPO is not supported: ${ipo_output}")
   endif()
 endif()
-
-set(CMAKE_CXX_SCAN_FOR_MODULES OFF)

@@ -289,16 +289,19 @@ Visual Studio 2026 developer shell with Clang and the MSVC 14.52 or newer C++
 libraries installed. Python package builds in such a shell select this preset
 automatically.
 
-Clang and Apple Clang use ThinLTO through CMake's `ENABLE_IPO` option. For a
-local C++ build, `cmake --preset release` selects the same release defaults;
-pass `-DENABLE_IPO=OFF` to disable LTO. GCC can use mold 3 or newer with
-`-DCMAKE_LINKER_TYPE=MOLD`. Clang with mold also needs a matching LLVM LTO
-plugin; LLD includes the required support. MSVC IPO applies to static libraries
-and DLLs with explicit exports; CMake cannot extract automatic exports from MSVC
-IPO objects. MSVC builds with native tests default IPO off because each test
-link otherwise repeats code generation from the libraries. Windows native CI
-also disables IPO to shorten test links. Use `-DENABLE_IPO=ON` to test IPO
-explicitly. Local Windows Clang Release builds and release wheels enable IPO.
+For local Release builds, MQT Core enables interprocedural optimization (IPO)
+when supported. Clang and Apple Clang use ThinLTO. Pass `-DENABLE_IPO=OFF` to
+disable it or `-DENABLE_IPO=ON` to request it in other configurations. If a
+parent project or toolchain sets `CMAKE_INTERPROCEDURAL_OPTIMIZATION` or enables
+`LLVM_ENABLE_LTO`, its choice takes precedence over `ENABLE_IPO`.
+
+GCC can use mold 3 or newer with `-DCMAKE_LINKER_TYPE=MOLD`. Clang with mold
+also needs a matching LLVM LTO plugin. LLD includes the required support. MSVC
+IPO works with static libraries and DLLs with explicit exports. CMake cannot
+extract automatic exports from MSVC IPO objects. MSVC builds with native tests
+default to IPO off because each test link repeats code generation. Native CI
+also disables IPO to shorten test links. Release wheels enable IPO for MQT Core
+in both stages and for LLVM and MLIR in the final build.
 
 On Linux, Clang caches ThinLTO results when using LLD or mold from the SDK.
 Windows and macOS also cache ThinLTO with their linkers. The linkers prune the
