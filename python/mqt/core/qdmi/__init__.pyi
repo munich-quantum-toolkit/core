@@ -319,6 +319,9 @@ class Device:
 
         CALIBRATION = 5
 
+    def status_snapshot(self) -> StatusSnapshot:
+        """Read status and queue length together, falling back to separate queries on devices without snapshot support."""
+
     def name(self) -> str:
         """Returns the name of the device."""
 
@@ -624,3 +627,14 @@ class Device:
         def __ne__(self, arg: object, /) -> bool: ...
         @override
         def __hash__(self) -> int: ...
+
+class StatusSnapshot:
+    """Device status and queue length from one query."""
+
+    @property
+    def status(self) -> Device.Status | None:
+        """Device status, or None if unavailable."""
+
+    @property
+    def queue_length(self) -> int | None:
+        """Waiting jobs, possibly a lower bound, or None if unavailable."""

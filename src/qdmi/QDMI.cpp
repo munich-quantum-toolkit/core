@@ -106,7 +106,7 @@ Expected<PackedShots> getPackedShots(const Job& job, size_t programIndex) {
 
 namespace {
 // TODO(#2367): Remove when the minimum driver and device version is QDMI 1.5.0.
-// Libraries built before 1.4.1 can reject newly introduced property IDs.
+// Older libraries can reject newer property IDs.
 template <typename T, typename Query>
 [[nodiscard]] Expected<std::optional<T>>
 queryOptionalProperty(const Query& query, const char* message) {
@@ -773,6 +773,37 @@ Expected<QDMI_Device_Status> Device::getStatus() const {
   return queryProperty<QDMI_Device_Status>(QDMI_DEVICE_PROPERTY_STATUS);
 }
 
+Expected<StatusSnapshot> Device::getStatusSnapshot() const {
+  auto snapshot = queryOptionalProperty<QDMI_Device_Status_Snapshot>(
+      propertyQuery(QDMI_DEVICE_PROPERTY_STATUSSNAPSHOT),
+      "Querying device status snapshot");
+  if (!snapshot) {
+    return snapshot.takeError();
+  }
+  if (*snapshot) {
+    const auto& data = **snapshot;
+    StatusSnapshot result;
+    if (data.has_status != 0) {
+      result.status = data.status;
+    }
+    if (data.has_queue_length != 0) {
+      result.queueLength = data.queue_length;
+    }
+    return result;
+  }
+
+  auto status = queryProperty<std::optional<QDMI_Device_Status>>(
+      QDMI_DEVICE_PROPERTY_STATUS);
+  if (!status) {
+    return status.takeError();
+  }
+  auto queue = getQueueLength();
+  if (!queue) {
+    return queue.takeError();
+  }
+  return StatusSnapshot{*status, *queue};
+}
+
 Expected<std::string> Device::getLibraryVersion() const {
   return queryProperty<std::string>(QDMI_DEVICE_PROPERTY_LIBRARYVERSION);
 }
@@ -859,11 +890,7 @@ Device::wrapOperations(const std::span<const QDMI_Operation> operations) const {
 
 Expected<std::optional<bool>> Device::isFullyConnected() const {
   return queryOptionalProperty<bool>(
-      [&](size_t size, void* value, size_t* sizeRet) {
-        return api().device_query_device_property(
-            device_, QDMI_DEVICE_PROPERTY_ISFULLYCONNECTED, size, value,
-            sizeRet);
-      },
+      propertyQuery(QDMI_DEVICE_PROPERTY_ISFULLYCONNECTED),
       "Querying device connectivity");
 }
 Expected<std::optional<std::vector<std::pair<Site, Site>>>>

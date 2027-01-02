@@ -53,8 +53,9 @@ if(BUILD_MQT_CORE_TESTS)
   list(APPEND FETCH_PACKAGES googletest)
 endif()
 
-set(QDMI_MINIMUM_VERSION 1.4.1)
-set(QDMI_REV "v1.4.1" CACHE STRING "QDMI identifier (tag, branch or commit hash)")
+set(QDMI_MINIMUM_VERSION 1.5.0)
+set(QDMI_REV "c2c7217325aa8882657bd576f1c2a8c4869f794f"
+    CACHE STRING "QDMI identifier (tag, branch or commit hash)")
 set(QDMI_REPO_OWNER "Munich-Quantum-Software-Stack"
     CACHE STRING "QDMI repository owner (change when using a fork)")
 cmake_dependent_option(INSTALL_QDMI "Install QDMI library" ON "MQT_CORE_INSTALL" OFF)

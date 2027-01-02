@@ -44,10 +44,19 @@ session = Session()
 print("Available devices:", *session.device_ids, sep="\n  ")
 device = session.get_device("mqt.ddsim.default")
 print("Device:", device.name())
-print("Status:", device.status().name)
+snapshot = device.status_snapshot()
+print("Status:", snapshot.status.name if snapshot.status is not None else "unknown")
+if snapshot.queue_length is not None:
+    print("Waiting jobs:", snapshot.queue_length)
 formats = device.supported_program_formats()
 print("Accepted formats:", *(fmt.name for fmt in formats), sep="\n  ")
 ```
+
+Use `status_snapshot()` when you need both observations. A remote device can
+often return them in one request. MQT Core falls back to separate queries on
+older devices. Each field can be `None`. For example, the simulator has no queue
+information. When you need just one value, call `status()` or `queue_length()`
+directly.
 
 The accepted formats tell the client how to encode a program. Device queries
 also expose available operations, sites, and calibration properties. The target
