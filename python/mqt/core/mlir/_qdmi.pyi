@@ -66,45 +66,19 @@ class Context:
     def environment(self) -> mqt.core.mlir.TargetEnvironment[mqt.core.mlir.CompiledProgram]:
         """Target environment used to compile programs for this context."""
 
-    def prepare(
-        self, programs: tuple[mqt.core.mlir.CompiledProgram, ...]
-    ) -> dict[mqt.core.qdmi.ProgramFormat, mqt.core.mlir.TargetEnvironment]:
-        """Validate all format groups before submitting any program.
-
-        Programs compiled for this context's environment, or a copy of it, reuse its
-        target snapshot. Other groups obtain a fresh destination snapshot. Returns
-        destinations indexed by format.
-        """
-
-    def try_submit(
+    def batch(
         self,
-        programs: Sequence[mqt.core.mlir.CompiledProgram],
-        num_shots: int,
+        programs: tuple[mqt.core.mlir.CompiledProgram, ...],
+        shots: int | Sequence[int],
         *,
         seed: int | None = None,
-        destination: mqt.core.mlir.TargetEnvironment | None = None,
-    ) -> mqt.core.qdmi.Job | None:
-        """Submit a compatible group, returning None if the provider declines it.
+        max_retries: int = 0,
+    ) -> mqt.core.qdmi.Batch:
+        """Prepare an unsubmitted native batch and retain its payloads.
 
         Args:
-            programs: Programs with one payload format.
-            num_shots: Nonnegative shot count applied to every program.
-            seed: Optional base seed for the program group.
-            destination: Validated destination from prepare, or this context's snapshot.
-        """
-
-    def supports(
-        self, program_format: mqt.core.qdmi.ProgramFormat, count: int, num_shots: int, *, seed: int | None = None
-    ) -> bool:
-        """Check whether the device accepts a job of this size without submitting it.
-
-        Args:
-            program_format: Payload format of every program.
-            count: Positive number of programs in the job.
-            num_shots: Nonnegative shot count applied to every program.
-            seed: Optional base seed for the program group.
-
-        Returns:
-            False if the device declines this format and count with these parameters.
-            A supported size can still be declined for its actual programs.
+            programs: Immutable tuple of compiled programs retained for retries.
+            shots: A common shot count or one count per input.
+            seed: Base seed, offset by the original input index on every submission.
+            max_retries: Maximum automatic replacements per failed input.
         """

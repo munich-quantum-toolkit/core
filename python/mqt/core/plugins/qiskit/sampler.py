@@ -81,7 +81,7 @@ class QDMISampler(BaseSamplerV2):
         groups: dict[int, dict[int, SamplerPub]] = {}
         for i, item in enumerate(pubs):
             pub = SamplerPub.coerce(item, default)
-            if not pub.circuit.cregs:
+            if pub.circuit.num_clbits and not pub.circuit.cregs:
                 warnings.warn(f"PUB {i} has no output classical registers and will have empty data.", stacklevel=2)
             groups.setdefault(pub.shots or default, {})[i] = pub
 

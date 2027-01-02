@@ -25,7 +25,7 @@
 #include "nanobind/stl/variant.h"
 #include "nanobind/stl/vector.h"
 
-#include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/SmallVector.h"
 
 #include <cstdint>
@@ -34,6 +34,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace mqt::bindings {
@@ -114,79 +115,43 @@ void registerQDMIRuntime(nb::module_& module) {
           "environment", &runtime::Context::environment,
           "Target environment used to compile programs for this context.")
       .def(
-          "prepare",
-          [](const runtime::Context& context, const nb::tuple& programs) {
-            llvm::SmallMapVector<
-                QDMI_Program_Format,
-                llvm::SmallVector<const mlir::CompiledProgram*>, 4>
-                groups;
+          "batch",
+          [](const runtime::Context& context, const nb::tuple& programs,
+             const std::variant<size_t, std::vector<size_t>>& shots,
+             std::optional<uint32_t> seed, size_t retries) {
+            if (const auto* counts = std::get_if<std::vector<size_t>>(&shots);
+                counts && counts->size() != programs.size()) {
+              throw nb::value_error("Expected one shot count per program");
+            }
+            llvm::SmallVector<const mlir::CompiledProgram*> inputs;
+            inputs.reserve(programs.size());
             for (const auto program : programs) {
-              const auto& compiled =
-                  nb::cast<const mlir::CompiledProgram&>(program);
-              groups[compiled.programFormat()].push_back(&compiled);
+              if (!nb::isinstance<mlir::CompiledProgram>(program)) {
+                throw nb::type_error("Expected a compiled program");
+              }
+              inputs.push_back(nb::inst_ptr<mlir::CompiledProgram>(program));
             }
-            nb::dict destinations;
-            for (const auto& [format, group] : groups) {
-              auto destination = [&] {
-                const nb::gil_scoped_release release;
-                return unwrap(context.prepare(group));
-              }();
-              destinations[nb::cast(format)] = nb::cast(std::move(destination));
-            }
-            return destinations;
-          },
-          "programs"_a,
-          nb::sig("def prepare(self, programs: "
-                  "tuple[mqt.core.mlir.CompiledProgram, ...]) -> "
-                  "dict[mqt.core.qdmi.ProgramFormat, "
-                  "mqt.core.mlir.TargetEnvironment]"),
-          R"doc(Validate all format groups before submitting any program.
-
-Programs compiled for this context's environment, or a copy of it, reuse its
-target snapshot. Other groups obtain a fresh destination snapshot. Returns
-destinations indexed by format.
-)doc")
-      .def(
-          "try_submit",
-          [](const runtime::Context& context,
-             const std::vector<const mlir::CompiledProgram*>& programs,
-             size_t shots, std::optional<uint32_t> seed,
-             const mlir::TargetEnvironment* destination) {
-            const auto parameters = context.jobParameters(shots, seed);
             const nb::gil_scoped_release release;
-            return unwrap(context.trySubmit(programs, parameters, destination));
+            return std::visit(
+                [&](const auto& counts) {
+                  return unwrap(context.batch(
+                      inputs, llvm::ArrayRef<size_t>(counts), seed, retries));
+                },
+                shots);
           },
-          "programs"_a, "num_shots"_a, nb::kw_only(), "seed"_a = nb::none(),
-          "destination"_a = nb::none(),
-          R"doc(Submit a compatible group, returning None if the provider declines it.
+          "programs"_a, "shots"_a, nb::kw_only(), "seed"_a = nb::none(),
+          "max_retries"_a = 0, nb::keep_alive<0, 1>(), nb::keep_alive<0, 2>(),
+          nb::sig("def batch(self, programs: "
+                  "tuple[mqt.core.mlir.CompiledProgram, ...], "
+                  "shots: int | collections.abc.Sequence[int], *, seed: int | "
+                  "None = None, max_retries: int = 0) -> mqt.core.qdmi.Batch"),
+          R"doc(Prepare an unsubmitted native batch and retain its payloads.
 
 Args:
-    programs: Programs with one payload format.
-    num_shots: Nonnegative shot count applied to every program.
-    seed: Optional base seed for the program group.
-    destination: Validated destination from prepare, or this context's snapshot.
-)doc")
-      .def(
-          "supports",
-          [](const runtime::Context& context, const QDMI_Program_Format format,
-             const size_t count, size_t shots, std::optional<uint32_t> seed) {
-            const auto parameters = context.jobParameters(shots, seed);
-            const nb::gil_scoped_release release;
-            return unwrap(context.supports(format, count, parameters));
-          },
-          "program_format"_a, "count"_a, "num_shots"_a, nb::kw_only(),
-          "seed"_a = nb::none(),
-          R"doc(Check whether the device accepts a job of this size without submitting it.
-
-Args:
-    program_format: Payload format of every program.
-    count: Positive number of programs in the job.
-    num_shots: Nonnegative shot count applied to every program.
-    seed: Optional base seed for the program group.
-
-Returns:
-    False if the device declines this format and count with these parameters.
-    A supported size can still be declined for its actual programs.
+    programs: Immutable tuple of compiled programs retained for retries.
+    shots: A common shot count or one count per input.
+    seed: Base seed, offset by the original input index on every submission.
+    max_retries: Maximum automatic replacements per failed input.
 )doc");
 }
 

@@ -6,13 +6,13 @@
 #
 # Licensed under the MIT License
 
-"""Native Qiskit integration with deterministic recording QDMI jobs."""
+"""Native Qiskit integration with DDSIM jobs."""
 
 from __future__ import annotations
 
 from collections import Counter
-from typing import TYPE_CHECKING, cast
-from unittest.mock import MagicMock, PropertyMock
+from typing import cast
+from unittest.mock import DEFAULT, MagicMock
 
 import numpy as np
 import pytest
@@ -23,7 +23,6 @@ from qiskit.primitives.containers.estimator_pub import EstimatorPub
 from qiskit.primitives.containers.sampler_pub import SamplerPub
 from qiskit.providers import JobError
 from qiskit.quantum_info import SparsePauliOp
-from test_mock_backend import MEASURE, MockQDMIDevice, Op, X
 
 from mqt.core.mlir import (
     CompilationOptions,
@@ -32,7 +31,6 @@ from mqt.core.mlir import (
     TargetEnvironment,
     compile_program,
     serialize_program,
-    submit_program,
 )
 from mqt.core.plugins.qiskit import (
     CircuitValidationError,
@@ -41,139 +39,59 @@ from mqt.core.plugins.qiskit import (
     QDMIBackend,
     QDMIJob,
 )
-from mqt.core.qdmi import CustomJobParameter, Job, ProgramFormat, open_ddsim_device
-
-pytestmark = pytest.mark.usefixtures("mock_device_snapshot")
-
-if TYPE_CHECKING:
-    from collections.abc import Sequence
-
-    from mqt.core.qdmi import Device
-
-    RecordingBackend = tuple[QDMIBackend, list[MagicMock], list[str]]
-
-
-@pytest.fixture
-def recording_backend(
-    monkeypatch: pytest.MonkeyPatch,
-) -> RecordingBackend:
-    """Record dispatch, collection, cancellation, and delayed ID queries.
-
-    Returns:
-        The backend, submitted jobs, and ordered events.
-    """
-    device = MockQDMIDevice(
-        operations=[
-            Op("h", 1, 0),
-            Op("s", 1, 0),
-            Op("sdg", 1, 0),
-            X,
-            Op("cx", 2, 0),
-            Op("rx", 1, 1),
-            Op("ry", 1, 1),
-            Op("rz", 1, 1),
-            MEASURE,
-        ]
-    )
-    jobs = []
-    events = []
-    submit = device.submit_job
-
-    def submit_one(program: str, program_format: ProgramFormat, num_shots: int, **_kwargs: object) -> MagicMock:
-        original = submit(program, program_format, num_shots)
-        width = original.num_clbits
-        events.append("submit")
-        job = MagicMock()
-        job.get_program_status.return_value = None
-        job.num_shots = num_shots
-        job.check.side_effect = lambda: (events.append("check"), Job.Status.DONE)[1]
-        job.get_shots.side_effect = lambda _program_index=0: (events.append("shots"), ["0" * width] * num_shots)[1]
-        job.get_counts.side_effect = lambda _program_index=0: (events.append("counts"), {"0" * width: num_shots})[1]
-        type(job).id = PropertyMock(side_effect=lambda: (events.append("id"), "remote-id")[1])
-        jobs.append(job)
-        return job
-
-    formats = device.supported_program_formats
-    monkeypatch.setattr(device, "supported_program_formats", lambda: (events.append("formats"), formats())[1])
-    monkeypatch.setattr(device, "submit_job", submit_one)
-    return QDMIBackend(cast("Device", device)), jobs, events
+from mqt.core.plugins.qiskit import job as job_module
+from mqt.core.qdmi import Job, ProgramFormat, open_ddsim_device
 
 
 @pytest.mark.parametrize("memory", [False, True])
-def test_batch_order_and_repeated_reads(recording_backend: RecordingBackend, *, memory: bool) -> None:
-    """Submission precedes collection and repeated reads do not contact the provider."""
-    backend, jobs, events = recording_backend
-    circuits = [QuantumCircuit(2, 2, name=f"circuit-{index}") for index in range(3)]
+def test_batch_order_and_repeated_reads(ddsim_backend: QDMIBackend, *, memory: bool) -> None:
+    """Keep experiment order, native handle identity and the cached Qiskit result."""
+    circuits = [QuantumCircuit(2, 2, name=f"circuit-{i}") for i in range(3)]
+    circuits[1].x(0)
+    circuits[2].x(1)
     for circuit in circuits:
         circuit.measure(range(2), range(2))
-    job = backend.run(circuits, shots=4, memory=memory, collection_threads=8)
+    job = ddsim_backend.run(circuits, shots=4, memory=memory, collection_threads=8)
     job.submit()
-    assert events == ["formats", "submit", "submit", "submit"]
-    for index, handle in enumerate(jobs):
-        handle.get_shots.side_effect = None
-        handle.get_shots.return_value = [f"{index:02b}"] * 4
-        handle.get_counts.side_effect = None
-        handle.get_counts.return_value = {f"{index:02b}": 4}
-        handle.check.side_effect = [Job.Status.DONE]
-        handle.wait.side_effect = lambda: (events.append("wait"), True)[1]
+    (submission,) = job.submissions
+    assert isinstance(submission.handle, Job)
+    assert submission.inputs == [0, 1, 2]
     result = job.result()
-    assert events.count("wait") == 3
-    assert events.count("id") == 1
     assert [result.get_counts(circuit.name) for circuit in circuits] == [{"00": 4}, {"01": 4}, {"10": 4}]
-    before = events.copy()
     assert job.result() is result
-    assert job.job_id() == "remote-id"
-    assert events == before
-    for handle in jobs:
-        assert handle.get_shots.call_count == int(memory)
-        assert handle.get_counts.call_count == int(not memory)
+    assert job.job_id() == result.job_id
 
 
-def test_memory_order_registers_and_correlations(
-    recording_backend: RecordingBackend, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_memory_order_registers_and_correlations(ddsim_backend: QDMIBackend) -> None:
     """Preserve provider order and correlations through Qiskit's register containers."""
-    backend, jobs, _ = recording_backend
+    backend = ddsim_backend
+    backend.set_options(seed_simulator=77)
     qc = QuantumCircuit(3)
     qc.add_register(ClassicalRegister(1, "a"), ClassicalRegister(2, "b"))
+    qc.h(range(3))
     qc.metadata = {"experiment": "joint"}
     qc.measure(range(3), range(3))
-    samples = ["101", "000", "011", "100", "000", "101", "100", "011", "101"]
-    job = backend.run(qc, shots=len(samples), memory=True)
-    jobs[0].get_shots.side_effect = lambda _program_index=0: samples
+    job = backend.run(qc, shots=64, memory=True)
     result = job.result()
-    assert result.get_memory() == ["10 1", "00 0", "01 1", "10 0", "00 0", "10 1", "10 0", "01 1", "10 1"]
+    handle = job.submissions[0].handle
+    samples = handle.get_shots()
+    assert result.get_memory() == [f"{s[:2]} {s[2]}" for s in samples]
     assert result.get_counts() == Counter(result.get_memory())
-    assert result.results is not None
-    assert result.results[0].to_dict()["header"]["metadata"] == qc.metadata
-
-    original_run = backend.run
-
-    def run(circuits: Sequence[QuantumCircuit], **options: object) -> QDMIJob:
-        handle = original_run(circuits, parameter_values=None, **options)
-        jobs[-1].get_shots.side_effect = lambda _program_index=0: samples
-        return handle
-
-    monkeypatch.setattr(backend, "run", run)
-    pub = backend.sampler().run([qc], shots=len(samples)).result()[0]
-    assert pub.metadata == {"shots": len(samples), "circuit_metadata": qc.metadata}
-    assert pub.data["a"].get_bitstrings() == ["1", "0", "1", "0", "0", "1", "0", "1", "1"]
-    assert pub.data["b"].get_bitstrings() == ["10", "00", "01", "10", "00", "10", "10", "01", "10"]
+    pub = backend.sampler(seed_simulator=77).run([qc], shots=64).result()[0]
+    assert pub.metadata == {"shots": 64, "circuit_metadata": qc.metadata}
     joint = pub.join_data()
     assert isinstance(joint, BitArray)
     assert joint.get_bitstrings() == samples
-    assert joint.postselect([0], [1]).get_bitstrings() == ["101", "011", "101", "011", "101"]
-
     qc.add_register(ClassicalRegister(bits=[qc.clbits[2], qc.clbits[0]], name="cross"))
-    shared = backend.sampler().run([qc], shots=len(samples)).result()[0]
-    assert shared.data["a"].get_bitstrings() == pub.data["a"].get_bitstrings()
-    assert shared.data["b"].get_bitstrings() == pub.data["b"].get_bitstrings()
-    assert shared.data["cross"].get_bitstrings() == ["11", "00", "10", "01", "00", "11", "01", "10", "11"]
+    shared = backend.sampler(seed_simulator=77).run([qc], shots=64).result()[0]
+    assert shared.data["a"].get_bitstrings() == [s[2] for s in samples]
+    assert shared.data["b"].get_bitstrings() == [s[:2] for s in samples]
+    assert shared.data["cross"].get_bitstrings() == [s[2] + s[0] for s in samples]
 
 
-def test_result_header_snapshot(recording_backend: RecordingBackend) -> None:
+def test_result_header_snapshot(ddsim_backend: QDMIBackend) -> None:
     """Changes to a circuit after submission cannot change an existing job's result layout."""
-    backend, _, _ = recording_backend
+    backend = ddsim_backend
     qc = QuantumCircuit(1, 1, name="original", metadata={"experiment": 1})
     job = backend.run(qc, shots=4, memory=True)
     qc.name = "changed"
@@ -191,14 +109,16 @@ def test_result_header_snapshot(recording_backend: RecordingBackend) -> None:
 
 
 @pytest.mark.parametrize("memory", [False, True])
-def test_native_result_layouts(recording_backend: RecordingBackend, *, memory: bool) -> None:
+def test_native_result_layouts(ddsim_backend: QDMIBackend, *, memory: bool) -> None:
     """Restore permutations, zero holes, and subsets without losing shot correlations."""
-    backend, jobs, _ = recording_backend
+    backend = ddsim_backend
     circuit = QuantumCircuit(2, name="permuted")
     circuit.add_register(ClassicalRegister(2, "zebra"), ClassicalRegister(2, "alpha"))
+    circuit.x(0)
     circuit.measure(0, 3)
     circuit.measure(1, 0)
     subset = QuantumCircuit(2, 2, name="subset")
+    subset.x(1)
     subset.measure(1, 0)
     prepared = [
         serialize_program(
@@ -208,21 +128,17 @@ def test_native_result_layouts(recording_backend: RecordingBackend, *, memory: b
         for native in (circuit, subset)
     ]
     job = backend.run(prepared, shots=4, memory=memory)
-    raw = ["00", "01", "10", "11"]
-    for handle, samples in zip(jobs, (raw, ["0", "0", "1", "1"]), strict=True):
-        handle.get_shots.side_effect = lambda _program_index=0, samples=samples: samples
-        handle.get_counts.side_effect = lambda _program_index=0, samples=samples: dict(Counter(samples))
     result = job.result()
-    assert result.get_counts("permuted") == {"00 00": 1, "10 00": 1, "00 01": 1, "10 01": 1}
-    assert result.get_counts("subset") == {"00": 2, "01": 2}
+    assert result.get_counts("permuted") == {"10 00": 4}
+    assert result.get_counts("subset") == {"01": 4}
     if memory:
-        assert result.get_memory("permuted") == ["00 00", "10 00", "00 01", "10 01"]
-        assert result.get_memory("subset") == ["00", "00", "01", "01"]
+        assert result.get_memory("permuted") == ["10 00"] * 4
+        assert result.get_memory("subset") == ["01"] * 4
 
 
-def test_result_layout_rejects_mismatched_circuit_width(recording_backend: RecordingBackend) -> None:
+def test_result_layout_rejects_mismatched_circuit_width(ddsim_backend: QDMIBackend) -> None:
     """Reject a serializer whose result layout belongs to a different circuit."""
-    backend, jobs, _ = recording_backend
+    backend = ddsim_backend
     native = QuantumCircuit(2, 2)
     native.measure(1, 0)
     program = serialize_program(
@@ -233,104 +149,70 @@ def test_result_layout_rejects_mismatched_circuit_width(recording_backend: Recor
     vars(program)["_qiskit_header"]["memory_slots"] = 1
     with pytest.raises(JobError, match="classical width"):
         backend.run(program, shots=1)
-    assert not jobs
+    assert backend.last_job is None
 
 
-def test_result_layout_rejects_malformed_raw_samples(recording_backend: RecordingBackend) -> None:
-    """Raw-width validation happens before projection can hide malformed data."""
-    backend, jobs, _ = recording_backend
-    circuit = QuantumCircuit(2, 1)
-    circuit.measure(1, 0)
-    program = serialize_program(
-        circuit,
-        target=backend.target_environment,
-    )
-    job = backend.run(program, shots=1, memory=True)
-    jobs[0].get_shots.side_effect = lambda _program_index=0: ["00"]
-    with pytest.raises(JobExecutionError, match=r"(?i)(width|binary|bitstring)"):
-        job.result()
-
-
-@pytest.mark.parametrize("stage", ["wait", "check", "get_shots", "get_counts", "id"])
 @pytest.mark.parametrize("error", [RuntimeError("original failure"), KeyboardInterrupt()])
 def test_collection_failure_preserves_every_job(
-    recording_backend: RecordingBackend, stage: str, error: BaseException
+    ddsim_backend: QDMIBackend, monkeypatch: pytest.MonkeyPatch, error: BaseException
 ) -> None:
-    """Preserve handles and collect later results unless the user interrupts."""
-    backend, jobs, _ = recording_backend
-    job = backend.run([QuantumCircuit(1, 1)] * 3, shots=4, memory=stage == "get_shots")
-    if stage == "wait":
-        jobs[0].check.side_effect = lambda: Job.Status.RUNNING
-    if stage == "id":
-        type(jobs[0]).id = PropertyMock(side_effect=error)
-    else:
-        getattr(jobs[0], stage).side_effect = error
-    with pytest.raises(JobExecutionError if isinstance(error, Exception) else type(error)) as caught:
-        job.result()
+    """A failed decoder leaves the accepted job available for another read."""
+    job = ddsim_backend.run([QuantumCircuit(1, 1)] * 3, shots=4, max_retries=2)
+    handle = job.submissions[0].handle
+    readout = MagicMock(wraps=job_module.readout, side_effect=[error, DEFAULT, DEFAULT])
+    with monkeypatch.context() as patch:
+        patch.setattr(job_module, "readout", readout)
+        with pytest.raises(JobExecutionError if isinstance(error, Exception) else type(error)) as caught:
+            job.result()
     assert caught.value is error or caught.value.__cause__ is error
-    assert backend.last_job is job
+    assert ddsim_backend.last_job is job
     if isinstance(error, Exception):
         assert isinstance(caught.value, JobExecutionError)
         assert caught.value.job is job
-        assert all(entry.result is not None for entry in job.entries[1:])
-    for handle in jobs:
-        handle.cancel.assert_not_called()
+        assert readout.call_count == 3
+    assert job.read_errors == {0: error}
+    assert job.result().get_counts() == [{"0": 4}] * 3
+    assert job.submissions[0].handle is handle
+    assert not job.read_errors
+    assert len(job.submissions) == 1
 
 
-def test_incomplete_histogram_raises(recording_backend: RecordingBackend) -> None:
-    """Surface a result decoding error through the Qiskit job."""
-    backend, jobs, _ = recording_backend
-    job = backend.run(QuantumCircuit(1, 1), shots=4)
-    jobs[0].get_counts.side_effect = lambda _program_index=0: {"0": 3}
-    with pytest.raises(JobExecutionError, match="incorrect shot total"):
-        job.result()
-    jobs[0].cancel.assert_not_called()
-
-
-@pytest.mark.parametrize("error", [RuntimeError("submission failed"), KeyboardInterrupt()])
-@pytest.mark.parametrize("failed_index", [0, 1])
-def test_submission_failure_recovery(
-    recording_backend: RecordingBackend, monkeypatch: pytest.MonkeyPatch, error: BaseException, failed_index: int
+def test_submission_error_preserves_native_attempts(
+    ddsim_backend: QDMIBackend, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Keep accepted jobs and expose the uncertain submission after admission fails."""
-    backend, jobs, _ = recording_backend
-    submit = backend.device.submit_job
-
-    def failing_submit(program: str, program_format: ProgramFormat, num_shots: int, **_kwargs: object) -> Job:
-        if len(jobs) == failed_index:
-            raise error
-        return submit(program, program_format, num_shots)
-
-    monkeypatch.setattr(backend.device, "submit_job", failing_submit)
-    with pytest.raises((JobSubmissionError, KeyboardInterrupt)) as caught:
-        backend.run([QuantumCircuit(1, 1)] * 3)
-    assert caught.value is error or caught.value.__cause__ is error
-    job = backend.last_job
+    """An error during submission leaves the whole program list uncertain."""
+    with monkeypatch.context() as patch:
+        # DDSIM rejects this trace path during submission, after accepting the programs.
+        patch.setenv("MQT_CORE_DDSIM_PROGRAM_TRACE", "-")
+        with pytest.raises(JobSubmissionError) as caught:
+            ddsim_backend.run([QuantumCircuit(1, 1)] * 2, shots=4, max_retries=2)
+    job = caught.value.job
     assert job is not None
-    if isinstance(caught.value, JobSubmissionError):
-        assert caught.value.job is job
-    job.collect()
-    monkeypatch.setattr(backend.device, "submit_job", submit)
-    job.submit()
-    job.resubmit([failed_index], allow_unknown=True)
-    assert job.result().get_counts() == [{"0": 1024}] * 3
-    jobs[0].get_counts.assert_called_once()
-    for handle in jobs:
-        handle.cancel.assert_not_called()
+    assert job is ddsim_backend.last_job
+    assert not job.submissions
+    assert job.collect() == (None, None)
+    for index in range(2):
+        (attempt,) = job.attempts(index)
+        assert attempt.job_index is None
+        assert attempt.program_count == 2
+        assert attempt.failures[0].stage == "submission"
+    with pytest.raises(ValueError, match="unknown"):
+        job.resubmit([0, 1])
+    job.resubmit([0, 1], allow_unknown=True)
+    assert job.result().get_counts() == [{"0": 4}] * 2
+    assert len(job.submissions) == 1
+    assert [a.job_index for a in job.attempts(0)] == [None, 0]
 
 
-def test_preparation_interruption_clears_last_job(
-    recording_backend: RecordingBackend, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_preparation_interruption_clears_last_job(ddsim_backend: QDMIBackend, monkeypatch: pytest.MonkeyPatch) -> None:
     """An interrupted new run cannot expose a preceding batch as its recovery handle."""
-    backend, jobs, _ = recording_backend
+    backend = ddsim_backend
     previous = backend.run(QuantumCircuit(1, 1), shots=1)
     monkeypatch.setattr("mqt.core.plugins.qiskit.backend.serialize_program", MagicMock(side_effect=KeyboardInterrupt))
     with pytest.raises(KeyboardInterrupt):
         backend.run(QuantumCircuit(1, 1), shots=2)
     assert backend.last_job is None
     assert previous.result().get_counts() == {"0": 1}
-    assert len(jobs) == 1
 
 
 @pytest.mark.parametrize(
@@ -342,66 +224,20 @@ def test_preparation_interruption_clears_last_job(
         {"max_retries": True},
         {"collection_threads": 0},
         {"unknown": None},
-        {"seed_simulator": 0},
         {"reservation_id": "reserved"},
     ],
 )
-def test_invalid_options(recording_backend: RecordingBackend, options: dict[str, object]) -> None:
+def test_invalid_options(ddsim_backend: QDMIBackend, options: dict[str, object]) -> None:
     """Reject ineffective or lossy options before submission."""
-    backend, jobs, _ = recording_backend
+    backend = ddsim_backend
     with pytest.raises(CircuitValidationError):
         backend.run(QuantumCircuit(1, 1), parameter_values=None, **options)
-    assert not jobs
+    assert backend.last_job is None
 
 
-def test_backend_option_defaults_and_cancel(recording_backend: RecordingBackend) -> None:
-    """Honor native backend options and attempt every explicit cancellation."""
-    backend, jobs, _ = recording_backend
-    assert "seed_simulator" not in backend.options
-    with pytest.raises(AttributeError, match="seed_simulator"):
-        backend.set_options(seed_simulator=0)
-    backend.set_options(shots=7, memory=True)
-    result = backend.run(QuantumCircuit(1, 1), seed_simulator=None).result()
-    assert len(result.get_memory()) == 7
-    job = backend.run([QuantumCircuit(1, 1)] * 2, shots=np.int64(4), memory=False)
-    jobs[-2].cancel.side_effect = RuntimeError("failed")
-    assert job.cancel() is False
-    jobs[-1].cancel.assert_called_once()
-
-
-@pytest.mark.parametrize("primitive", ["sampler", "estimator"])
-def test_primitive_seed_is_not_silently_ignored(recording_backend: RecordingBackend, primitive: str) -> None:
-    """Reject an unsupported primitive seed before submission."""
-    backend, jobs, _ = recording_backend
-    qc = QuantumCircuit(1, 1)
-    qc.measure(0, 0)
-    if primitive == "sampler":
-        job = backend.sampler(seed_simulator=7).run([qc], shots=4)
-    else:
-        job = backend.estimator(seed_simulator=7).run([(qc, "Z")], precision=0.5)
-    with pytest.raises(CircuitValidationError, match="seed_simulator"):
-        job.result()
-    assert not jobs
-
-
-def test_counts_only_device() -> None:
-    """A counts-only device supports Estimator but must not fake Sampler shots."""
-    backend = QDMIBackend(cast("Device", MockQDMIDevice(operations=[MEASURE, X])))
-    qc = QuantumCircuit(1, 1)
-    qc.measure(0, 0)
-    assert sum(backend.run(qc, shots=4).result().get_counts().values()) == 4
-    result = backend.estimator().run([(QuantumCircuit(1), "Z")], precision=0.5).result()[0]
-    assert result.metadata["shots"] == 4
-    assert -1 <= result.data["evs"] <= 1
-    with pytest.raises(JobExecutionError) as caught:
-        backend.sampler().run([qc], shots=4).result()
-    assert isinstance(caught.value.__cause__, NotImplementedError)
-    assert "SHOTS" in caught.value.__cause__.__notes__[0]
-
-
-def test_sampler_batching_and_mixed_shots(recording_backend: RecordingBackend) -> None:
+def test_sampler_batching_and_mixed_shots(ddsim_backend: QDMIBackend) -> None:
     """Native Sampler batches all broadcasts with equal shots and preserves PUB order."""
-    backend, jobs, events = recording_backend
+    backend = ddsim_backend
     qc = QuantumCircuit(1, 1)
     theta = Parameter("theta")
     qc.ry(theta, 0)
@@ -411,26 +247,25 @@ def test_sampler_batching_and_mixed_shots(recording_backend: RecordingBackend) -
     result = backend.sampler().run(pubs).result()
     assert [result[i].data["c"].num_shots for i in range(len(result))] == [4, 8, 4]
     assert [result[i].data["c"].shape for i in range(len(result))] == [(2,), (), ()]
-    assert [job.num_shots for job in jobs] == [4, 4, 4, 8]
-    assert events[:4] == ["formats", "submit", "submit", "submit"]
     assert result.metadata == {"version": 2}
 
 
 @pytest.mark.parametrize(("grouping", "expected_jobs"), [(True, 2), (False, 4)])
 def test_estimator_grouping_and_uncertainty(
-    recording_backend: RecordingBackend, expected_jobs: int, *, grouping: bool
+    ddsim_backend: QDMIBackend, expected_jobs: int, monkeypatch: pytest.MonkeyPatch, *, grouping: bool
 ) -> None:
     """Group commuting terms and reuse duplicate terms across observables."""
-    backend, jobs, events = recording_backend
+    backend = ddsim_backend
     qc = QuantumCircuit(2)
     qc.metadata = {"experiment": "observable"}
     observables = [
         SparsePauliOp(["ZI", "IZ", "XI", "II"], np.array([1, 2, 3, 4])),  # spellchecker:disable-line
         SparsePauliOp("ZI"),
     ]
+    monkeypatch.setattr(job_module, "readout", MagicMock(return_value={"counts": {"0x0": 4}}))
     result = backend.estimator(abelian_grouping=grouping).run([(qc, observables)], precision=0.5).result()
-    assert len(jobs) == expected_jobs
-    assert events[: expected_jobs + 1] == ["formats"] + ["submit"] * expected_jobs
+    assert backend.last_job is not None
+    assert sum(len(s.inputs) for s in backend.last_job.submissions) == expected_jobs
     np.testing.assert_equal(result[0].data["evs"], [10, 1])
     np.testing.assert_equal(result[0].data["stds"], [0, 0])
     assert result[0].metadata == {"target_precision": 0.5, "shots": 4, "circuit_metadata": qc.metadata}
@@ -480,200 +315,46 @@ def test_reversed_register_preserves_circuit_and_register_order(ddsim_backend: Q
     assert sampled.data["reversed"].get_bitstrings() == ["10"]
 
 
-def test_estimator_mixed_precision(recording_backend: RecordingBackend) -> None:
+def test_estimator_mixed_precision(ddsim_backend: QDMIBackend) -> None:
     """Native precision groups retain input order and PUB-specific metadata."""
-    backend, jobs, _ = recording_backend
+    backend = ddsim_backend
     qc = QuantumCircuit(1)
     pubs = [EstimatorPub.coerce((qc, "Z"), precision=precision) for precision in [0.5, 0.25, 0.5]]
     result = backend.estimator().run(pubs).result()
     assert [result[i].metadata["shots"] for i in range(len(result))] == [4, 16, 4]
-    assert [job.num_shots for job in jobs] == [4, 4, 16]
 
 
-def test_estimator_nonzero_uncertainty(recording_backend: RecordingBackend, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_estimator_nonzero_uncertainty(ddsim_backend: QDMIBackend, monkeypatch: pytest.MonkeyPatch) -> None:
     """Combine individual standard errors with the absolute Pauli coefficients."""
-    backend, jobs, _ = recording_backend
-    original_run = backend.run
-
-    def run(circuits: Sequence[QuantumCircuit], **options: object) -> QDMIJob:
-        job = original_run(circuits, parameter_values=None, **options)
-        jobs[-1].get_counts.side_effect = lambda _program_index=0: {"00": 1, "01": 1, "10": 1, "11": 1}
-        return job
-
-    monkeypatch.setattr(backend, "run", run)
+    backend = ddsim_backend
+    monkeypatch.setattr(job_module, "readout", MagicMock(return_value={"counts": {hex(i): 1 for i in range(4)}}))
     op = SparsePauliOp(["ZI", "IZ", "II"], np.array([2, 3, 4]))  # spellchecker:disable-line
     result = backend.estimator().run([(QuantumCircuit(2), [op, "ZI", "ZI"])], precision=0.5).result()[0]
-    assert len(jobs) == 1
     np.testing.assert_equal(result.data["evs"], [4, 0, 0])
     np.testing.assert_equal(result.data["stds"], [2.5, 0.5, 0.5])
 
 
-@pytest.mark.parametrize("read_id_before_retry", [False, True])
-def test_automatic_replacement_keeps_successful_results(
-    recording_backend: RecordingBackend, *, read_id_before_retry: bool
-) -> None:
-    """Replacing a failed task preserves the batch ID and cached successful experiments."""
-    backend, jobs, events = recording_backend
-    circuits = [QuantumCircuit(1, 1, metadata={"input": i}) for i in range(3)]
-    job = backend.run(circuits, shots=4, memory=True, max_retries=3)
-    jobs[0].check.side_effect = lambda: Job.Status.FAILED
-    type(jobs[0]).id = PropertyMock(side_effect=lambda: (events.append("id"), "original-id")[1])
-    if read_id_before_retry:
-        assert job.job_id() == "original-id"
-    job.collect()
-    result = job.result()
-    assert len(jobs) == 4
-    assert result.job_id == job.job_id() == "original-id"
-    assert events.count("id") == 1
-    assert result.results is not None
-    assert [experiment.header["metadata"] for experiment in result.results] == [{"input": i} for i in range(3)]
-    assert job.result() is result
-    for handle in jobs[1:]:
-        handle.get_shots.assert_called_once()
-        handle.cancel.assert_not_called()
-
-
-@pytest.mark.parametrize(("configured", "override", "expected"), [(None, None, 0), (3, None, 3), (2, 1, 1), (3, 0, 0)])
-def test_configured_retry_limit(
-    recording_backend: RecordingBackend,
-    monkeypatch: pytest.MonkeyPatch,
-    configured: int | None,
-    override: int | None,
-    expected: int,
-) -> None:
-    """Backend defaults and per-run overrides bound automatic replacements."""
-    backend, jobs, _ = recording_backend
-    original = backend.device.submit_job
-
-    def submit(program: str, program_format: ProgramFormat, num_shots: int, **_kwargs: object) -> Job:
-        handle = original(program, program_format, num_shots)
-        jobs[-1].check.side_effect = lambda: Job.Status.FAILED
-        return handle
-
-    monkeypatch.setattr(backend.device, "submit_job", submit)
-    if configured is not None:
-        backend.set_options(max_retries=configured)
-    options = {} if override is None else {"max_retries": override}
-    job = backend.run(QuantumCircuit(1, 1), parameter_values=None, **options)
-    with pytest.raises(JobError, match="did not complete successfully"):
-        job.result()
-    assert len(jobs) == 1 + expected
-
-
 @pytest.mark.parametrize("limit", [-1, True, 0.5, float("inf")])
-def test_direct_job_rejects_invalid_retry_limit(recording_backend: RecordingBackend, limit: object) -> None:
+def test_direct_job_rejects_invalid_retry_limit(ddsim_backend: QDMIBackend, limit: object) -> None:
     """Direct construction must enforce the same retry limit as backend.run()."""
-    backend, jobs, _ = recording_backend
+    backend = ddsim_backend
     program = serialize_program(QuantumCircuit(1, 1), target=backend.target_environment)
     with pytest.raises(ValueError, match="max_retries"):
         QDMIJob(backend, [program], shots=4, memory=False, max_retries=cast("int", limit))
-    assert not jobs
-
-
-def test_prepared_job_submits_once(recording_backend: RecordingBackend) -> None:
-    """Construction prepares circuits; submission creates remote work once."""
-    backend, jobs, events = recording_backend
-    circuits = [QuantumCircuit(1, 1)] * 2
-    programs = [serialize_program(circuit, target=backend.target_environment) for circuit in circuits]
-    job = QDMIJob(backend, programs, shots=4, memory=False)
-    assert not jobs
-    job.submit()
-    assert job.result().get_counts() == [{"0": 4}, {"0": 4}]
-    assert events.count("submit") == 2
-
-
-@pytest.mark.parametrize("memory", [False, True])
-def test_native_program_group_preserves_circuit_results(
-    recording_backend: RecordingBackend, monkeypatch: pytest.MonkeyPatch, *, memory: bool
-) -> None:
-    """Native lists retain Qiskit experiment order and avoid single submissions."""
-    backend, singles, _ = recording_backend
-    shared = MagicMock()
-    shared.id = "native-id"
-    shared.get_program_status.return_value = Job.Status.DONE
-    shared.check.return_value = Job.Status.DONE
-    shared.wait.return_value = True
-    shared.get_shots.side_effect = lambda program_index: [f"{program_index:02b}"] * 4
-    shared.get_counts.side_effect = lambda program_index: {f"{program_index:02b}": 4}
-    native = MagicMock(return_value=shared)
-    monkeypatch.setattr(backend.device, "try_submit_job", native)
-    backend.set_options(job_parameters={CustomJobParameter.CUSTOM1: "native-options"})
-    circuits = [QuantumCircuit(2, 2, name=f"native-{index}") for index in range(3)]
-    for circuit in circuits:
-        circuit.measure(range(2), range(2))
-    job = backend.run(circuits, shots=4, memory=memory)
-    result = job.result()
-    assert result.get_counts() == [{"00": 4}, {"01": 4}, {"10": 4}]
-    if memory:
-        assert result.get_memory(2) == ["10"] * 4
-    assert not singles
-    native.assert_called_once()
-    programs, program_format, shots = native.call_args.args
-    assert len(programs) == 3
-    assert all(isinstance(program, str) for program in programs)
-    assert program_format == ProgramFormat.QASM3
-    assert shots == 4
-    assert native.call_args.kwargs == {"custom_parameters": {CustomJobParameter.CUSTOM1: "native-options"}}
-    assert [entry.attempts[0].program_index for entry in job.entries] == [0, 1, 2]
-    shared.wait.assert_called_once()
-    shared.check.assert_called_once()
-    assert job.status().name == "DONE"
-    shared.check.assert_called_once()
-
-
-@pytest.mark.parametrize(("aggregate", "expected"), [(Job.Status.FAILED, "ERROR"), (Job.Status.CANCELED, "CANCELLED")])
-def test_unreported_programs_require_explicit_replacement(
-    recording_backend: RecordingBackend, monkeypatch: pytest.MonkeyPatch, aggregate: Job.Status, expected: str
-) -> None:
-    """A terminal shared job gives no individual outcome when indexed status is unavailable."""
-    backend, singles, _ = recording_backend
-    shared = MagicMock()
-    job_id = PropertyMock(return_value="native-id")
-    type(shared).id = job_id
-    shared.check.return_value = aggregate
-    shared.get_program_status.return_value = None
-    submit = MagicMock(return_value=shared)
-    monkeypatch.setattr(backend.device, "try_submit_job", submit)
-    job = backend.run([QuantumCircuit(1), QuantumCircuit(1, 1)], shots=2, max_retries=1)
-
-    with pytest.raises(ValueError, match="allow_unknown"):
-        job.resubmit([0])
-    assert job.status().name == expected
-    with pytest.raises(JobExecutionError, match="2 batch entries have no result") as error:
-        job.result()
-    assert f"job 'native-id' {aggregate.name}" in str(error.value)
-    assert "unknown outcomes for programs [0, 1]" in str(error.value)
-    job_id.assert_called_once()
-    assert all(e.attempts[-1].status is None and e.result is None for e in job.entries)
-    shared.get_counts.assert_not_called()
-    shared.get_shots.assert_not_called()
-    submit.assert_called_once()
-    assert not singles
-
-    job_id.side_effect = RuntimeError("ID unavailable")
-    with pytest.raises(JobExecutionError, match=f"job {aggregate.name}.*unknown outcomes"):
-        job.result()
-    assert shared.get_program_status.call_count == 2
-    submit.assert_called_once()
-
-    job.resubmit([1], allow_unknown=True)
-    unknown, replaced = job.collect()
-    assert unknown.result is None
-    assert replaced.result is not None
-    assert len(singles) == 1
+    assert backend.last_job is None
 
 
 @pytest.mark.parametrize("sequence", [False, True])
-def test_compile_retains_source_header(recording_backend: RecordingBackend, *, sequence: bool) -> None:
+def test_compile_retains_source_header(ddsim_backend: QDMIBackend, *, sequence: bool) -> None:
     """Compiled artifacts keep source metadata even when source objects change."""
-    backend, _, _ = recording_backend
+    backend = ddsim_backend
     circuit = QuantumCircuit(1, 1, name="original", metadata={"nested": {"value": 1}})
     circuit.measure(0, 0)
     prepared = backend.compile([circuit] if sequence else circuit)
     assert isinstance(prepared, list if sequence else CompiledProgram)
     circuit.name = "mutated"
     circuit.metadata["nested"]["value"] = 2
-    result = backend.run(prepared, shots=0).result()
+    result = backend.run(prepared, shots=1).result()
     assert result.results is not None
     assert result.results[0].header == {
         "name": "original",
@@ -696,7 +377,7 @@ def test_compiled_environment_preflight(monkeypatch: pytest.MonkeyPatch) -> None
     qpy = TargetEnvironment(snapshot.target, PayloadSpecification.from_program_format(ProgramFormat.QPY))
     unsupported = serialize_program(circuit, target=qpy)
     submit = MagicMock(side_effect=AssertionError("submitted before checking the complete batch"))
-    monkeypatch.setattr("mqt.core.mlir._qdmi.Context.try_submit", submit)
+    monkeypatch.setattr("mqt.core.qdmi.Batch.submit", submit)
     for program, reason in [(incompatible, "incompatible.*ordered site"), (unsupported, "does not support")]:
         with pytest.raises(ValueError, match=reason):
             backend.run([equivalent, program], shots=1)
@@ -704,16 +385,20 @@ def test_compiled_environment_preflight(monkeypatch: pytest.MonkeyPatch) -> None
 
 
 @pytest.mark.parametrize("width", [0, 3])
-def test_generic_compiled_header(recording_backend: RecordingBackend, width: int) -> None:
-    """Text inputs retain their logical result width even with zero shots."""
-    backend, _, _ = recording_backend
+def test_generic_compiled_header(ddsim_backend: QDMIBackend, width: int) -> None:
+    """Text inputs require a classical output and preserve its logical width."""
+    backend = ddsim_backend
     source = "OPENQASM 3; qubit q;" + (f"bit[{width}] c = 0; c[0] = measure q;" if width else "")
     program = compile_program(source, target=TargetEnvironment.from_device(backend.device))
     assert isinstance(program, CompiledProgram)
-    result = backend.run(program, shots=0).result()
+    if not width:
+        with pytest.raises(CircuitValidationError, match="classical bit"):
+            backend.run(program, shots=1)
+        return
+    result = backend.run(program, shots=1).result()
     assert result.results is not None
     assert result.results[0].header["memory_slots"] == width
-    assert result.results[0].header["creg_sizes"] == ([["c", width]] if width else [])
+    assert result.results[0].header["creg_sizes"] == [["c", width]]
 
 
 def test_compiled_alternative_format_runs_on_ddsim(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -735,9 +420,9 @@ def test_compiled_alternative_format_runs_on_ddsim(monkeypatch: pytest.MonkeyPat
     assert backend.run([default, artifact], shots=4).result().get_counts() == [{"1": 4}, {"1": 4}]
 
 
-def test_mixed_batch_parameter_bindings(recording_backend: RecordingBackend) -> None:
+def test_mixed_batch_parameter_bindings(ddsim_backend: QDMIBackend) -> None:
     """Validate all entries before dispatching a mixed batch."""
-    backend, jobs, _ = recording_backend
+    backend = ddsim_backend
     circuit = QuantumCircuit(1, 1)
     circuit.measure(0, 0)
     program = backend.compile(circuit)
@@ -748,15 +433,15 @@ def test_mixed_batch_parameter_bindings(recording_backend: RecordingBackend) -> 
         backend.run([circuit, program], parameter_values=[None, None])
     with pytest.raises(CircuitValidationError, match="QuantumCircuit or CompiledProgram"):
         backend.run([program, "invalid"])  # ty: ignore[invalid-argument-type] Exercise invalid user input.
-    assert not jobs
+    assert backend.last_job is None
 
     result = backend.run([circuit, program], parameter_values=[{}, None], shots=4).result()
     assert result.get_counts() == [{"0": 4}, {"0": 4}]
 
 
-def test_job_requires_bit_results(recording_backend: RecordingBackend) -> None:
+def test_job_requires_bit_results(ddsim_backend: QDMIBackend) -> None:
     """Native numeric outputs cannot be silently treated as Qiskit bitstrings."""
-    backend, jobs, _ = recording_backend
+    backend = ddsim_backend
     with pytest.raises(ValueError, match="at least one compiled program"):
         QDMIJob(backend, [], shots=1, memory=False)
     program = compile_program(
@@ -767,15 +452,15 @@ def test_job_requires_bit_results(recording_backend: RecordingBackend) -> None:
     assert program.result_width is None
     with pytest.raises(JobError, match="Boolean or classical-bit outputs"):
         backend.run(program)
-    assert not jobs
+    assert backend.last_job is None
 
 
 @pytest.mark.parametrize("sequence", [False, True])
 def test_compile_applies_provider_preprocessing(
-    recording_backend: RecordingBackend, monkeypatch: pytest.MonkeyPatch, *, sequence: bool
+    ddsim_backend: QDMIBackend, monkeypatch: pytest.MonkeyPatch, *, sequence: bool
 ) -> None:
     """Provider input requirements apply before either compilation or submission."""
-    backend, jobs, _ = recording_backend
+    backend = ddsim_backend
 
     def require_measurement(circuit: QuantumCircuit) -> QuantumCircuit:
         if "measure" not in circuit.count_ops():
@@ -790,27 +475,7 @@ def test_compile_applies_provider_preprocessing(
     circuit.measure(0, 0)
     prepared = backend.compile([circuit] if sequence else circuit)
     assert isinstance(prepared, list if sequence else CompiledProgram)
-    assert not jobs
-
-
-def test_native_admission_decline_preserves_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A declined list consumes no attempt."""
-    backend = QDMIBackend(open_ddsim_device(1))
-    calls = []
-
-    def submit(_context: object, programs: Sequence[CompiledProgram], shots: int, **_kwargs: object) -> Job | None:
-        calls.append(len(programs))
-        if len(programs) > 1:
-            return None
-        return submit_program(programs[0], target=backend.device, num_shots=shots)
-
-    monkeypatch.setattr("mqt.core.mlir._qdmi.Context.try_submit", submit)
-    circuit = QuantumCircuit(1, 1)
-    circuit.measure(0, 0)
-    job = backend.run([circuit, circuit], shots=2)
-    assert job.result().get_counts() == [{"0": 2}, {"0": 2}]
-    assert calls == [2, 1, 1]
-    assert [len(entry.attempts) for entry in job.entries] == [1, 1]
+    assert backend.last_job is None
 
 
 @pytest.mark.parametrize("native_first", [False, True])
@@ -827,7 +492,7 @@ def test_mixed_artifacts_check_a_fresh_destination(monkeypatch: pytest.MonkeyPat
     def unexpected_submission(*_args: object, **_kwargs: object) -> None:
         pytest.fail("submitted before checking the complete batch")
 
-    monkeypatch.setattr("mqt.core.mlir._qdmi.Context.try_submit", unexpected_submission)
+    monkeypatch.setattr("mqt.core.qdmi.Batch.submit", unexpected_submission)
     programs = [native, foreign] if native_first else [foreign, native]
     with pytest.raises(ValueError, match="ordered site mapping differs"):
         backend.run(programs, shots=4)

@@ -69,10 +69,8 @@ static runtime::Readout readout(const qdmi::Job& job, size_t width,
                                 size_t shots, size_t programIndex,
                                 const std::optional<mlir::ResultLayout>& layout,
                                 bool memory) {
+  const nb::gil_scoped_release release;
   runtime::Readout result;
-  if (width == 0) {
-    return result;
-  }
   if (memory) {
     const auto packed = unwrap(qdmi::detail::getPackedShots(job, programIndex));
     result = decoded(runtime::decodePackedReadout(packed.rows(), packed.count,
@@ -101,10 +99,8 @@ void registerResultBindings(nb::module_& qiskit) {
       "readout",
       [](const qdmi::Job& job, size_t width, size_t shots, size_t programIndex,
          const std::optional<mlir::ResultLayout>& layout, bool memory) {
-        auto values = [&] {
-          const nb::gil_scoped_release release;
-          return readout(job, width, shots, programIndex, layout, memory);
-        }();
+        const auto values =
+            readout(job, width, shots, programIndex, layout, memory);
         llvm::SmallVector<nb::str> keys;
         if (memory) {
           keys.reserve(values.outcomes.size());
@@ -134,7 +130,7 @@ void registerResultBindings(nb::module_& qiskit) {
 
 Args:
     job: Completed provider job whose results are read.
-    width: Number of classical output bits. Zero yields empty counts and memory.
+    width: Positive number of classical output bits.
     shots: Expected number of shots.
     program_index: Program within a multi-program job.
     layout: Projection from provider output to logical classical bits.

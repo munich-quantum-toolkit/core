@@ -195,7 +195,8 @@ shot-partition order. `submitted_jobs` counts QDMI jobs.
 Use `with qp.Tracker(device) as tracker:` to record accepted program executions
 (`executions`), requested shots, batches, and the number of tapes in each batch
 (`batch_len`). Shot-vector copies count as separate executions even when grouped
-in one native job. Tracking includes accepted jobs whose execution later fails.
+in one native job. The tracker receives one update per accepted job after
+submission, including any jobs accepted before a submission error.
 
 Keep the device alive while using compiled functions. They use its open QDMI
 session and job parameters; saved executables cannot restore that session in
@@ -260,27 +261,24 @@ device = qp.device(
 )
 ```
 
-Ordinary QNodes compile each preprocessed tape with
-{py:meth}`~mqt.core.plugins.pennylane.device.QDMIDevice.prepare_program`. It
-returns a {py:class}`~mqt.core.mlir.CompiledProgram`, or `None` when MQT Core
-knows the results without a device job. The device compiles all tapes of a batch
-in order before it submits a job. To record the payload, program format, and
-result layout of each program, override the method in a subclass:
+Ordinary QNodes compile preprocessed tapes in parallel. To inspect the programs
+before submission, prepare a job from one tape or an iterable of tapes. Use
+`trace_file` with a single tape only. A batch or stream of several tapes would
+overwrite earlier traces.
 
 ```python
-from mqt.core.plugins.pennylane import QDMIDevice
-
-
-class RecordingDevice(QDMIDevice):
-    def prepare_program(self, tape):
-        program = super().prepare_program(tape)
-        if program is not None:
-            record(program.program_format, program.payload, program.result_layout)
-        return program
+job = device.prepare(tapes)
+for program in job.programs:
+    record(program.program_format, program.payload, program.result_layout)
+job.submit()
+results = job.result()
 ```
 
-Catalyst-compiled QNodes compile their programs in native code and do not call
-this method.
+Each shot copy sent to the device has one entry in `job.programs` and reserves
+one simulator seed on a seeded device. Use those indices to select submissions
+or inspect attempts. `job.result()` restores the tape order and includes results
+computed locally, such as measurements of an untouched register.
+Catalyst-compiled QNodes use the native runtime directly.
 
 To inspect or transform a circuit without opening a device session, import a
 preprocessed tape with {py:meth}`~mqt.core.mlir.QCProgram.from_pennylane`:
@@ -450,7 +448,7 @@ PennyLane's
 tapes, postprocess = qp.workflow.construct_batch(bell_state, level="device")()
 job = device.submit(tapes)
 # Accepted QDMI handles are available before waiting for results.
-job_ids = [attempt.handle.id for entry in job.entries for attempt in entry.attempts if attempt.handle is not None]
+job_ids = [submission.handle.id for submission in job.submissions]
 counts = postprocess(job.result())[0]
 ```
 
@@ -465,20 +463,20 @@ retained jobs:
 ```{code-cell} ipython3
 job = device.last_job
 assert job is not None  # A batch was prepared by submit().
-entries = job.collect()
+partial_results = job.collect()
 counts = postprocess(job.result())[0]
 ```
 
-`collect()` reads accepted work without starting new executions; its entries
-retain attempts, results, and errors. Each successful entry caches the completed
-measurement result for one preprocessed tape and shot partition. A tape with
-multiple measurements retains their tuple; a single measurement retains its
-scalar, array, or counts dictionary. Aggregate readout computes wire marginals
-natively from provider histograms, falling back to shots when histograms are
-unavailable. Mixed sample tapes and custom measurements use ordered samples. If
-needed, use `job.submit()` for untouched inputs or `job.resubmit([i])` to
-replace a failed or cancelled attempt, then retrieve the result again.
-Successful results are reused. See
+`collect()` returns one result per entry in `job.programs`, with `None` for
+missing results. It starts no new executions. Use `job.attempts(i)` for the
+provider history of a flat input index and `job.read_errors` for decoding errors
+from the last collection. A tape with multiple measurements retains their tuple;
+a single measurement retains its scalar, array, or counts dictionary. Aggregate
+readout computes wire marginals natively from provider histograms, falling back
+to shots when histograms are unavailable. Mixed sample tapes and custom
+measurements use ordered samples. If needed, use `job.submit()` for untouched
+inputs or `job.resubmit([i])` to replace a failed or cancelled attempt, then
+retrieve the result again. Successful results are reused. See
 {py:class}`~mqt.core.plugins.pennylane.job.PennyLaneJob` for uncertain
 submissions and explicit cancellation.
 

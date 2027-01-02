@@ -46,6 +46,10 @@ class Context(_ExecutionContext):
         Byte parameters are copied so later submissions do not borrow Python storage.
         """
 
+    @property
+    def options(self) -> mqt.core.mlir.CompilationOptions:
+        """Compiler options of this device."""
+
     def compile(
         self, tape: pennylane.tape.QuantumScript | pennylane2.core.qscript.QuantumScript, wires: Sequence[Hashable]
     ) -> mqt.core.mlir.CompiledProgram | None:
@@ -60,7 +64,7 @@ class Context(_ExecutionContext):
         """
 
     def reserve_seeds(self, count: int) -> int | None:
-        """Reserve seeds for a batch of prepared programs."""
+        """Reserve a seed for each program on a seeded device."""
 
     @property
     def id(self) -> int:

@@ -20,8 +20,6 @@
 
 #include "qdmi/constants.h"
 
-#include "llvm/ADT/ArrayRef.h"
-#include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSwitch.h"
@@ -111,63 +109,41 @@ void executeMQTCUDAQRequestV1(const MQT_CUDAQ_Request* input, void* context,
     }
   }
 
-  llvm::SmallVector<qdmi::Job, 1> jobs;
-  size_t finishedJobs = 0;
-  llvm::scope_exit cancelUnfinished([&] {
-    for (const auto& job : llvm::ArrayRef(jobs).drop_front(finishedJobs)) {
-      try {
-        llvm::consumeError(job.cancel());
-      } catch (...) { // NOLINT(bugprone-empty-catch)
-        // Keep the original execution failure during best-effort rollback.
-      }
-    }
-  });
-  // A provider can decline a batch and still accept its programs one by one.
-  if (auto batch = unwrap(
-          mlir::trySubmitPrograms(device, programs, parameters, &target))) {
-    jobs.push_back(std::move(*batch));
-  } else {
-    jobs.reserve(count);
-    for (const auto* program : programs) {
-      jobs.push_back(
-          unwrap(mlir::submitProgram(device, *program, parameters, &target)));
-    }
+  auto batch =
+      unwrap(mlir::prepareProgramBatch(device, programs, parameters, &target));
+  auto error = batch.submit();
+  if (!error) {
+    error = batch.wait();
+  }
+  if (error) {
+    llvm::consumeError(batch.cancel());
+    throw std::runtime_error(llvm::toString(std::move(error)));
   }
 
-  const auto programsPerJob = jobs.size() == 1 ? count : 1;
-  size_t output = 0;
-  for (const auto& job : jobs) {
-    if (!unwrap(job.wait())) {
-      throw std::runtime_error("QDMI job did not finish.");
-    }
-    ++finishedJobs;
-    if (unwrap(job.check()) != QDMI_JOB_STATUS_DONE) {
-      throw std::runtime_error("QDMI job did not complete successfully.");
-    }
-    for (size_t j = 0; j < programsPerJob; ++j, ++output) {
-      const auto& program = compiled[output];
-      const auto result =
-          mqt::runtime::readout(job, *program.resultWidth(), request.shots, j,
-                                program.resultLayout(), true);
-      const MQT_CUDAQ_Readout readout{
-          .outcomes = &result,
-          .outcomeCount = result.outcomes.size(),
-          .getOutcome =
-              [](const void* outcomes, size_t index) {
-                const auto& [bits, count] =
-                    static_cast<const mqt::runtime::Readout*>(outcomes)
-                        ->outcomes[index];
-                return MQT_CUDAQ_Outcome{
-                    .bits = bits.c_str(),
-                    .count = count,
-                };
-              },
-          .order = result.order.data(),
-          .orderSize = result.order.size(),
-      };
-      if (receive(context, output, &readout, nullptr) == 0) {
-        return;
-      }
+  for (size_t output = 0; output < count; ++output) {
+    const auto attempt = batch.attempts(output).back();
+    const auto& program = compiled[output];
+    const auto result = mqt::runtime::readout(
+        batch.job(*attempt.jobIndex), *program.resultWidth(), request.shots,
+        attempt.program, program.resultLayout(), true);
+    const MQT_CUDAQ_Readout readout{
+        .outcomes = &result,
+        .outcomeCount = result.outcomes.size(),
+        .getOutcome =
+            [](const void* outcomes, size_t index) {
+              const auto& [bits, count] =
+                  static_cast<const mqt::runtime::Readout*>(outcomes)
+                      ->outcomes[index];
+              return MQT_CUDAQ_Outcome{
+                  .bits = bits.c_str(),
+                  .count = count,
+              };
+            },
+        .order = result.order.data(),
+        .orderSize = result.order.size(),
+    };
+    if (receive(context, output, &readout, nullptr) == 0) {
+      return;
     }
   }
 } catch (const std::exception& error) {

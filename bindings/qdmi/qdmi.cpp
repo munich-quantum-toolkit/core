@@ -50,6 +50,9 @@
 #include <vector>
 
 namespace mqt {
+namespace bindings {
+void registerQDMIBatch(const nanobind::module_& module);
+}
 using bindings::bindResult;
 using bindings::invoke;
 using bindings::JobParameterMap;
@@ -505,6 +508,8 @@ when the custom slot is unsupported.)pb");
       .value("DONE", QDMI_JOB_STATUS_DONE)
       .value("CANCELED", QDMI_JOB_STATUS_CANCELED)
       .value("FAILED", QDMI_JOB_STATUS_FAILED);
+
+  bindings::registerQDMIBatch(qdmiModule);
 
   nb::enum_<QDMI_Program_Format>(qdmiModule, "ProgramFormat",
                                  "Enumeration of program formats.")

@@ -162,10 +162,11 @@ their values. Some services require a provider-specific backend.
 
 All parameters must be bound before submission. `parameter_values` can bind
 already-native parameterized circuits; it cannot make a non-native angle legal.
-`shots` and `max_retries` must be nonnegative integers, `collection_threads` a
-positive integer, and `memory` a boolean. The backend exposes `seed_simulator`
-in `backend.options` when the device supports the QDMI seed parameter. Passing
-`None` clears a seed configured with `set_options` for that run.
+`shots` and `collection_threads` must be positive integers, `max_retries` a
+nonnegative integer, and `memory` a boolean. The backend exposes
+`seed_simulator` in `backend.options` when the device supports the QDMI seed
+parameter. Passing `None` clears a seed configured with `set_options` for that
+run.
 
 On devices with reservation support, use
 `backend.run(circuit, reservation_id=...)` or set a default with
@@ -189,10 +190,12 @@ and primitives.
 
 `job.status()` returns Qiskit's job status. `job.result()` waits and returns
 counts, optional shot memory, and the circuit's name and metadata. The adapter
-checks widths, binary digits, and shot totals. When shot memory is requested for
-a circuit with classical bits, the adapter derives counts from the individual
-samples. A circuit with no classical bits returns empty counts and, when
-requested, an empty memory list.
+checks widths, binary digits, and shot totals. When you request memory, it
+derives counts from individual samples.
+
+Sampling requires a positive shot count and at least one classical output bit
+per program. To request a statevector with zero shots, use the
+[DDSIM device](ddsim_device.md) directly.
 
 For batches split across several jobs, set `collection_threads` to
 [collect results concurrently](driver.md#concurrent-result-collection).
@@ -216,8 +219,20 @@ try:
     result = job.result()
 except (JobSubmissionError, JobExecutionError) as error:
     job = error.job
-    entries = job.collect()
+    partial_results = job.collect()
 ```
+
+Explicit submission failures raise `JobSubmissionError`. A failure during
+`result()`, including an automatic replacement or final result assembly, raises
+`JobExecutionError`. Both exceptions retain the job. An assembly error applies
+to the whole batch.
+
+`job.submissions` lists each accepted job once. Each submission contains a
+native `handle` and the original `inputs` in program order. Use
+`job.attempts(i)` for the history of circuit `i`. Each attempt's `job_index`
+identifies its submission when known. `collect()` returns the individual
+experiment results in circuit order, with `None` for missing results.
+`job.read_errors` holds decoding exceptions from the last collection.
 
 After an interruption, `backend.last_job` retains the most recently prepared
 batch. `collect()` reads accepted work without starting executions. A repeated

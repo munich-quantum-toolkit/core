@@ -10,26 +10,23 @@
 
 from __future__ import annotations
 
-from collections import Counter
-from copy import copy
-from typing import TYPE_CHECKING, Any, cast
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, cast
+from unittest.mock import Mock
 
 import pytest
 
-from mqt.core.mlir import PayloadSpecification, TargetEnvironment, decode_counts, decode_shots
+from mqt.core.mlir import PayloadSpecification, TargetEnvironment
 from mqt.core.plugins.qiskit import QDMIBackend
 from mqt.core.plugins.qiskit import backend as backend_module
-from mqt.core.plugins.qiskit import job as job_module
-from mqt.core.qdmi import CustomSessionParameter, Device, Job, ProgramFormat
+from mqt.core.qdmi import CustomSessionParameter, Device, ProgramFormat
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-    from unittest.mock import MagicMock
 
     from test_mock_backend import MockQDMIDevice
 
-    from mqt.core.mlir import CompiledProgram, ResultLayout
-    from mqt.core.typing import QDMIJobParameters
+    from mqt.core.mlir import CompiledProgram
 
 
 @pytest.fixture
@@ -48,7 +45,6 @@ def ddsim_backend() -> QDMIBackend:
 def mock_device_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
     """Snapshot Python device doubles; genuine devices use the native adapter."""
     native_environment = TargetEnvironment.from_device
-    native_context = backend_module.Context
 
     def environment(
         device: Device | MockQDMIDevice, *, program_format: ProgramFormat | None = None
@@ -67,83 +63,13 @@ def mock_device_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(TargetEnvironment, "from_device", environment)
 
-    class FakeContext:
-        def __init__(self, device: Device) -> None:
-            self.device = device
-            self.environment = TargetEnvironment.from_device(device)
-            self.parameters: QDMIJobParameters | None = None
+    def context(device: Device) -> SimpleNamespace:
+        return SimpleNamespace(environment=TargetEnvironment.from_device(device))
 
-        def with_parameters(
-            self, custom_parameters: QDMIJobParameters | None, *, reservation_id: str | None = None
-        ) -> FakeContext:
-            context = copy(self)
-            assert reservation_id is None
-            context.parameters = dict(custom_parameters or {})
-            return context
+    def capture(backend: QDMIBackend, programs: Sequence[CompiledProgram], **_options: object) -> Mock:
+        device = cast("MockQDMIDevice", backend.device)
+        device.programs.extend((p.payload, p.program_format) for p in programs)
+        return Mock(spec=["submit"])
 
-        def prepare(self, programs: tuple[CompiledProgram, ...]) -> dict[ProgramFormat, TargetEnvironment]:
-            # Device doubles only handle programs compiled for their own snapshot.
-            return {program.program_format: self.environment for program in programs}
-
-        def try_submit(
-            self,
-            programs: Sequence[CompiledProgram],
-            num_shots: int,
-            *,
-            destination: TargetEnvironment | None = None,
-            seed: int | None = None,
-        ) -> Job | None:
-            assert seed is None
-            assert destination is not None
-            if len(programs) == 1:
-                return self.device.submit_job(
-                    programs[0].payload, programs[0].program_format, num_shots, custom_parameters=self.parameters
-                )
-            return self.device.try_submit_job(
-                cast("Sequence[str] | Sequence[bytes]", [program.payload for program in programs]),
-                programs[0].program_format,
-                num_shots,
-                custom_parameters=self.parameters,
-            )
-
-        @staticmethod
-        def supports(_program_format: ProgramFormat, count: int, _num_shots: int, **_parameters: object) -> bool:
-            # Device doubles decline every program list before submission.
-            return count == 1
-
-    monkeypatch.setattr(
-        backend_module,
-        "Context",
-        lambda device: native_context(device) if isinstance(device, Device) else FakeContext(device),
-    )
-    native_readout = job_module.readout
-
-    def readout(
-        job: Job | MockQDMIDevice.MockJob | MagicMock,
-        width: int,
-        shots: int,
-        program_index: int,
-        layout: ResultLayout | None,
-        *,
-        memory: bool,
-    ) -> dict[str, Any]:
-        if isinstance(job, Job):
-            return native_readout(job, width, shots, program_index, layout, memory=memory)
-        if not width:
-            return {"counts": {}, "memory": []} if memory else {"counts": {}}
-        if memory:
-            samples = job.get_shots(program_index)
-            try:
-                decoded_shots = decode_shots(samples, width, shots, layout)
-            except (ValueError, RuntimeError) as exc:
-                raise job_module.ResultDecodingError(str(exc)) from exc
-            encoded = [hex(int(bits, 2)) for bits in decoded_shots]
-            return {"memory": encoded, "counts": dict(Counter(encoded))}
-        counts = job.get_counts(program_index)
-        try:
-            decoded_counts = decode_counts(counts, width, shots, layout)
-        except (ValueError, RuntimeError) as exc:
-            raise job_module.ResultDecodingError(str(exc)) from exc
-        return {"counts": {hex(int(bits, 2)): count for bits, count in decoded_counts.items()}}
-
-    monkeypatch.setattr(job_module, "readout", readout)
+    monkeypatch.setattr(backend_module, "Context", context)
+    monkeypatch.setattr(backend_module, "QDMIJob", capture)

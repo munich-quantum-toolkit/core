@@ -500,8 +500,16 @@ extern "C" int TEST_SESSION_QDMI_device_job_get_program(
 }
 
 extern "C" int TEST_SESSION_QDMI_device_job_get_program_status(
-    QDMI_Device_Job job, size_t /*programIndex*/, QDMI_Job_Status* /*status*/) {
-  return job == nullptr ? QDMI_ERROR_INVALIDARGUMENT : QDMI_ERROR_NOTSUPPORTED;
+    QDMI_Device_Job job, size_t programIndex, QDMI_Job_Status* status) {
+  if (job == nullptr || status == nullptr ||
+      programIndex >= job->programs.size()) {
+    return QDMI_ERROR_INVALIDARGUMENT;
+  }
+  if (job->reservationId != "mixed") {
+    return QDMI_ERROR_NOTSUPPORTED;
+  }
+  *status = programIndex == 1 ? QDMI_JOB_STATUS_FAILED : QDMI_JOB_STATUS_DONE;
+  return QDMI_SUCCESS;
 }
 
 extern "C" int TEST_SESSION_QDMI_device_job_query_property(
@@ -546,6 +554,10 @@ extern "C" int TEST_SESSION_QDMI_device_job_submit(QDMI_Device_Job job) {
   if (job->programs.empty()) {
     return QDMI_ERROR_BADSTATE;
   }
+  // Select failure modes by reservation so tests exercise the real driver.
+  if (job->reservationId == "interrupted" && job->shots == 2) {
+    return QDMI_ERROR_BADSTATE;
+  }
   job->submitted = true;
   return QDMI_SUCCESS;
 }
@@ -558,6 +570,12 @@ extern "C" int TEST_SESSION_QDMI_device_job_check(QDMI_Device_Job job,
                                                   QDMI_Job_Status* status) {
   if (job == nullptr || status == nullptr) {
     return QDMI_ERROR_INVALIDARGUMENT;
+  }
+  if (job->submitted &&
+      (job->reservationId == "failed" ||
+       (job->reservationId == "mixed" && job->programs.size() > 1))) {
+    *status = QDMI_JOB_STATUS_FAILED;
+    return QDMI_SUCCESS;
   }
   *status = job->submitted || job->retrieved ? QDMI_JOB_STATUS_DONE
                                              : QDMI_JOB_STATUS_CREATED;

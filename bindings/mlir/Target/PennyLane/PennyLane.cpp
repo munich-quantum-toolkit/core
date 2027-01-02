@@ -42,6 +42,7 @@
 #include "mlir/Target/ClassicalExpression.h"
 
 #include "llvm/ADT/ScopeExit.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringRef.h"
 
@@ -406,6 +407,8 @@ Args:
 
 Byte parameters are copied so later submissions do not borrow Python storage.
 )doc")
+      .def_prop_ro("options", &catalyst::Context::options,
+                   "Compiler options of this device.")
       .def("compile", &compileCircuit, "tape"_a, "wires"_a,
            nb::sig("def compile(self, tape: pennylane.tape.QuantumScript | "
                    "pennylane2.core.qscript.QuantumScript, "
@@ -421,7 +424,7 @@ Returns:
     The compiled program, or None if no operation touches a wire.
 )doc")
       .def("reserve_seeds", &catalyst::Context::reserveSeeds, "count"_a,
-           "Reserve seeds for a batch of prepared programs.")
+           "Reserve a seed for each program on a seeded device.")
       .def_prop_ro(
           "id", &catalyst::Context::id,
           "Identifier used by Catalyst to retrieve this retained context.");

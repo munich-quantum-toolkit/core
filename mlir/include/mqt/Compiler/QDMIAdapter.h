@@ -17,6 +17,8 @@
 #include "mqt/Compiler/TargetEnvironment.h"
 #include "qdmi/common/Common.hpp"
 
+#include "mlir/Support/LLVM.h"
+
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
@@ -29,6 +31,7 @@
 namespace qdmi {
 class Device;
 class Job;
+class Batch;
 } // namespace qdmi
 
 namespace mlir {
@@ -214,6 +217,17 @@ trySubmitPrograms(const qdmi::Device& device,
                   llvm::ArrayRef<const CompiledProgram*> programs,
                   const qdmi::JobParameters& parameters = {.shots = 1024},
                   const TargetEnvironment* destination = nullptr);
+
+/// Validate all programs and prepare a batch without submitting any jobs.
+///
+/// Group programs by payload format and shot count. Programs must be non-null.
+/// Pass one shot count per input to override parameters.shots.
+/// Keep the programs and custom parameter bytes alive through the last retry.
+[[nodiscard]] llvm::Expected<qdmi::Batch> prepareProgramBatch(
+    const qdmi::Device& device, llvm::ArrayRef<const CompiledProgram*> programs,
+    const qdmi::JobParameters& parameters = {.shots = 1024},
+    const TargetEnvironment* destination = nullptr, size_t maxRetries = 0,
+    llvm::ArrayRef<size_t> shotCounts = {});
 
 /// Compile and submit source using one snapshot of the destination.
 [[nodiscard]] llvm::Expected<qdmi::Job>

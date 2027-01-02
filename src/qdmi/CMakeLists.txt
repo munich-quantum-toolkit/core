@@ -16,7 +16,7 @@ if(NOT TARGET ${TARGET_NAME})
   add_mqt_core_library(${TARGET_NAME} ALIAS_NAME QDMI)
   llvm_update_compile_flags(${TARGET_NAME})
 
-  target_sources(${TARGET_NAME} PRIVATE QDMI.cpp)
+  target_sources(${TARGET_NAME} PRIVATE Batch.cpp QDMI.cpp)
 
   target_sources(
     ${TARGET_NAME}

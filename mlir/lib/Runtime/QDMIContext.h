@@ -41,21 +41,16 @@ public:
   /// Build a submission's parameters. Byte spans borrow this context's storage.
   [[nodiscard]] qdmi::JobParameters
   jobParameters(size_t shots, std::optional<uint32_t> seed) const;
-  /// Validate one format group, taking a fresh snapshot for foreign programs.
-  ///
-  /// Programs compiled for this context's environment or a copy reuse it.
-  [[nodiscard]] llvm::Expected<mlir::TargetEnvironment>
-  prepare(llvm::ArrayRef<const mlir::CompiledProgram*> programs) const;
+  /// Supply one shot count or one per input. The batch borrows payloads and
+  /// parameter bytes from the programs and context.
+  [[nodiscard]] llvm::Expected<qdmi::Batch>
+  batch(llvm::ArrayRef<const mlir::CompiledProgram*> programs,
+        llvm::ArrayRef<size_t> shots, std::optional<uint32_t> seed,
+        size_t maxRetries) const;
   /// Submit compatible programs, or return nothing if the provider declines.
   [[nodiscard]] llvm::Expected<std::optional<qdmi::Job>>
   trySubmit(llvm::ArrayRef<const mlir::CompiledProgram*> programs,
-            const qdmi::JobParameters& parameters,
-            const mlir::TargetEnvironment* destination = nullptr) const;
-  /// Check whether the device accepts `count` programs of `format` without
-  /// submitting them.
-  [[nodiscard]] llvm::Expected<bool>
-  supports(QDMI_Program_Format format, size_t count,
-           const qdmi::JobParameters& parameters) const;
+            const qdmi::JobParameters& parameters) const;
 
 private:
   qdmi::Device device_;
